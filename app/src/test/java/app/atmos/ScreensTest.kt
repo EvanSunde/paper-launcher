@@ -28,6 +28,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onRoot
 import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollToIndex
@@ -37,6 +38,8 @@ import app.atmos.data.AppEntry
 import app.atmos.data.AppIcon
 import app.atmos.data.ChipKind
 import app.atmos.data.ClockMode
+import app.atmos.data.ClockLayer
+import app.atmos.data.DockAlignment
 import app.atmos.data.GlanceState
 import app.atmos.data.IconStyle
 import app.atmos.data.StatusChip
@@ -79,6 +82,7 @@ class ScreensTest {
         wallpaper: Bitmap, mode: ClockMode, style: IconStyle = IconStyle.Line, subject: ((Canvas, Paint, Int, Int) -> Unit)? = null,
         face: String = "Auto", scene: Boolean = subject != null, sceneLabels: List<String> = emptyList(),
         direction: LayoutDirection = LayoutDirection.Ltr,
+        observed: List<String> = listOf("Calendar", "Music", "Camera", "Maps", "Messages"),
     ): LauncherController {
         val app = compose.activity.atmos
         app.apps // starts the repository; its first (empty) scan must finish before the preview list is set
@@ -89,14 +93,13 @@ class ScreensTest {
         app.apps.setForPreview(entries)
         // Seed real observations for the visual fixtures; production no longer inserts filler apps.
         val now = System.currentTimeMillis()
-        val observed = listOf("Calendar", "Music", "Camera", "Maps", "Messages")
         repeat(3) { round ->
             observed.forEachIndexed { i, label ->
                 app.usage.recordLaunch("demo/$label", now = now - (3 - round) * 60_000L + i * 1_000L)
             }
         }
         val d = compose.activity.resources.displayMetrics.density
-        val px = listOf((50 * d).toInt(), (54 * d).toInt(), (50 * d + 0.5f).toInt(), (54 * d + 0.5f).toInt()).distinct()
+        val px = listOf(42, 43, 50, 53, 54).map { (it * d + 0.5f).toInt() }.distinct()
         entries.forEachIndexed { i, e -> px.forEach { s -> app.icons.prime(e.key, s, fakeIcon(e.label, i, s)) } }
         app.palette.set(AtmosPalette.from(WallpaperColors.fromBitmap(wallpaper)))
         app.status.setForPreview(
@@ -141,13 +144,33 @@ class ScreensTest {
 
     private fun shot(name: String) = compose.onRoot().captureRoboImage("build/screens/$name.png")
 
-    @Test fun strongestPredictionIsPhysicallyRightInRtl() {
-        val controller = setUp(dusk(), ClockMode.Balanced, direction = LayoutDirection.Rtl)
+    @Test fun compactPredictionDockIsCenteredAndStrongestIsPhysicallyRightInRtl() {
+        val controller = setUp(
+            dusk(), ClockMode.Balanced,
+            direction = LayoutDirection.Rtl, observed = listOf("Calendar", "Music"),
+        )
         val keys = compose.runOnIdle { controller.dock.filterNotNull().map { it.key } }
-        org.junit.Assert.assertTrue("Fixture needs multiple learned suggestions", keys.size >= 2)
-        val left = compose.onNodeWithTag("home-prediction-${keys.first()}").fetchSemanticsNode().boundsInRoot.center.x
-        val right = compose.onNodeWithTag("home-prediction-${keys.last()}").fetchSemanticsNode().boundsInRoot.center.x
-        org.junit.Assert.assertTrue("Highest priority should be right even in RTL", right > left)
+        org.junit.Assert.assertEquals("Fixture needs only two learned suggestions", 2, keys.size)
+        val left = compose.onNodeWithTag("home-prediction-${keys.first()}").fetchSemanticsNode().boundsInRoot
+        val right = compose.onNodeWithTag("home-prediction-${keys.last()}").fetchSemanticsNode().boundsInRoot
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("Highest priority should be right even in RTL", right.center.x > left.center.x)
+        org.junit.Assert.assertEquals("Visible predictions should be horizontally centered", root.center.x, (left.left + right.right) / 2f, 2f)
+        org.junit.Assert.assertTrue("Two predictions should not stretch across the screen", right.right - left.left < root.width / 2f)
+    }
+
+    @Test fun rightDockAndSingleAppCapKeepStrongestOnPhysicalRightInRtl() {
+        val controller = setUp(
+            dusk(), ClockMode.Balanced, direction = LayoutDirection.Rtl, observed = listOf("Calendar", "Music"),
+        )
+        val strongest = compose.runOnIdle { controller.dock.last { it != null }!!.key }
+        compose.runOnIdle { controller.settings.update { it.copy(dockAlignment = DockAlignment.Right, dockAppLimit = 1) } }
+        compose.waitForIdle()
+        val remaining = compose.runOnIdle { controller.dock.filterNotNull().map { it.key } }
+        org.junit.Assert.assertEquals(listOf(strongest), remaining)
+        val icon = compose.onNodeWithTag("home-prediction-$strongest").fetchSemanticsNode().boundsInRoot
+        val root = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("The Right style must not flip in RTL", icon.center.x > root.width * 0.75f)
     }
 
     @Test fun homeDuskBalanced() { setUp(dusk(), ClockMode.Balanced); shot("1_home_dusk_balanced") }
@@ -162,6 +185,22 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(1500)
         compose.waitForIdle()
         shot("4_drawer_dusk")
+    }
+
+    @Test fun drawerNextUpUsesRegularGridCells() {
+        val c = setUp(dusk(), ClockMode.Balanced,
+            observed = listOf("Weather", "WhatsApp", "YouTube", "Zoom", "Photos", "Telegram", "Spotify", "Settings"))
+        compose.waitUntil(5_000) { c.nextUp.size >= 2 }
+        val predicted = compose.runOnIdle { c.nextUp.take(2).map { it.label } }
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1800)
+        val header = compose.onNodeWithText("Next up").fetchSemanticsNode().boundsInRoot
+        val first = compose.onAllNodesWithText(predicted.first())[0].fetchSemanticsNode().boundsInRoot
+        val second = compose.onAllNodesWithText(predicted.last())[0].fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue(first.center.x > second.center.x)
+        org.junit.Assert.assertEquals(first.center.y, second.center.y, 1f)
+        org.junit.Assert.assertTrue(header.bottom < first.top)
+        shot("drawer_next_up_grid")
     }
 
     @Test fun drawerHalfway() {
@@ -250,9 +289,13 @@ class ScreensTest {
     @Test fun station() {
         stationData()
         val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
-        compose.runOnUiThread { c.openStation() }
+        compose.runOnUiThread {
+            compose.activity.atmos.reminders.add("Check the door", System.currentTimeMillis() - 60_000)
+            c.openStation()
+        }
         compose.mainClock.advanceTimeBy(1500)
         compose.waitForIdle()
+        compose.onNodeWithTag("station-now").assertExists()
         shot("15_station")
         compose.onNodeWithTag("station").performScrollToIndex(5)
         compose.waitForIdle()
@@ -407,7 +450,7 @@ class ScreensTest {
 
     @Test fun faceMonolith() { setUp(rockDusk(), ClockMode.Expressive, subject = ::rock, sceneLabels = listOf("Rock", "Mountain")); shot("20_face_monolith_auto") }
     @Test fun faceGlass() { setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse, face = "Glass"); shot("21_face_glass") }
-    @Test fun faceWater() { setUp(shore(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Sea", "Beach")); shot("22_face_water_auto") }
+    @Test fun faceWater() { setUp(shore(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Sea", "Beach"), face = "Water"); shot("22_face_water") }
     @Test fun faceLane() { setUp(road(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Road", "Asphalt")); shot("23_face_lane_auto") }
     @Test fun faceBoard() { setUp(dusk(), ClockMode.Balanced, scene = true, face = "Board"); shot("24_face_board") }
     @Test fun faceNeon() { setUp(night(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Night", "City")); shot("25_face_neon_auto") }
@@ -427,6 +470,12 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
         shot("29_clock_editor")
+        compose.onNodeWithText("Clock layer").assertExists()
+        compose.onNodeWithText("Front", substring = false).performClick()
+        compose.onNodeWithText("Done", substring = false).performClick()
+        compose.waitForIdle()
+        val saved = compose.runOnIdle { app.clockTweaks.tweakFor(app.wallpapers.scene.value?.profile).layer }
+        org.junit.Assert.assertEquals(ClockLayer.Front, saved)
     }
 
     @Test fun faceCutout() { setUp(lighthouseDusk(), ClockMode.Expressive, scene = true, face = "Window"); shot("35_face_cutout") }

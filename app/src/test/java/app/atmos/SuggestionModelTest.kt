@@ -2,6 +2,8 @@ package app.atmos
 
 import android.content.Context
 import app.atmos.data.DockModel
+import app.atmos.data.DockAlignment
+import app.atmos.data.SettingsStore
 import app.atmos.data.UsageModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -110,5 +112,23 @@ class SuggestionModelTest {
         assertEquals(listOf(null, null, null, null, null), dock.refresh(emptyList()))
         assertEquals(listOf(null, null, null, "second", "first"), dock.refresh(listOf(score("first", 0.7f), score("second", 0.5f))))
         assertEquals(listOf(null, null, null, "first", "second"), dock.refresh(listOf(score("second", 0.8f), score("first", 0.5f))))
+        val ranked = listOf(score("first", 0.9f), score("second", 0.7f), score("third", 0.5f))
+        assertEquals(listOf(null, null, null, null, "first"), dock.refresh(ranked, maxApps = 1))
+        assertEquals(listOf(null, null, null, "second", "first"), dock.refresh(ranked, maxApps = 2))
+
+    }
+
+    @Test fun dockPreferencesPersistAndSurviveExportImport() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        val store = SettingsStore(context)
+        assertEquals(DockAlignment.Centered, store.settings.value.dockAlignment)
+        store.update { it.copy(dockAlignment = DockAlignment.Right, dockAppLimit = 2) }
+        val exported = org.json.JSONObject(store.exportJson().toString())
+        val reopened = SettingsStore(context)
+        assertEquals(DockAlignment.Right, reopened.settings.value.dockAlignment)
+        assertEquals(2, reopened.settings.value.dockAppLimit)
+        reopened.importJson(exported)
+        assertEquals(DockAlignment.Right, reopened.settings.value.dockAlignment)
+        assertEquals(2, reopened.settings.value.dockAppLimit)
     }
 }

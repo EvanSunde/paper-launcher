@@ -8,9 +8,11 @@ import android.content.Intent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -33,7 +35,6 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -62,8 +63,12 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.CompositingStrategy
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.drawOutline
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
@@ -84,14 +89,33 @@ import app.atmos.atmos
 import androidx.compose.ui.layout.onSizeChanged
 import app.atmos.ui.common.AppIconView
 import app.atmos.data.AppCategory
+import app.atmos.data.DrawerTintMode
+import app.atmos.core.color.AtmosPalette
+import app.atmos.core.color.OkLch
+import app.atmos.ui.glass.LocalBackdrop
+import app.atmos.ui.glass.Backdrop
+import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.clipToBounds
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.graphics.FilterQuality
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.semantics.hideFromAccessibility
+import androidx.compose.ui.draw.drawWithCache
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.boundsInRoot
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
@@ -111,11 +135,11 @@ import kotlin.math.roundToInt
 
 private sealed interface Cell {
     data class Header(val letter: Char) : Cell
-    data class App(val app: AppEntry) : Cell
-    data class Group(val label: String, val count: Int) : Cell
+    data class App(val app: AppEntry, val prediction: Boolean = false) : Cell
+    data class Group(val label: String, val count: Int? = null) : Cell
 }
 
-private fun cellKey(c: Cell): String = when (c) { is Cell.Header -> "h:${c.letter}"; is Cell.App -> c.app.key; is Cell.Group -> "g:${c.label}" }
+private fun cellKey(c: Cell): String = when (c) { is Cell.Header -> "h:${c.letter}"; is Cell.App -> (if (c.prediction) "next:" else "app:") + c.app.key; is Cell.Group -> "g:${c.label}" }
 
 /**
  * The app drawer. It is always composed so it opens instantly, and is moved off-screen while closed so it
@@ -123,29 +147,24 @@ private fun cellKey(c: Cell): String = when (c) { is Cell.Header -> "h:${c.lette
  */
 @Composable
 fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modifier = Modifier) {
-    val palette = LocalPalette.current
+    val wallpaperPalette = LocalPalette.current
     val settings = LocalSettings.current
+    val backdrop = LocalBackdrop.current
+    val appearance = remember(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor) {
+        drawerAppearance(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor)
+    }
     // The drawer position is read only inside layout/draw lambdas below, so a swipe redraws without recomposing.
-    val isOpen by remember { derivedStateOf { controller.drawerProgress >= 0.999f } }
-    val isClosing by remember { derivedStateOf { controller.drawerProgress < 0.5f } }
+    val isOpen by remember(controller) { derivedStateOf { controller.drawerProgress >= 0.995f } }
+    val isClosing by remember(controller) { derivedStateOf { controller.drawerProgress < 0.5f } }
+    val openForAccessibility by remember(controller) { derivedStateOf { controller.drawerProgress >= 0.65f } }
     val focus = LocalFocusManager.current
     val searchFocus = remember { FocusRequester() }
-    // Tapping the search field (not the keyboard opening by itself with the drawer) shows suggestions.
     var searchFocused by remember { mutableStateOf(false) }
-    var autoFocusing by remember { mutableStateOf(false) }
-    var suggest by remember { mutableStateOf(false) }
     val gridState = rememberLazyGridState()
     val listState = androidx.compose.foundation.lazy.rememberLazyListState()
     val scope = rememberCoroutineScope()
 
     val visible = remember(apps, settings.hiddenApps) { apps.filter { it.key !in settings.hiddenApps } }
-    val cells = remember(visible) {
-        buildList {
-            var last: Char? = null
-            visible.forEach { a -> if (a.section != last) { last = a.section; add(Cell.Header(a.section)) }; add(Cell.App(a)) }
-        }
-    }
-    val sectionIndex = remember(cells) { cells.withIndex().filter { it.value is Cell.Header }.associate { (it.value as Cell.Header).letter to it.index } }
 
     // Pull down at the top of the list to close; push back up to reopen. The release velocity carries over.
     val nested = remember(controller) {
@@ -157,13 +176,16 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                 return Offset.Zero
             }
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && available.y > 0f) {
+                if (source == NestedScrollSource.UserInput && controller.drawerProgress > 0f && available.y > 0f) {
                     controller.onDrag(available.y); return Offset(0f, available.y)
                 }
                 return Offset.Zero
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (controller.drawerProgress < 1f) { controller.settle(available.y); return available }
+                if (controller.drawerProgress > 0f && controller.drawerProgress < 1f) {
+                    controller.settle(available.y)
+                    return available
+                }
                 return Velocity.Zero
             }
         }
@@ -171,164 +193,192 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
 
     // Opening: focus search if the user wants the keyboard. Closing: drop focus so the keyboard leaves with it.
     LaunchedEffect(isOpen) {
-        if (isOpen && (settings.autoKeyboard || controller.searchRequested)) { autoFocusing = true; runCatching { searchFocus.requestFocus() } }
-        if (isOpen) controller.searchRequested = false
+        if (!isOpen) return@LaunchedEffect
+        // Let the drawer finish settling before IME insets remeasure the grid.
+        delay(72)
+        if (settings.autoKeyboard && !controller.searchRequested) runCatching { searchFocus.requestFocus() }
+        // A gesture shortcut must still focus search when Auto keyboard is off, including if
+        // a new shortcut request arrives while this drawer is already open.
+        snapshotFlow { controller.searchRequested }.collect { requested ->
+            if (requested) {
+                runCatching { searchFocus.requestFocus() }
+                controller.searchRequested = false
+            }
+        }
     }
-    LaunchedEffect(isClosing) { if (isClosing) { focus.clearFocus(); suggest = false } }
+    LaunchedEffect(isClosing) { if (isClosing) focus.clearFocus() }
     // Scrolling the list puts the keyboard away, as on iOS.
-    LaunchedEffect(gridState) {
-        snapshotFlow { gridState.isScrollInProgress }.collect { if (it) focus.clearFocus() }
+    LaunchedEffect(gridState, listState, settings.drawerList) {
+        snapshotFlow { if (settings.drawerList) listState.isScrollInProgress else gridState.isScrollInProgress }
+            .collect { if (it) focus.clearFocus() }
     }
     // Build the shortcut index for search in the background the first time the drawer opens.
     val appGraph = LocalContext.current.atmos
     LaunchedEffect(isOpen) { if (isOpen) withContext(Dispatchers.IO) { runCatching { appGraph.apps.shortcutIndex() } } }
 
+    val shape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
+    val drawerProgress = remember(controller) { { controller.drawerProgress } }
     BoxWithConstraints(
-        modifier
-            .fillMaxSize()
-            .offset { if (controller.drawerProgress == 0f) IntOffset(0, 100_000) else IntOffset.Zero }
-            .graphicsLayer { alpha = (controller.drawerProgress * 1.4f).coerceIn(0f, 1f) }
-            .background(palette.scrim)
-            .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
+        modifier.fillMaxSize().clipToBounds().drawBehind {
+            val p = controller.drawerProgress
+            if (p > 0f) drawRect(appearance.palette.scrim.copy(alpha = appearance.palette.scrim.alpha * p))
+        },
     ) {
-        val cols = ((maxWidth - 64.dp) / 84.dp).toInt().coerceIn(4, 6)
-        Column(
-            Modifier
-                .fillMaxSize()
-                .glass(RoundedCornerShape(0.dp), emphasis = 1.2f)
-                .statusBarsPadding()
-                .imePadding()
-                .graphicsLayer {
-                    val p = controller.drawerProgress
-                    translationY = (1f - p) * 90.dp.toPx()
-                    val s = 0.96f + 0.04f * p
-                    scaleX = s; scaleY = s
-                    transformOrigin = TransformOrigin(0.5f, 0f)
-                },
-        ) {
-            SearchBar(controller, searchFocus, apps = visible, onFocus = { f ->
-                searchFocused = f
-                suggest = f && !autoFocusing
-                autoFocusing = false
-            }, onTapField = { suggest = true })
-            if (controller.query.isBlank() && suggest && searchFocused) {
-                SearchSuggestions(controller, visible, cols) { suggest = false; focus.clearFocus() }
-            } else if (controller.query.isBlank()) {
-                ClipHintRow(controller, isOpen)
-                val app = LocalContext.current.atmos
-                val badges by app.notifications.badges.collectAsStateWithLifecycle()
-                val counts = remember(isOpen) { app.usage.launchCounts() }
-                val now = remember(isOpen) { System.currentTimeMillis() }
-                val newCutoff = now - 3 * 86_400_000L
-                val filters = remember(visible, counts) { drawerFilters(visible, counts, now) }
-                var filter by remember { mutableStateOf("all") }
-                if (filters.none { it.first == filter }) filter = "all"
-                FilterRow(filters, filter, onPick = { filter = it; controller.haptics.tick(); scope.launch { gridState.scrollToItem(0) } }, onOptions = { r -> controller.drawerOptions(r) })
-                val shown = remember(visible, filter, settings.drawerSort, counts) {
-                    val base = when (filter) {
-                        "all" -> visible
-                        "used" -> visible.filter { (counts[it.key] ?: 0f) > 0f }.sortedByDescending { counts[it.key] ?: 0f }.take(24)
-                        "new" -> visible.filter { it.firstInstallTime > now - 14 * 86_400_000L }.sortedByDescending { it.firstInstallTime }
-                        "work" -> visible.filter { it.isWork }
-                        else -> visible.filter { it.category.name == filter }
+        val cols = ((maxWidth - 50.dp) / 75.dp).toInt().coerceIn(3, 6)
+        CompositionLocalProvider(LocalPalette provides appearance.palette, LocalBackdrop provides null) {
+            Column(
+                Modifier
+                    .fillMaxSize()
+                    // Keep the familiar floating entrance. Modulated alpha avoids the old
+                    // full-surface offscreen pass, and no row runs its own entrance animation.
+                    .offset { if (drawerProgress() > 0f) IntOffset.Zero else IntOffset(0, 100_000) }
+                    .graphicsLayer {
+                        val p = drawerProgress()
+                        val zoom = 0.96f + 0.04f * p
+                        translationY = (1f - p) * 90.dp.toPx()
+                        scaleX = zoom
+                        scaleY = zoom
+                        transformOrigin = TransformOrigin(0.5f, 0f)
+                        alpha = (p * 1.4f).coerceIn(0f, 1f)
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
-                    if (filter != "all") base else when (settings.drawerSort) {
-                        "used" -> base.sortedByDescending { counts[it.key] ?: 0f }
-                        "new" -> base.sortedByDescending { it.firstInstallTime }
-                        else -> base
-                    }
-                }
-                val categorized = filter == "all" && settings.drawerCategorized
-                val headers = filter == "all" && settings.drawerSort == "az" && !categorized
-                val cellsShown = remember(shown, headers, categorized, counts) {
-                    if (categorized) buildList<Cell> {
-                        // Each kind of app, biggest first ("Other" last), most used apps first inside it.
-                        shown.groupBy { it.category }.entries
-                            .sortedWith(compareBy({ it.key == AppCategory.Other }, { -it.value.size }))
-                            .forEach { (cat, list) ->
-                                add(Cell.Group(if (cat == AppCategory.Other) "Everything else" else cat.label, list.size))
-                                list.sortedWith(compareBy({ -(counts[it.key] ?: 0f) }, { it.label.lowercase() })).forEach { add(Cell.App(it)) }
-                            }
-                    } else if (!headers) shown.map<AppEntry, Cell> { Cell.App(it) } else buildList<Cell> {
-                        var last: Char? = null
-                        shown.forEach { a -> if (a.section != last) { last = a.section; add(Cell.Header(a.section)) }; add(Cell.App(a)) }
-                    }
-                }
-                val nextUpFirst = filter == "all" && controller.nextUp.isNotEmpty()
-                val sections = remember(cellsShown, nextUpFirst) {
-                    cellsShown.withIndex().filter { it.value is Cell.Header }.associate { (it.value as Cell.Header).letter to it.index + if (nextUpFirst) 1 else 0 }
-                }
-                Box(Modifier.weight(1f)) {
-                    val badge = { a: AppEntry -> a.packageName in badges }
-                    val isNew = { a: AppEntry -> a.firstInstallTime > newCutoff }
-                    if (settings.drawerList) {
-                        LazyColumn(
-                            state = listState, modifier = Modifier.fillMaxSize().nestedScroll(nested).padding(end = if (headers) 30.dp else 0.dp),
-                            contentPadding = PaddingValues(start = 12.dp, end = 6.dp, bottom = 32.dp),
-                        ) {
-                            if (nextUpFirst) item(key = "next", contentType = "next") { NextUpRow(controller, cols) }
-                            items(cellsShown, key = ::cellKey, contentType = { it::class }) { c ->
-                                when (c) {
-                                    is Cell.Header -> SectionHeader(c.letter)
-                                    is Cell.Group -> GroupHeader(c.label, c.count)
-                                    is Cell.App -> DrawerRow(controller, c.app, badge(c.app), isNew(c.app), counts[c.app.key])
-                                }
-                            }
+                    .clip(shape)
+                    .drawerVeil(appearance, backdrop, shape, settings.drawerReactiveGlass, drawerProgress)
+                    .then(if (openForAccessibility) Modifier else Modifier.semantics { hideFromAccessibility() })
+                    .testTag("paper-drawer")
+                    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
+                    .statusBarsPadding()
+                    .navigationBarsPadding()
+                    .imePadding(),
+            ) {
+                DrawerHeading(visible.size, onOptions = controller::drawerOptions)
+                SearchBar(controller, searchFocus, apps = visible, onFocus = { searchFocused = it })
+                if (controller.query.isBlank()) {
+                    if (searchFocused && controller.recentSearches.isNotEmpty()) RecentSearches(controller)
+                    if (!searchFocused) ClipHintRow(controller, isOpen)
+                    val app = LocalContext.current.atmos
+                    val badges by app.notifications.badges.collectAsStateWithLifecycle()
+                    val counts = remember(isOpen) { app.usage.launchCounts() }
+                    val now = remember(isOpen) { System.currentTimeMillis() }
+                    val newCutoff = now - 3 * 86_400_000L
+                    val filters = remember(visible, counts, now) { drawerFilters(visible, counts, now) }
+                    var filter by remember { mutableStateOf("all") }
+                    LaunchedEffect(filters) { if (filters.none { it.first == filter }) filter = "all" }
+                    FilterRow(filters, filter, onPick = { filter = it; controller.haptics.tick(); scope.launch { if (settings.drawerList) listState.scrollToItem(0) else gridState.scrollToItem(0) } })
+                    val shown = remember(visible, filter, settings.drawerSort, counts, now) {
+                        val base = when (filter) {
+                            "all" -> visible
+                            "used" -> visible.filter { (counts[it.key] ?: 0f) > 0f }.sortedByDescending { counts[it.key] ?: 0f }.take(24)
+                            "new" -> visible.filter { it.firstInstallTime > now - 14 * 86_400_000L }.sortedByDescending { it.firstInstallTime }
+                            "work" -> visible.filter { it.isWork }
+                            else -> visible.filter { it.category.name == filter }
                         }
-                    } else {
-                        LazyVerticalGrid(
-                            columns = GridCells.Fixed(cols),
-                            state = gridState,
-                            modifier = Modifier.fillMaxSize().nestedScroll(nested).padding(end = if (headers) 30.dp else 0.dp),
-                            contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 32.dp),
-                        ) {
-                            if (nextUpFirst) item(key = "next", span = { GridItemSpan(maxLineSpan) }, contentType = "next") { NextUpRow(controller, cols) }
-                            itemsIndexed(cellsShown, key = { _, c -> cellKey(c) },
-                                span = { _, c -> if (c is Cell.App) GridItemSpan(1) else GridItemSpan(maxLineSpan) }, contentType = { _, c -> c::class }) { i, c ->
-                                when (c) {
-                                    is Cell.Header -> SectionHeader(c.letter)
-                                    is Cell.Group -> GroupHeader(c.label, c.count)
-                                    is Cell.App -> DrawerApp(controller, c.app, settings.drawerLabels, badge(c.app), isNew(c.app), row = i / cols)
+                        if (filter != "all") base else when (settings.drawerSort) {
+                            "used" -> base.sortedByDescending { counts[it.key] ?: 0f }
+                            "new" -> base.sortedByDescending { it.firstInstallTime }
+                            else -> base
+                        }
+                    }
+                    val categorized = filter == "all" && settings.drawerCategorized
+                    val headers = filter == "all" && settings.drawerSort == "az" && !categorized
+                    val cellsShown = remember(shown, headers, categorized, counts) {
+                        if (categorized) buildList<Cell> {
+                            // Each kind of app, biggest first ("Other" last), most used apps first inside it.
+                            shown.groupBy { it.category }.entries
+                                .sortedWith(compareBy({ it.key == AppCategory.Other }, { -it.value.size }))
+                                .forEach { (cat, list) ->
+                                    add(Cell.Group(if (cat == AppCategory.Other) "Everything else" else cat.label, list.size))
+                                    list.sortedWith(compareBy({ -(counts[it.key] ?: 0f) }, { it.label.lowercase() })).forEach { add(Cell.App(it)) }
                                 }
+                        } else if (!headers) shown.map<AppEntry, Cell> { Cell.App(it) } else buildList<Cell> {
+                            shown.groupBy { it.section }.toSortedMap().forEach { (letter, entries) ->
+                                add(Cell.Header(letter))
+                                entries.forEach { add(Cell.App(it)) }
                             }
                         }
                     }
-                    if (headers) AlphabetScrubber(
-                        letters = sections.keys.toList(),
-                        modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().width(44.dp).navigationBarsPadding(),
-                        onLetter = { l -> sections[l]?.let { scope.launch { if (settings.drawerList) listState.scrollToItem(it) else gridState.scrollToItem(it) } } },
-                        onTick = { controller.haptics.tick() },
-                    )
+                    val nextUp = if (settings.drawerShowNextUp && filter == "all") controller.nextUp else emptyList()
+                    val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
+                    val entries = remember(cellsShown, nextUp, settings.drawerList, rightToLeft, cols) {
+                        val predictions = nextUp.take(minOf(3, cols))
+                        if (predictions.isEmpty()) cellsShown else buildList<Cell> {
+                            add(Cell.Group("Next up"))
+                            // Fill the normal grid from its logical start, with the best of these
+                            // cells on the physical right, without reserving any empty columns.
+                            val ordered = if (settings.drawerList || rightToLeft) predictions else predictions.asReversed()
+                            ordered.forEach { add(Cell.App(it, prediction = true)) }
+                            // Non-alphabetical, uncategorized sorting otherwise lets library
+                            // items share the tail of the prediction grid row.
+                            if (cellsShown.firstOrNull() is Cell.App) add(Cell.Group("All apps"))
+                            addAll(cellsShown)
+                        }
+                    }
+                    val sections = remember(entries) {
+                        entries.withIndex().mapNotNull { (index, cell) -> (cell as? Cell.Header)?.let { it.letter to index } }.toMap()
+                    }
+                    Box(Modifier.weight(1f)) {
+                        val badge = { a: AppEntry -> a.packageName in badges }
+                        val isNew = { a: AppEntry -> a.firstInstallTime > newCutoff }
+                        if (settings.drawerList) {
+                            LazyColumn(
+                                state = listState, modifier = Modifier.fillMaxSize().nestedScroll(nested).padding(end = if (headers) 30.dp else 0.dp),
+                                contentPadding = PaddingValues(start = 12.dp, end = 6.dp, bottom = 32.dp),
+                            ) {
+                                items(entries, key = ::cellKey, contentType = { it::class }) { c ->
+                                    when (c) {
+                                        is Cell.Header -> SectionHeader(c.letter)
+                                        is Cell.Group -> GroupHeader(c.label, c.count)
+                                        is Cell.App -> DrawerRow(controller, c.app, badge(c.app), isNew(c.app), prediction = c.prediction)
+                                    }
+                                }
+                            }
+                        } else {
+                            LazyVerticalGrid(
+                                columns = GridCells.Fixed(cols),
+                                state = gridState,
+                                modifier = Modifier.fillMaxSize().nestedScroll(nested).padding(end = if (headers) 30.dp else 0.dp),
+                                contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 32.dp),
+                            ) {
+                                items(entries, key = ::cellKey,
+                                    span = { c -> if (c is Cell.App) GridItemSpan(1) else GridItemSpan(maxLineSpan) }, contentType = { c -> c::class }) { c ->
+                                    when (c) {
+                                        is Cell.Header -> SectionHeader(c.letter)
+                                        is Cell.Group -> GroupHeader(c.label, c.count)
+                                        is Cell.App -> DrawerApp(controller, c.app, settings.drawerLabels, badge(c.app), isNew(c.app), prediction = c.prediction)
+                                    }
+                                }
+                            }
+                        }
+                        if (headers) AlphabetScrubber(
+                            letters = sections.keys.toList(),
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight(0.92f).width(44.dp),
+                            onLetter = { l -> sections[l]?.let { scope.launch { if (settings.drawerList) listState.scrollToItem(it) else gridState.scrollToItem(it) } } },
+                            onTick = { controller.haptics.tick() },
+                        )
+                    }
+                } else {
+                    SearchResults(controller, visible)
                 }
-            } else {
-                SearchResults(controller, visible)
             }
         }
     }
 }
 
 @Composable
-private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boolean, badge: Boolean = false, isNew: Boolean = false, row: Int = 0, prediction: Boolean = false) {
+private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boolean, badge: Boolean = false, isNew: Boolean = false, prediction: Boolean = false) {
     val palette = LocalPalette.current
     val motion = LocalMotionScale.current
     val press = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val rise = with(LocalDensity.current) { 26.dp.toPx() }
-    Box(
-        Modifier.fillMaxWidth().graphicsLayer {
-            // Rows arrive one after another as the drawer opens (read in the layer only: no recomposition).
-            val t = ((controller.drawerProgress - 0.45f - row.coerceAtMost(8) * 0.04f) / 0.4f).coerceIn(0f, 1f)
-            val e = 1f - (1f - t) * (1f - t)
-            alpha = e
-            translationY = (1f - e) * rise
-        },
-    ) {
+    val settings = LocalSettings.current
+    Box(Modifier.fillMaxWidth()) {
         AppTile(
-            app = app, iconSize = 54.dp, showLabel = labels, labelColor = palette.onGlass, press = press.value, onGlass = false,
+            app = app, iconSize = 53.dp, showLabel = labels, labelColor = palette.onGlass, onGlass = false,
+            reflection = if (settings.drawerReflectiveIcons) settings.drawerIconReflection else 0f,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
-                .padding(vertical = 10.dp, horizontal = 2.dp)
+                .padding(vertical = 10.dp, horizontal = 3.dp)
                 .graphicsLayer { val s = 1f - 0.08f * press.value; scaleX = s; scaleY = s }
                 .glideTarget(
                     key = app.key, menu = controller.menu,
@@ -356,7 +406,7 @@ private fun SectionHeader(letter: Char) {
 
 /** List mode: icon, name, and what's going on with the app. */
 @Composable
-private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Boolean, isNew: Boolean, uses: Float?) {
+private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Boolean, isNew: Boolean, tag: String? = null, prediction: Boolean = false) {
     val palette = LocalPalette.current
     val motion = LocalMotionScale.current
     val press = remember { Animatable(0f) }
@@ -368,19 +418,21 @@ private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Bool
     Row(
         Modifier
             .fillMaxWidth()
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
             .graphicsLayer { val s = 1f - 0.03f * press.value; scaleX = s; scaleY = s }
             .clip(RoundedCornerShape(18.dp))
-            .background(palette.accent.copy(alpha = 0.10f * press.value))
+            .drawBehind { val p = press.value; if (p > 0f) drawRect(palette.accent.copy(alpha = 0.10f * p)) }
             .glideTarget(
                 key = app.key, menu = controller.menu,
                 onPress = { down -> scope.launch { if (down) press.animateTo(1f, Springs.Snappy.spec(motion)) else press.animateTo(0f, androidx.compose.animation.core.spring(0.45f, 520f)) } },
-                onTap = { b -> controller.launch(app, b) },
+                onTap = { b -> controller.launch(app, b, fromPrediction = prediction) },
                 onLongPress = { b -> controller.appMenu(app, b) },
             )
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppIconView(app, 42.dp)
+        val settings = LocalSettings.current
+        AppIconView(app, 42.dp, reflection = if (settings.drawerReflectiveIcons) settings.drawerIconReflection else 0f)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(app.label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 15.5.sp, color = palette.onGlass), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -393,46 +445,138 @@ private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Bool
 /** "All", "Most used", "New", the categories this phone has, and "Work"; plus the view options. */
 private fun drawerFilters(apps: List<AppEntry>, counts: Map<String, Float>, now: Long): List<Pair<String, String>> = buildList {
     add("all" to "All")
-    if (counts.isNotEmpty()) add("used" to "Most used")
+    if (apps.any { (counts[it.key] ?: 0f) > 0f }) add("used" to "Most used")
     if (apps.any { it.firstInstallTime > now - 14 * 86_400_000L }) add("new" to "New")
     val present = apps.groupingBy { it.category }.eachCount()
     AppCategory.entries.filter { it != AppCategory.Other && (present[it] ?: 0) >= 2 }.forEach { add(it.name to it.label) }
     if (apps.any { it.isWork }) add("work" to "Work profile")
 }
 
-@Composable
-private fun FilterRow(filters: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit, onOptions: (Rect) -> Unit) {
-    val palette = LocalPalette.current
-    var optionsAt by remember { mutableStateOf(Rect.Zero) }
-    Row(Modifier.fillMaxWidth().padding(bottom = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-        androidx.compose.foundation.lazy.LazyRow(
-            Modifier.weight(1f), contentPadding = PaddingValues(start = 18.dp, end = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            items(filters.size, key = { filters[it].first }) { i ->
-                val (id, label) = filters[i]
-                val on = id == selected
-                Box(
-                    Modifier
-                        .clip(RoundedCornerShape(50))
-                        .background(if (on) palette.accent.copy(alpha = 0.26f) else palette.glassTint)
-                        .pressable({ onPick(id) })
-                        .padding(horizontal = 14.dp, vertical = 8.dp),
-                ) { Text(label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = if (on) palette.onGlass else palette.onGlassMuted), maxLines = 1) }
-            }
+internal data class DrawerAppearance(val palette: AtmosPalette, val top: Color, val middle: Color, val bottom: Color)
+
+internal fun drawerAppearance(wallpaper: AtmosPalette, mode: DrawerTintMode, strength: Float, custom: String): DrawerAppearance {
+    val tone = when (mode) {
+        DrawerTintMode.Neutral -> OkLch(0.5, 0.0, 0.0)
+        DrawerTintMode.Wallpaper -> OkLch.from(wallpaper.accent)
+        DrawerTintMode.Custom -> custom.trim().removePrefix("#").takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) }
+            ?.toLongOrNull(16)?.let { OkLch.fromArgb(0xff000000.toInt() or it.toInt()) } ?: OkLch.from(wallpaper.accent)
+    }
+    val weight = strength.takeIf { it.isFinite() }?.coerceIn(0f, 1f)?.toDouble() ?: 0.55
+    val light = wallpaper.isLight
+    val surfaceChroma = (tone.c * 0.85).coerceAtMost(0.10) * weight
+    val accentChroma = (tone.c * 1.1).coerceAtMost(0.16) * weight
+    fun tint(l: Double, c: Double, a: Float = 1f) = OkLch(l, c, tone.h).toColor(a)
+    val ink = tint(if (light) 0.21 else 0.96, surfaceChroma * 0.12)
+    val muted = tint(if (light) 0.34 else 0.89, surfaceChroma * 0.3)
+    val accent = tint(if (light) 0.43 else 0.84, accentChroma)
+    val top = tint(if (light) 0.95 else 0.265, surfaceChroma, 0.83f)
+    val middle = tint(if (light) 0.96 else 0.215, surfaceChroma * 0.67, 0.82f)
+    val bottom = tint(if (light) 0.95 else 0.185, surfaceChroma * 0.40, 0.80f)
+    val palette = wallpaper.copy(
+        onGlass = ink, onGlassMuted = muted, accent = accent, accentAlt = accent,
+        glow = tint(if (light) 0.61 else 0.75, accentChroma),
+        glassTint = middle.copy(alpha = 0.40f),
+        glassEdge = ink.copy(alpha = 0.20f),
+        scrim = tint(if (light) 0.88 else 0.15, surfaceChroma * 0.50, 0.31f),
+    )
+    return DrawerAppearance(palette, top, middle, bottom)
+}
+
+private fun Modifier.drawerVeil(
+    appearance: DrawerAppearance,
+    backdrop: Backdrop?,
+    shape: Shape,
+    reactive: Boolean,
+    progress: () -> Float,
+): Modifier = drawWithCache {
+    fun surface(c: Color) = if (reactive) c.copy(alpha = if (backdrop != null) c.alpha else 0.93f) else c.copy(alpha = 1f)
+    val veil = Brush.verticalGradient(
+        0f to surface(appearance.top),
+        0.35f to surface(appearance.middle),
+        1f to surface(appearance.bottom),
+    )
+    val rise = 90.dp.toPx()
+    val outline = shape.createOutline(size, layoutDirection, this)
+    val lightSide = ((backdrop?.lightSide ?: -0.4f) * 0.5f + 0.5f).coerceIn(0f, 1f)
+    val sheen = Brush.linearGradient(
+        0f to Color.White.copy(alpha = if (appearance.palette.isLight) 0.23f else 0.11f),
+        0.52f to Color.Transparent,
+        start = Offset(size.width * lightSide, 0f),
+        end = Offset(size.width * (0.85f - lightSide * 0.7f), size.height * 0.62f),
+    )
+    val edge = Brush.verticalGradient(
+        0f to appearance.palette.onGlass.copy(alpha = if (reactive) 0.30f else 0.12f),
+        0.67f to appearance.palette.onGlass.copy(alpha = if (reactive) 0.08f else 0.02f),
+    )
+    val stroke = Stroke(1.3.dp.toPx())
+    onDrawWithContent {
+        if (reactive && backdrop != null) {
+            // Counter-translate the cached wallpaper under the moving panel. The glass travels,
+            // but samples roughly the same screen-space wallpaper pixels behind it.
+            val p = progress().coerceIn(0f, 1f)
+            val zoom = 0.96f + 0.04f * p
+            val dw = (size.width / zoom).roundToInt().coerceAtLeast(1)
+            val dh = (size.height / zoom).roundToInt().coerceAtLeast(1)
+            val dx = ((size.width - dw) * 0.5f).roundToInt()
+            val dy = -((1f - p) * rise / zoom).roundToInt()
+            drawImage(backdrop.blur, dstOffset = IntOffset(dx, dy), dstSize = IntSize(dw, dh), filterQuality = FilterQuality.Low)
         }
-        Box(
-            Modifier
-                .padding(end = 14.dp)
-                .size(38.dp)
-                .clip(CircleShape)
-                .background(palette.glassTint)
-                .onGloballyPositioned { optionsAt = it.boundsInRoot() }
-                .pressable({ onOptions(optionsAt) }),
-            contentAlignment = Alignment.Center,
-        ) { Image(Glyphs.Bars, null, Modifier.size(17.dp), colorFilter = ColorFilter.tint(palette.onGlass)) }
+        drawRect(veil)
+        if (reactive) drawRect(sheen)
+        drawContent()
+        drawOutline(outline, edge, style = stroke)
     }
 }
 
+@Composable
+private fun DrawerHeading(count: Int, onOptions: (Rect) -> Unit) {
+    val palette = LocalPalette.current
+    var anchor by remember { mutableStateOf(Rect.Zero) }
+    Row(
+        Modifier.fillMaxWidth().padding(start = 24.dp, end = 16.dp, top = 12.dp, bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Column(Modifier.weight(1f)) {
+            Box(Modifier.width(22.dp).height(3.dp).clip(CircleShape).background(palette.accent))
+            Spacer(Modifier.height(5.dp))
+            Text("Apps", style = TextStyle(fontFamily = Flex.family(600, 98f, 32f), fontSize = 30.sp, color = palette.onGlass))
+        }
+        Text(count.toString(), style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = palette.onGlassMuted))
+        Spacer(Modifier.width(12.dp))
+        Box(
+            Modifier.size(44.dp).clip(CircleShape)
+                .background(palette.onGlass.copy(alpha = 0.07f))
+                .border(1.dp, palette.onGlass.copy(alpha = 0.10f), CircleShape)
+                .onGloballyPositioned { anchor = it.boundsInRoot() }
+                .drawerButton { onOptions(anchor) },
+            contentAlignment = Alignment.Center,
+        ) { Image(Glyphs.Bars, "Drawer options", Modifier.size(18.dp), colorFilter = ColorFilter.tint(palette.onGlass)) }
+    }
+}
+
+@Composable
+private fun FilterRow(filters: List<Pair<String, String>>, selected: String, onPick: (String) -> Unit) {
+    if (filters.size <= 1) return
+    val palette = LocalPalette.current
+    LazyRow(
+        Modifier.fillMaxWidth().padding(bottom = 3.dp),
+        contentPadding = PaddingValues(horizontal = 17.dp),
+        horizontalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        items(filters, key = { it.first }) { (id, label) ->
+            val on = id == selected
+            val shape = RoundedCornerShape(14.dp)
+            Box(
+                Modifier.clip(shape)
+                    .background(if (on) palette.accent.copy(alpha = 0.15f) else Color.Transparent)
+                    .border(1.dp, (if (on) palette.accent else palette.onGlass).copy(alpha = if (on) 0.27f else 0.10f), shape)
+                    .drawerButton { onPick(id) }
+                    .heightIn(min = 38.dp).padding(horizontal = 13.dp),
+                contentAlignment = Alignment.Center,
+            ) { Text(label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = if (on) palette.onGlass else palette.onGlassMuted), maxLines = 1) }
+        }
+    }
+}
 
 /** Something just copied, offered once: open a link, dial a number, or search the words. Opt-in. */
 private data class ClipHint(val stamp: Long, val icon: ImageVector, val title: String, val subtitle: String, val intent: Intent?)
@@ -476,157 +620,86 @@ private fun ClipHintRow(controller: LauncherController, open: Boolean) {
 }
 
 @Composable
-private fun NextUpRow(controller: LauncherController, cols: Int) {
-    val palette = LocalPalette.current
-    // Same columns as the grid below, so every icon lines up with the ones under it.
-    Column {
-        Text("Next up", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = palette.onGlassMuted), modifier = Modifier.padding(start = 10.dp, bottom = 2.dp))
-        PredictionIcons(controller, cols, LocalSettings.current.drawerLabels)
-        Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).height(0.8.dp).background(palette.glassEdge))
-    }
-}
-
-/** Keep prediction priority on the physical right without mirroring normal drawer content. */
-@Composable
-private fun PredictionIcons(controller: LauncherController, cols: Int, labels: Boolean) {
-    val apps = controller.nextUp.take(cols)
-    val contentDirection = LocalLayoutDirection.current
-    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
-        Row(Modifier.fillMaxWidth()) {
-            repeat(cols - apps.size) { Spacer(Modifier.weight(1f)) }
-            apps.asReversed().forEach { app ->
-                androidx.compose.runtime.key(app.key) {
-                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
-                        CompositionLocalProvider(LocalLayoutDirection provides contentDirection) {
-                            DrawerApp(controller, app, labels, prediction = true)
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun GroupHeader(label: String, count: Int) {
+private fun GroupHeader(label: String, count: Int?) {
     val palette = LocalPalette.current
     Row(Modifier.fillMaxWidth().padding(start = 10.dp, end = 10.dp, top = 18.dp, bottom = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 15.sp, color = palette.onGlass))
-        Spacer(Modifier.width(8.dp))
-        Text("$count", style = TextStyle(fontFamily = Flex.ui, fontSize = 12.sp, color = palette.onGlassMuted))
+        if (count != null) {
+            Spacer(Modifier.width(8.dp))
+            Text("$count", style = TextStyle(fontFamily = Flex.ui, fontSize = 12.sp, color = palette.onGlassMuted))
+        }
         Spacer(Modifier.width(10.dp))
         Box(Modifier.weight(1f).height(0.8.dp).background(palette.glassEdge))
     }
 }
 
-/**
- * What you see when you tap the search field before typing: apps you're likely to want, what you
- * searched for before, and the kinds of things search can do, each one tap away.
- */
+/** Recent queries are optional, compact, and never replace the app library. */
 @Composable
-private fun SearchSuggestions(controller: LauncherController, apps: List<AppEntry>, cols: Int, onDone: () -> Unit) {
+private fun RecentSearches(controller: LauncherController) {
     val palette = LocalPalette.current
-    val now = remember { System.currentTimeMillis() }
-    val fresh = remember(apps) { apps.filter { it.firstInstallTime > now - 7 * 86_400_000L }.sortedByDescending { it.firstInstallTime }.take(cols) }
-    val tries = listOf("timer 10m" to Glyphs.Timer, "alarm 7am" to Glyphs.Alarm, "18% of 2400" to Glyphs.Calc, "wifi" to Glyphs.Gear, "bluetooth" to Glyphs.Gear)
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 32.dp)) {
-        if (controller.nextUp.isNotEmpty()) item("s") {
-            Column(Modifier.animateItem()) {
-                SuggestTitle("Suggested")
-                PredictionIcons(controller, cols, labels = true)
-            }
-        }
-        if (controller.recentSearches.isNotEmpty()) item("r") {
-            Column(Modifier.animateItem()) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    SuggestTitle("Recent", Modifier.weight(1f))
-                    Text("Clear", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = palette.accent),
-                        modifier = Modifier.padding(end = 12.dp, top = 12.dp).pressable({ controller.clearRecentSearches() }))
-                }
-                androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(controller.recentSearches.size) { i ->
-                        val q = controller.recentSearches[i]
-                        SuggestChip(q, Glyphs.Clock) { controller.query = q }
-                    }
-                }
-            }
-        }
-        item("t") {
-            Column(Modifier.animateItem()) {
-                SuggestTitle("Try")
-                androidx.compose.foundation.lazy.LazyRow(contentPadding = PaddingValues(horizontal = 10.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(tries.size) { i -> SuggestChip(tries[i].first, tries[i].second) { controller.query = tries[i].first } }
-                }
-            }
-        }
-        if (fresh.isNotEmpty()) item("n") {
-            Column(Modifier.animateItem()) {
-                SuggestTitle("Recently installed")
-                Row(Modifier.fillMaxWidth()) {
-                    fresh.forEach { a -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { DrawerApp(controller, a, true) } }
-                    repeat(cols - fresh.size) { Spacer(Modifier.weight(1f)) }
-                }
-            }
-        }
-        item("x") {
-            Box(Modifier.fillMaxWidth().padding(top = 16.dp), contentAlignment = Alignment.Center) {
-                Text("Show all apps", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = palette.onGlassMuted),
-                    modifier = Modifier.clip(RoundedCornerShape(50)).background(palette.glassTint).pressable(onDone).padding(horizontal = 16.dp, vertical = 9.dp))
-            }
-        }
-    }
-}
-
-@Composable
-private fun SuggestTitle(t: String, modifier: Modifier = Modifier) {
-    Text(t, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = LocalPalette.current.onGlassMuted), modifier = modifier.padding(start = 12.dp, top = 14.dp, bottom = 6.dp))
-}
-
-@Composable
-private fun SuggestChip(label: String, icon: ImageVector, onTap: () -> Unit) {
-    val palette = LocalPalette.current
-    Row(
-        Modifier.clip(RoundedCornerShape(50)).background(palette.glassTint).pressable(onTap).padding(horizontal = 14.dp, vertical = 9.dp),
-        verticalAlignment = Alignment.CenterVertically,
+    LazyRow(
+        Modifier.fillMaxWidth().padding(bottom = 5.dp), contentPadding = PaddingValues(horizontal = 18.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(icon, null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(palette.accent))
-        Spacer(Modifier.width(8.dp))
-        Text(label, style = TextStyle(fontFamily = Flex.ui, fontSize = 13.5.sp, color = palette.onGlass), maxLines = 1)
+        item { Text("Recent", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = palette.onGlassMuted)) }
+        items(controller.recentSearches.take(4), key = { it }) { q ->
+            Text(q, modifier = Modifier.clip(CircleShape).background(palette.onGlass.copy(alpha = 0.07f))
+                .drawerButton { controller.query = q }.padding(horizontal = 11.dp, vertical = 7.dp),
+                style = TextStyle(fontFamily = Flex.ui, fontSize = 13.sp, color = palette.onGlass),
+                maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        item {
+            Text("Clear", modifier = Modifier.drawerButton { controller.clearRecentSearches() }.padding(7.dp),
+                style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = palette.accent))
+        }
     }
 }
 
 @Composable
-private fun SearchBar(controller: LauncherController, focus: FocusRequester, apps: List<AppEntry>, onFocus: (Boolean) -> Unit = {}, onTapField: () -> Unit = {}) {
+private fun SearchBar(controller: LauncherController, focus: FocusRequester, apps: List<AppEntry>, onFocus: (Boolean) -> Unit) {
     val palette = LocalPalette.current
     val ctx = LocalContext.current
+    var focused by remember { mutableStateOf(false) }
+    val shape = RoundedCornerShape(18.dp)
     Row(
-        Modifier
-            .padding(horizontal = 18.dp, vertical = 12.dp)
-            .fillMaxWidth()
-            .height(52.dp)
-            .glass(RoundedCornerShape(26.dp), emphasis = 1.3f)
-            .padding(horizontal = 16.dp),
+        Modifier.padding(start = 18.dp, end = 18.dp, top = 3.dp, bottom = 10.dp)
+            .fillMaxWidth().heightIn(min = 52.dp).clip(shape)
+            .background(palette.onGlass.copy(alpha = if (focused) 0.10f else 0.07f))
+            .border(1.dp, (if (focused) palette.accent else palette.onGlass).copy(alpha = if (focused) 0.46f else 0.13f), shape)
+            .padding(start = 14.dp, end = 5.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         Image(Glyphs.Search, null, Modifier.size(20.dp), colorFilter = ColorFilter.tint(palette.onGlassMuted))
         Spacer(Modifier.width(12.dp))
-        Box(Modifier.weight(1f)) {
-            if (controller.query.isEmpty()) {
-                Text("Search apps, settings, math, \"timer 5m\"", style = TextStyle(fontFamily = Flex.ui, fontSize = 16.sp, color = palette.onGlassMuted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        BasicTextField(
+            value = controller.query,
+            onValueChange = { controller.query = it },
+            singleLine = true,
+            textStyle = TextStyle(fontFamily = Flex.ui, fontSize = 16.sp, color = palette.onGlass),
+            cursorBrush = SolidColor(palette.accent),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
+            keyboardActions = KeyboardActions(onGo = { runTopResult(ctx, controller, apps) }),
+            modifier = Modifier.weight(1f).heightIn(min = 52.dp).focusRequester(focus)
+                .onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) }
+                .testTag("drawer-search"),
+            decorationBox = { field ->
+                Box(Modifier.fillMaxWidth().heightIn(min = 52.dp), contentAlignment = Alignment.CenterStart) {
+                    if (controller.query.isEmpty()) Text(
+                        "Search apps",
+                        style = TextStyle(fontFamily = Flex.ui, fontSize = 16.sp, color = palette.onGlassMuted),
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    field()
+                }
+            },
+        )
+        if (controller.query.isNotEmpty()) {
+            Box(Modifier.size(44.dp).clip(CircleShape).drawerButton { controller.query = "" },
+                contentAlignment = Alignment.Center) {
+                Image(Glyphs.Close, "Clear search", Modifier.size(17.dp), colorFilter = ColorFilter.tint(palette.onGlassMuted))
             }
-            BasicTextField(
-                value = controller.query,
-                onValueChange = { controller.query = it },
-                singleLine = true,
-                textStyle = TextStyle(fontFamily = Flex.ui, fontSize = 16.sp, color = palette.onGlass),
-                cursorBrush = SolidColor(palette.accent),
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-                keyboardActions = KeyboardActions(onGo = { runTopResult(ctx, controller, apps) }),
-                modifier = Modifier.fillMaxWidth().focusRequester(focus)
-                    .onFocusChanged { onFocus(it.isFocused) }
-                    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false); onTapField() } },
-            )
         }
+
     }
 }
 
@@ -656,7 +729,6 @@ private fun start(ctx: Context, i: Intent) {
 
 @Composable
 private fun SearchResults(controller: LauncherController, apps: List<AppEntry>) {
-    val palette = LocalPalette.current
     val ctx = LocalContext.current
     val results = remember(controller.query, apps) { SearchEngine.search(controller.query, apps, controller.predictedKeys()) }
     val appHits = results.filterIsInstance<SearchResult.App>()
@@ -673,16 +745,6 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>) 
     val canAsk = remember(controller.query) { ai.looksLikeRequest(controller.query) }
     var askReply by remember(controller.query) { mutableStateOf<String?>(null) }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp)) {
-        if (canAsk) {
-            item {
-                ResultCard(Glyphs.Sparkle, askReply ?: "Ask Atmos", if (askReply == null) "\u201c${controller.query.trim()}\u201d" else "Tap to ask again") {
-                    val q = controller.query
-                    askReply = "Thinking\u2026"
-                    controller.haptics.tick()
-                    controller.launchUi { askReply = ai.runCommand(q); controller.haptics.confirm() }
-                }
-            }
-        }
         results.filterIsInstance<SearchResult.Calc>().forEach { c ->
             item {
                 ResultCard(Glyphs.Calc, "= ${c.value}", "Tap to copy", big = true) { perform(ctx, controller, c) }
@@ -692,15 +754,12 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>) 
             item { ResultCard(Glyphs.Timer, c.title, c.subtitle) { perform(ctx, controller, c) } }
         }
         if (appHits.isNotEmpty()) {
-            item {
-                Column(Modifier.padding(vertical = 6.dp)) {
-                    appHits.chunked(4).forEach { row ->
-                        Row(Modifier.fillMaxWidth()) {
-                            row.forEach { hit -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { DrawerApp(controller, hit.app, true) } }
-                            repeat(4 - row.size) { Spacer(Modifier.weight(1f)) }
-                        }
-                    }
-                }
+            item(key = "matches-label") {
+                Text("Apps", modifier = Modifier.padding(start = 8.dp, top = 3.dp, bottom = 4.dp),
+                    style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = LocalPalette.current.onGlassMuted))
+            }
+            items(appHits, key = { "app:${it.app.key}" }) { hit ->
+                DrawerRow(controller, hit.app, badge = false, isNew = false, tag = "drawer-match-${hit.app.key}")
             }
         }
         if (shortcutHits.isNotEmpty()) items(shortcutHits, key = { it.second.id + it.first.key }) { (owner, sc) ->
@@ -709,23 +768,42 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>) 
             }
         }
         items(results.filterIsInstance<SearchResult.SettingsPage>()) { s -> ResultCard(Glyphs.Gear, s.title, "Settings") { perform(ctx, controller, s) } }
+        if (canAsk) {
+            item {
+                ResultCard(Glyphs.Sparkle, askReply ?: "Ask Atmos", if (askReply == null) "\u201c${controller.query.trim()}\u201d" else "Tap to ask again", tag = "drawer-ask") {
+                    val q = controller.query
+                    askReply = "Thinking\u2026"
+                    controller.haptics.tick()
+                    controller.launchUi { askReply = ai.runCommand(q); controller.haptics.confirm() }
+                }
+            }
+        }
         items(results.filterIsInstance<SearchResult.Web>()) { w -> ResultCard(Glyphs.Globe, "Search the web for \"${w.query}\"", "Browser") { perform(ctx, controller, w) } }
     }
 }
 
+private fun Modifier.drawerButton(action: () -> Unit): Modifier = this
+    .semantics(mergeDescendants = true) {
+        role = Role.Button
+        onClick { action(); true }
+    }
+    .pressable(action)
+
 @Composable
-private fun ResultCard(icon: ImageVector, title: String, subtitle: String, big: Boolean = false, onTap: () -> Unit) {
+private fun ResultCard(icon: ImageVector, title: String, subtitle: String, big: Boolean = false, tag: String? = null, onTap: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier
             .padding(vertical = 5.dp)
             .fillMaxWidth()
-            .glass(RoundedCornerShape(20.dp), emphasis = 1.2f)
-            .pressable(onTap)
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.onGlass.copy(alpha = 0.065f))
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .drawerButton(onTap)
             .padding(horizontal = 16.dp, vertical = if (big) 16.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Box(Modifier.size(36.dp).glass(CircleShape), contentAlignment = Alignment.Center) {
+        Box(Modifier.size(36.dp).clip(CircleShape).background(palette.accent.copy(alpha = 0.13f)), contentAlignment = Alignment.Center) {
             Image(icon, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(palette.accent))
         }
         Spacer(Modifier.width(14.dp))
@@ -753,6 +831,8 @@ private fun AlphabetScrubber(letters: List<Char>, modifier: Modifier, onLetter: 
     var height by remember { mutableFloatStateOf(1f) }
     val bubble = with(LocalDensity.current) { 64.dp.toPx() }
     val latest by androidx.compose.runtime.rememberUpdatedState(letters)
+    val selectLetter by androidx.compose.runtime.rememberUpdatedState(onLetter)
+    val tick by androidx.compose.runtime.rememberUpdatedState(onTick)
     Box(
         modifier
             .onSizeChanged { height = it.height.toFloat().coerceAtLeast(1f) }
@@ -762,9 +842,10 @@ private fun AlphabetScrubber(letters: List<Char>, modifier: Modifier, onLetter: 
                     down.consume()
                     fun pick(y: Float) {
                         val ls = latest
+                        if (ls.isEmpty()) return
                         fingerY = y.coerceIn(0f, height)
                         val i = (fingerY / height * ls.size).toInt().coerceIn(0, ls.lastIndex)
-                        if (ls[i] != current) { current = ls[i]; onTick(); onLetter(ls[i]) }
+                        if (ls[i] != current) { current = ls[i]; tick(); selectLetter(ls[i]) }
                     }
                     pick(down.position.y)
                     while (true) {
@@ -777,6 +858,8 @@ private fun AlphabetScrubber(letters: List<Char>, modifier: Modifier, onLetter: 
                 }
             },
     ) {
+        Box(Modifier.align(Alignment.Center).fillMaxHeight().width(25.dp).clip(CircleShape)
+            .background(palette.onGlass.copy(alpha = 0.075f)))
         Column(Modifier.fillMaxSize()) {
             letters.forEachIndexed { i, l ->
                 Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {

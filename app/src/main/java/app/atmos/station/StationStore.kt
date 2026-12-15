@@ -22,10 +22,7 @@ data class StationLayout(
     val weatherCity: String = "",
 )
 
-/**
- * The Station's layout. Live and Needs you always lead; the modules below follow your order, or, with
- * adaptive order on, the module you tend to use at this hour moves up.
- */
+/** The fixed toolkit follows your order; explicit actions teach only the contextual Now tile. */
 class StationStore(context: Context) {
     private val file = File(context.filesDir, "station.json")
     private val _layout = MutableStateFlow(StationLayout())
@@ -38,11 +35,11 @@ class StationStore(context: Context) {
 
     fun move(m: Module, delta: Int) = update { l ->
         val list = l.order.toMutableList(); val i = list.indexOf(m); val j = (i + delta).coerceIn(0, list.lastIndex)
-        list.removeAt(i); list.add(j, m); l.copy(order = list, adaptive = false)
+        list.removeAt(i); list.add(j, m); l.copy(order = list)
     }
 
-    /** A new order, from dragging in the editor: your order wins over the adaptive one from now on. */
-    fun reorder(order: List<Module>) = update { l -> l.copy(order = order + l.order.filter { it !in order }, adaptive = false) }
+    /** A new order from dragging is always kept, including with the optional Now tile enabled. */
+    fun reorder(order: List<Module>) = update { l -> l.copy(order = order + l.order.filter { it !in order }) }
 
     fun used(m: Module) {
         val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
@@ -52,14 +49,13 @@ class StationStore(context: Context) {
         save()
     }
 
-    /** Visible modules in display order for this moment. */
-    fun ordered(l: StationLayout = _layout.value): List<Module> {
-        val visible = l.order.filter { it !in l.hidden }
-        if (!l.adaptive) return visible
-        val h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY)
-        // Stable sort: only modules with a real habit at this hour move ahead of your order.
-        return visible.withIndex().sortedBy { (i, m) -> i - 3f * ((use[m]?.get(h) ?: 0f).coerceAtMost(3f)) }.map { it.value }
+    fun habit(m: Module, now: Long = System.currentTimeMillis()): Float {
+        val h = Calendar.getInstance().apply { timeInMillis = now }.get(Calendar.HOUR_OF_DAY)
+        return use[m]?.get(h) ?: 0f
     }
+
+    /** Keep tool positions stable; Now is the only section that adapts. */
+    fun ordered(l: StationLayout = _layout.value): List<Module> = l.order.filter { it !in l.hidden }
 
     private fun save() = runCatching {
         val l = _layout.value

@@ -5,6 +5,69 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.12.2
+
+- **Settings → Home and dock** and **Drawer and search** each have a reflective-icon toggle and
+  strength. A curved highlight sits inside the individual app button without changing the frosted
+  dock or drawer panel, app order, or touch targets.
+- **Settings → Clock → Liquid Glass style** has Water reflections and a strength slider. The
+  wallpaper-colored reflection stays inside the digits and is subdued when the scene calls for dark ink.
+- **Submerged** uses subtle refraction and a narrow waterline instead of dot-like sparkle.
+  **Lane** keeps the scene’s angle and road-marking color, without decorative bars or a sideways wipe.
+- Source builds target `app.atmos.launcher.preview` by default. Use
+  `./gradlew :app:assembleRelease -PpaperGlassTest=true` for the separate **Paper Glass Test**
+  package. Release APKs must be signed before installation. Glass Test does not replace Preview.
+
+## Paper Preview 0.12.1
+
+Long-press the Home clock and choose its actual **Clock layer**: Auto, Front, Behind subject,
+or Behind near/middle/far. The last three use cached Spatial depth and progressively cover
+the clock with more of the scene without recomputing the model. Manual layer choices no
+longer move the clock. If too much of a digit would disappear, Paper lets the text show
+through. Save per wallpaper or turn on All wallpapers to set the default.
+
+Spatial no longer applies portrait blur to Home without a believable foreground. The drawer's
+depth-focus and wallpaper-reactive glass are separate and stay available.
+
+## Paper Preview 0.12.0
+
+- **Home and dock:** choose icon size (38–62 dp) and whether the launcher expands icons
+  after likely mis-taps. The dock fits narrow screens and keeps its prediction order.
+- **Drawer and search:** choose wallpaper, neutral, or a custom color; adjust tint strength,
+  pick a preset or enter a hex color, and toggle the Next Up grid section or the wallpaper-reactive glass.
+  Layout and search settings are in one place.
+- **Drawer motion:** the familiar floating glass entrance uses one moving surface and samples the
+  cached wallpaper behind it. Keyboard autofocus waits until the sheet has settled.
+- **Clock style:** adjust wall-colored ink across the clock styles. Liquid Glass additionally
+  exposes the local color bleed, digit fill, and a quieter treatment over a large subject.
+- **Spatial:** choose motion strength and whether the drawer softens distant parts of the picture.
+  The clock editor holds the scene still so chosen positions and optical faces line up. Try the
+  opt-in Depth Anything-only foreground mask for clock layering; ambiguous scenes keep the digits
+  clear. The default still uses ML Kit for object outlines and Depth Anything for relative distance.
+
+## Paper Preview 0.11.0
+
+- The prediction-only dock defaults to centered, with the best suggestion on the physical right.
+  In **Settings → Home and dock**, choose Centered or Right side and a maximum of 1–5 apps.
+  The dock can show fewer when there are not enough strong predictions.
+- **Station** keeps tools in the order you set and adds a wallpaper-tinted Now card only when
+  there is a real action to take. Explicit actions improve its local time-of-day preferences.
+- The **drawer** has a wallpaper-aware backdrop and a stable app grid. It uses one search, with
+  direct app matches ahead of secondary actions and a compact Next Up strip when there are
+  useful predictions that are not already on Home.
+- Optional **Spatial** reads relative depth locally and caches a compressed map for the selected
+  photo and crop. Drawer swipes and tilt can move near and far areas by different amounts; far
+  detail softens sooner during the drawer gesture. Low-power mode uses the normal stage.
+- To try it, choose a photo in Paper's wallpaper tools, then use **Settings → Clock → Spatial
+  (experimental) → Download model and enable**. The 27.73 MB INT8 model is not bundled in the APK.
+  The download is checksum-verified. Wallpaper pixels are not sent to the model host or a cloud service.
+- Spatial uses the Apache-2.0 [Depth Anything V2 Small LiteRT export](https://huggingface.co/litert-community/depth-anything-v2-small).
+  It estimates relative distance from one image, not a true 3D reconstruction. A flat or unusable map
+  falls back to the existing stage.
+- The side-by-side release uses the `app.atmos.launcher.preview` package and is signed separately
+  from the normal launcher. A local build or an APK signed with a different certificate cannot replace
+  the installed signed preview without uninstalling it first.
+
 ## What's new in 0.10.0
 
 - **Prediction-only dock.** The strongest current suggestion is nearest the right thumb. There

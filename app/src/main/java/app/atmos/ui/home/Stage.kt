@@ -71,6 +71,7 @@ import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -80,6 +81,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -90,8 +93,11 @@ import app.atmos.atmos
 import app.atmos.core.color.AtmosPalette
 import app.atmos.data.AtmosSettings
 import app.atmos.data.ClockMode
+import app.atmos.data.ClockLayer
 import app.atmos.ui.LauncherController
 import app.atmos.ui.clock.ClockFace
+import app.atmos.ui.clock.GlassClockSettings
+import app.atmos.ui.clock.GlassLook
 import app.atmos.ui.clock.ClockStage
 import app.atmos.ui.clock.SceneClock
 import app.atmos.ui.clock.SceneRead
@@ -103,6 +109,11 @@ import app.atmos.wallpaper.DepthStatus
 import app.atmos.wallpaper.Scene
 import app.atmos.wallpaper.SceneAnalyzer
 import app.atmos.wallpaper.SceneProfile
+import app.atmos.wallpaper.SpatialClockMask
+import app.atmos.wallpaper.SpatialDepth
+import app.atmos.wallpaper.SpatialForeground
+import app.atmos.wallpaper.buildClockPlane
+import app.atmos.wallpaper.manualOcclusionOpacity
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -117,11 +128,12 @@ private const val SUBJECT_SHIFT = 15f
 class DepthMotion(val tilt: State<Offset>, val reveal: FloatState, val revealKey: State<Long>)
 
 @Composable
-fun rememberDepthMotion(tiltEnabled: Boolean): DepthMotion {
-    val tilt = rememberTilt(tiltEnabled)
+fun rememberDepthMotion(tiltEnabled: Boolean, animate: Boolean = true): DepthMotion {
+    val tilt = rememberTilt(tiltEnabled && animate)
     val start = DepthReveal.start.collectAsState()
     val reveal = remember { mutableFloatStateOf(1f) }
-    LaunchedEffect(start.value) {
+    LaunchedEffect(start.value, animate) {
+        if (!animate) { reveal.floatValue = 1f; return@LaunchedEffect }
         if (start.value == 0L) return@LaunchedEffect
         while (true) {
             withFrameMillis { }
@@ -135,7 +147,7 @@ fun rememberDepthMotion(tiltEnabled: Boolean): DepthMotion {
 
 /** A clock edit in progress: everything here previews live and is saved on Done. */
 @Stable
-class ClockEdit(face: ClockFace?, mode: ClockMode, y: Float?, x: Float?, scale: Float, depth: Boolean?, split: Boolean? = null) {
+class ClockEdit(face: ClockFace?, mode: ClockMode, y: Float?, x: Float?, scale: Float, depth: Boolean?, split: Boolean? = null, layer: ClockLayer = ClockLayer.Auto) {
     var face by mutableStateOf(face)
     var mode by mutableStateOf(mode)
     var y by mutableStateOf(y)
@@ -144,6 +156,8 @@ class ClockEdit(face: ClockFace?, mode: ClockMode, y: Float?, x: Float?, scale: 
     var scale by mutableFloatStateOf(scale)
     var depth by mutableStateOf(depth)
     var split by mutableStateOf(split)
+    var layer by mutableStateOf(layer)
+    var layerChanged by mutableStateOf(false)
     var allWallpapers by mutableStateOf(false)
 }
 
@@ -162,22 +176,63 @@ class ClockSetup(
     val maps: SceneMaps? = null,
     /** False while a new wallpaper is still being read: the clock waits, so it moves only once. */
     val settled: Boolean = true,
+    val modelOnlyClock: Boolean = false,
+    val spatialForeground: SpatialForeground? = null,
+    val glassLook: GlassLook = GlassLook(),
+    val chosenLayer: ClockLayer = ClockLayer.Auto,
+    val layerMessage: String? = null,
 )
 
 @Composable
 fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings): ClockSetup {
     val app = LocalContext.current.atmos
     val ctx = LocalContext.current
+    val glass by remember(ctx) { GlassClockSettings.of(ctx) }.look.collectAsStateWithLifecycle()
     val sceneAll by app.wallpapers.scene.collectAsStateWithLifecycle()
     val tweaks by app.clockTweaks.version.collectAsStateWithLifecycle()
     val depthStatus by app.wallpapers.depthStatus.collectAsStateWithLifecycle()
+    val spatialResult by app.wallpapers.spatial.result.collectAsStateWithLifecycle()
+    val spatialEnabled by app.wallpapers.spatial.enabled.collectAsStateWithLifecycle()
+    val spatialPrefs by app.wallpapers.spatial.preferences.collectAsStateWithLifecycle()
+    val spatialStatus by app.wallpapers.spatial.status.collectAsStateWithLifecycle()
     val scene = sceneAll?.takeIf { controller.wallpaperActive }
-    val profile = scene?.profile
+    val sourceProfile = scene?.profile
+    val spatialAsset = spatialResult?.takeIf { spatialEnabled && it.bitmap === scene?.bitmap }
+    val depthMap = spatialAsset?.map
+    val onlyModel = spatialEnabled && spatialPrefs.clockMask == SpatialClockMask.DepthOnly
+    val foreground = spatialAsset?.foreground?.takeIf { onlyModel }
+    val profile = remember(sourceProfile, onlyModel, foreground) {
+        if (!onlyModel) sourceProfile
+        else sourceProfile?.copy(
+            subjectBox = foreground?.box,
+            subject = foreground?.coarse ?: FloatArray(0),
+            subjectFine = foreground?.fine ?: FloatArray(0),
+        )
+    }
     val edit = controller.clockEdit
-    val saved = remember(profile, tweaks) { app.clockTweaks.tweakFor(profile) }
-    val tweak = edit?.let { saved.copy(y = it.y, x = it.x, centered = null, scale = it.scale, depth = it.depth, split = it.split, face = it.face?.name) } ?: saved
+    val saved = remember(sourceProfile, tweaks) { app.clockTweaks.tweakFor(sourceProfile) }
+    val selectedLayer = edit?.layer ?: saved.layer ?: ClockLayer.Auto
+    val positionTweak = edit?.let { saved.copy(y = it.y, x = it.x, centered = null, scale = it.scale, depth = it.depth, split = it.split, face = it.face?.name) } ?: saved
+    // Compose the same layout for every layer choice. The old Boolean (including a migrated
+    // Front preference) no longer alters the search; stacking is applied after composition.
+    val tweak = positionTweak.copy(layer = null, depth = null)
     val mode = edit?.mode ?: settings.clockMode
     val bitmap = scene?.bitmap
+    val candidatePlane by produceState<Triple<android.graphics.Bitmap, ClockLayer, SpatialForeground?>?>(null, bitmap, depthMap, selectedLayer) {
+        val photo = bitmap
+        val map = depthMap
+        value = if (selectedLayer.usesSpatial && photo != null && map != null) {
+            withContext(Dispatchers.Default) { Triple(photo, selectedLayer, buildClockPlane(photo, map, selectedLayer)) }
+        } else null
+    }
+    val modelPlane = candidatePlane?.takeIf { it.first === bitmap && it.second == selectedLayer }
+    val displayedForeground = if (selectedLayer.usesSpatial) modelPlane?.third else foreground
+    val chosenUsesModel = onlyModel || selectedLayer.usesSpatial
+    val manualMaskReady = when (selectedLayer) {
+        ClockLayer.Auto, ClockLayer.Front -> false
+        ClockLayer.Subject -> if (onlyModel) foreground != null else scene?.cutout != null
+        else -> modelPlane?.third != null
+    }
     val analysis by produceState<Pair<android.graphics.Bitmap, Pair<SceneRead?, SceneMaps?>>?>(null, bitmap) {
         value = bitmap?.let { b ->
             withContext(Dispatchers.Default) {
@@ -191,23 +246,28 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     val autoFace = remember(profile, mode, read, mapsNow) {
         if (profile != null && mapsNow != null) ClockPlanner.autoFace(profile, mode, read, mapsNow) else ClockFace.auto(profile, mode)
     }
-    var face = if (edit != null) edit.face ?: autoFace else ClockFace.parse(tweak.face) ?: ClockFace.parse(settings.clockFace) ?: autoFace
+    val selectedFace = if (edit != null) edit.face else ClockFace.parse(tweak.face) ?: ClockFace.parse(settings.clockFace)
+    var face = selectedFace ?: autoFace
     if (face == ClockFace.Window && scene == null) face = ClockFace.Poster // the cutout needs the picture
     val density = LocalDensity.current
     val win = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
     val planned = face != ClockFace.Water && face != ClockFace.Lane && profile != null && mapsNow != null && win.width > 0 && win.height > 0
     val safeTop = WindowInsets.statusBars.getTop(density) + with(density) { 20.dp.toPx() }
-    val canOcclude = settings.depthEffect && scene?.cutout != null
+    val canOcclude = settings.depthEffect &&
+        (if (onlyModel) foreground != null else scene?.cutout != null)
+    val manualPosition = tweak.y != null || tweak.xBias != null
+    // Optical depth is guidance for Auto, never a reason to alter a chosen face or coordinates.
+    val placementMap = depthMap.takeUnless { selectedFace != null || manualPosition }
     fun input() = ClockPlanner.Input(
         ctx, mapsNow!!, profile!!, read, mode, face, tweak, canOcclude,
         win.width.toFloat(), win.height.toFloat(), with(density) { 1.sp.toPx() }, density.density,
-        splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop,
+        splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop, spatial = placementMap,
     )
-    val fallback = remember(profile, mode, tweak, canOcclude, face, read) {
+    val fallback = remember(profile, mode, tweak, canOcclude, face, read, foreground, onlyModel) {
         ClockLayout.place(profile, mode, tweak, canOcclude, face, read)
     }
     // The finger's position previews immediately. Only the settled editor pose runs the glyph search.
-    val key = listOf(profile, mode, tweak, canOcclude, face, mapsNow, win, read, safeTop, settings.splitClock, settings.splitAnywhere)
+    val key = listOf(profile, mode, tweak, canOcclude, face, mapsNow, win, read, safeTop, placementMap, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
     var asyncPlan by remember(bitmap, face, mode) { mutableStateOf<Pair<List<Any?>, ClockPlacement>?>(null) }
     LaunchedEffect(key, planned, edit != null) {
         if (!planned) return@LaunchedEffect
@@ -217,19 +277,48 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         if (p != null) asyncPlan = key to p
     }
     val asyncNow = asyncPlan?.takeIf { it.first == key }?.second
-    val placement = when {
+    val composed = when {
         !planned -> fallback
         asyncNow != null -> asyncNow
-        edit != null -> fallback.copy(ink = asyncPlan?.second?.ink)
+        edit != null || manualPosition -> fallback.copy(depth = false, ink = asyncPlan?.second?.ink)
         else -> asyncPlan?.second ?: fallback
     }
+    val placement = composed.withLayer(selectedLayer, manualMaskReady)
     val palette = LocalPalette.current
     val ink = remember(palette, placement.ink, placement.backdropLuma) {
         placement.ink?.let { toneInk(palette, it.light, it.tintHue, it.tintChroma) } ?: regionalInk(palette, placement.backdropLuma)
     }
-    val stage = scene?.let { s -> remember(s, read) { ClockStage(s.bitmap, s.blur, s.profile.lightSide, s.bitmap.width, s.bitmap.height, read) } }
-    val reading = scene != null && (depthStatus == DepthStatus.Finding || mapsNow == null || (planned && edit == null && asyncNow == null))
-    return ClockSetup(scene, profile, face, autoFace, mode, placement, ink, stage, if (scene == null) DepthStatus.NoScene else depthStatus, mapsNow, settled = !reading)
+    val subjectCoverage = profile?.subjectCoverage ?: 0f
+    val stage = scene?.let { s ->
+        remember(s, read, subjectCoverage) {
+            ClockStage(s.bitmap, s.blur, s.profile.lightSide, s.bitmap.width, s.bitmap.height, read, subjectCoverage)
+        }
+    }
+    val reading = scene != null && ((!onlyModel && depthStatus == DepthStatus.Finding) || mapsNow == null || (planned && edit == null && asyncNow == null))
+    val status = when {
+        scene == null -> DepthStatus.NoScene
+        onlyModel && foreground != null -> DepthStatus.Ready
+        onlyModel && spatialAsset != null -> DepthStatus.NoSubject
+        onlyModel && spatialStatus in setOf(SpatialDepth.Status.NoDepth, SpatialDepth.Status.Unavailable, SpatialDepth.Status.Battery) -> DepthStatus.NoSubject
+        onlyModel -> DepthStatus.Finding
+        else -> depthStatus
+    }
+    val layerMessage = when {
+        selectedLayer == ClockLayer.Auto -> null
+        selectedLayer == ClockLayer.Front -> "Always in front, independent of Auto."
+        selectedLayer == ClockLayer.Subject && !manualMaskReady -> "No usable subject cutout yet; the clock stays in front."
+        selectedLayer.usesSpatial && !spatialEnabled -> "Enable Spatial in Clock settings to use this layer."
+        selectedLayer.usesSpatial && depthMap == null -> "Waiting for this photo’s Spatial depth map."
+        selectedLayer.usesSpatial && modelPlane == null -> "Preparing this depth plane…"
+        selectedLayer.usesSpatial && !manualMaskReady -> "Nothing reaches this depth in the photo."
+        selectedLayer == ClockLayer.Near -> "Only the closest scenery covers the clock."
+        selectedLayer == ClockLayer.Middle -> "Near and middle-distance scenery cover the clock."
+        selectedLayer == ClockLayer.Far -> "More of the scenery covers the clock; digits remain readable."
+        else -> "The subject covers the clock; digits remain readable."
+    }
+    return ClockSetup(scene, sourceProfile, face, autoFace, mode, placement, ink, stage, status, mapsNow,
+        settled = !reading, modelOnlyClock = chosenUsesModel, spatialForeground = displayedForeground, glassLook = glass,
+        chosenLayer = selectedLayer, layerMessage = layerMessage)
 }
 
 // ------------------------------------------------------------------------------------------------- the stage
@@ -249,7 +338,11 @@ private inline fun DrawScope.sceneLayer(shift: Offset, zoom: Float, block: DrawS
  * as it steps forward (a portrait look); [dim] darkens the picture for the cutout clock.
  */
 @Composable
-fun StageBack(setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn: Boolean, blurBackground: Boolean = false, dim: Boolean = false) {
+fun StageBack(
+    setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn: Boolean,
+    blurBackground: Boolean = false, dim: Boolean = false,
+    spatial: SpatialWarp? = null, drawer: () -> Float = { 0f }, drawerFocus: Boolean = true,
+) {
     val scene = setup.scene ?: return
     val img = remember(scene.bitmap) { scene.bitmap.asImageBitmap() }
     var current by remember { mutableStateOf(img) }
@@ -268,9 +361,18 @@ fun StageBack(setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn:
     val subj = with(density) { SUBJECT_SHIFT.dp.toPx() }
     val box = scene.profile.subjectBox
     val plateAt = remember(box, scene.bitmap) { box?.let { SceneAnalyzer.plateRect(it, scene.bitmap.width, scene.bitmap.height) } }
-    val showDepth = depthOn && scene.cutout != null && box != null
+    val spatialMesh = remember(spatial) { spatial?.mesh() }
+    val spatialPlate = remember(spatial, plateAt) { if (plateAt != null) spatial?.mesh(plateAt) else null }
+    val spatialCutout = remember(spatial, box) { if (box != null) spatial?.mesh(box) else null }
+    val showDepth = !setup.modelOnlyClock && depthOn && scene.cutout != null && box != null
     val dimA by androidx.compose.animation.core.animateFloatAsState(if (dim) 0.52f else 0f, androidx.compose.animation.core.tween(600), label = "dim")
-    val blurA by androidx.compose.animation.core.animateFloatAsState(if (blurBackground && showDepth) 1f else 0f, androidx.compose.animation.core.tween(500), label = "blur")
+    // A depth map alone is not a portrait subject. Keep Home sharp unless the
+    // explicit portrait setting has an actual foreground to work behind.
+    val portraitSubject = showDepth ||
+        (depthOn && setup.modelOnlyClock && !setup.chosenLayer.usesSpatial && setup.spatialForeground != null)
+    val blurA by androidx.compose.animation.core.animateFloatAsState(
+        if (blurBackground && portraitSubject) 1f else 0f, androidx.compose.animation.core.tween(500), label = "blur",
+    )
     val blurPx = with(density) { 14.dp.toPx() }
     val pulse = if (editing && showDepth) {
         rememberInfiniteTransition(label = "edit").animateFloat(0.25f, 0.75f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse").value
@@ -279,7 +381,7 @@ fun StageBack(setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn:
     val loc = remember { IntArray(2) }
     Canvas(
         Modifier.fillMaxSize().graphicsLayer {
-            val r = blurA * motion.reveal.floatValue * blurPx
+            val r = if (spatial == null) blurA * motion.reveal.floatValue * blurPx else 0f
             renderEffect = if (r > 0.5f) androidx.compose.ui.graphics.BlurEffect(r, r, androidx.compose.ui.graphics.TileMode.Clamp) else null
         },
     ) {
@@ -290,9 +392,22 @@ fun StageBack(setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn:
         val zc = z * cover(bgShift)
         sceneLayer(bgShift, zc) {
             previous?.let { drawImage(it, dstOffset = IntOffset(-loc[0], -loc[1])) }
-            drawImage(current, dstOffset = IntOffset(-loc[0], -loc[1]), alpha = if (previous != null) fade.value else 1f)
+            val alpha = if (previous != null) fade.value else 1f
+            val reveal = motion.reveal.floatValue
+            if (spatialMesh != null && spatial != null && current === img) {
+                spatialMesh.draw(this, scene.bitmap, loc, t, reveal, alpha)
+                val soft = spatial.scene.farBlur
+                val p = if (drawerFocus) drawer().coerceIn(0f, 1f) else 0f
+                val blur = maxOf(p * p * (3f - 2f * p) * 0.8f, blurA * reveal * 0.52f)
+                if (soft != null && blur > 0.01f) spatialMesh.draw(this, soft, loc, t, reveal, blur * alpha)
+            } else {
+                drawImage(current, dstOffset = IntOffset(-loc[0], -loc[1]), alpha = alpha)
+            }
             val plate = scene.plate
-            if (showDepth && previous == null && plate != null && plateAt != null) drawImage(plate, dstOffset = IntOffset(plateAt.left - loc[0], plateAt.top - loc[1]), dstSize = IntSize(plateAt.width(), plateAt.height()))
+            if (showDepth && previous == null && plate != null && plateAt != null) {
+                if (spatialPlate != null) spatialPlate.draw(this, plate.asAndroidBitmap(), loc, t, reveal)
+                else drawImage(plate, dstOffset = IntOffset(plateAt.left - loc[0], plateAt.top - loc[1]), dstSize = IntSize(plateAt.width(), plateAt.height()))
+            }
         }
         if (dimA > 0f) drawRect(Color.Black.copy(alpha = dimA))
     }
@@ -300,7 +415,7 @@ fun StageBack(setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn:
         view.getLocationOnScreen(loc)
         val t = motion.tilt.value
         val zc = DepthReveal.zoom(motion.reveal.floatValue) * cover(Offset(t.x * bg, t.y * bg))
-        sceneLayer(Offset(t.x * subj, t.y * subj), zc) {
+        sceneLayer(if (spatialCutout != null) Offset(t.x * bg, t.y * bg) else Offset(t.x * subj, t.y * subj), zc) {
             val cut = scene.cutout!!
             val at = IntOffset(box!!.left - loc[0], box.top - loc[1]); val sz = IntSize(box.width(), box.height())
             val a = if (previous != null) fade.value else 1f
@@ -309,31 +424,45 @@ fun StageBack(setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn:
                 val g = 6.dp.roundToPx()
                 drawImage(cut, dstOffset = IntOffset(at.x - g, at.y - g), dstSize = IntSize(sz.width + 2 * g, sz.height + 2 * g), alpha = pulse, colorFilter = ColorFilter.tint(accent))
             }
-            drawImage(cut, dstOffset = at, dstSize = sz, alpha = a)
+            if (spatialCutout != null) spatialCutout.draw(this, cut.asAndroidBitmap(), loc, t, motion.reveal.floatValue, a)
+            else drawImage(cut, dstOffset = at, dstSize = sz, alpha = a)
         }
     }
 }
 
 /** The subject again, above the clock: it fades in as the reveal settles, so the subject steps in front. */
 @Composable
-fun StageFront(setup: ClockSetup, motion: DepthMotion, depthOn: Boolean, visible: State<Float>? = null) {
+fun StageFront(
+    setup: ClockSetup, motion: DepthMotion, depthOn: Boolean,
+    visible: State<Float>? = null, spatial: SpatialWarp? = null, layout: HomeLayoutState? = null,
+) {
     val scene = setup.scene ?: return
-    val box = scene.profile.subjectBox ?: return
-    val cut = scene.cutout ?: return
     if (!depthOn || !setup.placement.hasOcclusion) return
+    val modelCut = setup.spatialForeground
+    val box = (if (setup.modelOnlyClock) modelCut?.box else scene.profile.subjectBox) ?: return
+    val cut = (if (setup.modelOnlyClock) modelCut?.image else scene.cutout) ?: return
     val view = LocalView.current
     val subj = with(LocalDensity.current) { SUBJECT_SHIFT.dp.toPx() }
     val bg = with(LocalDensity.current) { BG_SHIFT.dp.toPx() }
+    val mesh = remember(spatial, box) { spatial?.takeIf { it.scene.bitmap === scene.bitmap }?.mesh(box) }
+    val followsBase = mesh != null || setup.modelOnlyClock
     val loc = remember { IntArray(2) }
     Canvas(Modifier.fillMaxSize()) {
         val p = motion.reveal.floatValue
-        val a = ((p - 0.3f) / 0.5f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) } * (visible?.value ?: 1f)
+        val r = layout?.clockRect
+        val guard = if (setup.chosenLayer.hasForeground) {
+            val fine = if (setup.modelOnlyClock) modelCut?.fine else scene.profile.subjectFine
+            if (r == null || r.isEmpty || fine == null) 0.40f
+            else manualOcclusionOpacity(fine, r.left / size.width, r.top / size.height, r.right / size.width, r.bottom / size.height)
+        } else 1f
+        val a = ((p - 0.3f) / 0.5f).coerceIn(0f, 1f).let { it * it * (3 - 2 * it) } * (visible?.value ?: 1f) * guard
         if (a <= 0f) return@Canvas
         view.getLocationOnScreen(loc)
         val t = motion.tilt.value
         val zc = DepthReveal.zoom(p) * cover(Offset(t.x * bg, t.y * bg))
-        sceneLayer(Offset(t.x * subj, t.y * subj), zc) {
-            drawImage(cut, dstOffset = IntOffset(box.left - loc[0], box.top - loc[1]), dstSize = IntSize(box.width(), box.height()), alpha = a)
+        sceneLayer(if (followsBase) Offset(t.x * bg, t.y * bg) else Offset(t.x * subj, t.y * subj), zc) {
+            if (mesh != null) mesh.draw(this, cut.asAndroidBitmap(), loc, t, p, a)
+            else drawImage(cut, dstOffset = IntOffset(box.left - loc[0], box.top - loc[1]), dstSize = IntSize(box.width(), box.height()), alpha = a)
         }
     }
 }
@@ -382,16 +511,26 @@ fun rememberShownSetup(setup: ClockSetup): Pair<ClockSetup, State<Float>> {
 /** The ink's main colours glide to new values instead of switching. */
 @Composable
 private fun animatedInk(ink: AtmosPalette): AtmosPalette {
+    val strength = LocalSettings.current.clockInkTint
+    val toned = remember(ink, strength) {
+        fun tint(color: Color): Color {
+            if (strength >= 0.999f) return color
+            val lch = app.atmos.core.color.OkLch.from(color)
+            return lch.copy(c = lch.c * strength).toColor(color.alpha)
+        }
+        ink.copy(onWallpaper = tint(ink.onWallpaper), onWallpaperMuted = tint(ink.onWallpaperMuted),
+            accent = tint(ink.accent), accentAlt = tint(ink.accentAlt))
+    }
     val spec = androidx.compose.animation.core.tween<Color>(520)
-    val on by androidx.compose.animation.animateColorAsState(ink.onWallpaper, spec, label = "on")
-    val muted by androidx.compose.animation.animateColorAsState(ink.onWallpaperMuted, spec, label = "muted")
-    val acc by androidx.compose.animation.animateColorAsState(ink.accent, spec, label = "acc")
-    val alt by androidx.compose.animation.animateColorAsState(ink.accentAlt, spec, label = "alt")
-    return ink.copy(onWallpaper = on, onWallpaperMuted = muted, accent = acc, accentAlt = alt)
+    val on by androidx.compose.animation.animateColorAsState(toned.onWallpaper, spec, label = "on")
+    val muted by androidx.compose.animation.animateColorAsState(toned.onWallpaperMuted, spec, label = "muted")
+    val acc by androidx.compose.animation.animateColorAsState(toned.accent, spec, label = "acc")
+    val alt by androidx.compose.animation.animateColorAsState(toned.accentAlt, spec, label = "alt")
+    return toned.copy(onWallpaper = on, onWallpaperMuted = muted, accent = acc, accentAlt = alt)
 }
 
 @Composable
-fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMotion, layout: HomeLayoutState, visible: State<Float>, modifier: Modifier = Modifier, depthOn: Boolean = false) {
+fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMotion, layout: HomeLayoutState, visible: State<Float>, modifier: Modifier = Modifier, depthOn: Boolean = false, spatial: SpatialWarp? = null) {
     val density = LocalDensity.current
     val topInset = WindowInsets.statusBars.getTop(density)
     val clockPx = with(density) { CLOCK_SHIFT.dp.toPx() }
@@ -404,7 +543,7 @@ fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMo
     val p = setup.placement
     val split = p.split
     if (split != null) {
-        SplitHomeClock(controller, setup, motion, layout, visible, modifier, depthOn, split, now)
+        SplitHomeClock(controller, setup, motion, layout, visible, modifier, depthOn, split, now, spatial)
         return
     }
     // Dragging in the editor follows the finger exactly; everything else glides.
@@ -439,7 +578,7 @@ fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMo
             SceneClock(
                 now = now, mode = setup.mode, face = setup.face, scale = asc, ink = ink, stage = setup.stage,
                 tilt = { motion.tilt.value }, reveal = { motion.reveal.floatValue }, revealKey = motion.revealKey.value,
-                lowPower = controller.lowPower, align = ax, maxWidth = clockMaxW, halo = halo,
+                lowPower = controller.lowPower, align = ax, maxWidth = clockMaxW, halo = halo, glassLook = setup.glassLook,
                 modifier = Modifier
                     .onSizeChanged { clockH = it.height }
                     .onGloballyPositioned { c -> val b = c.boundsInWindow(); layout.clockRect.set(b.left, b.top, b.right, b.bottom) }
@@ -465,7 +604,7 @@ private fun clockMotion(modifier: Modifier, motion: DepthMotion, visible: State<
 @Composable
 private fun SplitHomeClock(
     controller: LauncherController, setup: ClockSetup, motion: DepthMotion, layout: HomeLayoutState,
-    visible: State<Float>, modifier: Modifier, depthOn: Boolean, split: SplitPlan, now: Long,
+    visible: State<Float>, modifier: Modifier, depthOn: Boolean, split: SplitPlan, now: Long, spatial: SpatialWarp?,
 ) {
     val density = LocalDensity.current
     val palette = LocalPalette.current
@@ -506,7 +645,7 @@ private fun SplitHomeClock(
                                 stage = setup.stage, tilt = { motion.tilt.value }, reveal = { motion.reveal.floatValue },
                                 revealKey = motion.revealKey.value, lowPower = controller.lowPower,
                                 part = if (index == 0) ClockPart.Hours else ClockPart.Minutes,
-                                halo = at.ink?.halo ?: 0f, maxWidth = maxWidth,
+                                halo = at.ink?.halo ?: 0f, maxWidth = maxWidth, glassLook = setup.glassLook,
                                 modifier = Modifier.offset { IntOffset(x, y) }
                                     .testTag(if (index == 0) "clock-hours" else "clock-minutes")
                                     .onSizeChanged { if (index == 0) hourH = it.height else minuteH = it.height }
@@ -521,7 +660,7 @@ private fun SplitHomeClock(
                     }
                 }
             }
-            if (pass == 0) StageFront(setup, motion, depthOn, visible)
+            if (pass == 0) StageFront(setup, motion, depthOn, visible, spatial, layout)
         }
     }
 }
@@ -623,13 +762,31 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                     item { EditChip("Auto position", selected = e.x == null && e.y == null) { e.x = null; e.y = null; rawX = Float.NaN; snapped = -1; controller.haptics.tick() } }
                 }
                 Spacer(Modifier.height(8.dp))
+                if (setup.scene != null) {
+                    Text("Clock layer", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp,
+                        color = palette.onGlassMuted), modifier = Modifier.padding(horizontal = 18.dp))
+                    Spacer(Modifier.height(4.dp))
+                    LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        items(ClockLayer.entries, key = { it.name }) { candidate ->
+                            EditChip(candidate.label, selected = e.layer == candidate, announceSelection = true) {
+                                e.layer = candidate
+                                e.layerChanged = true
+                                e.depth = null
+                                controller.haptics.tick()
+                            }
+                        }
+                    }
+                    setup.layerMessage?.let {
+                        Text(it, style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = palette.onGlassMuted),
+                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp), maxLines = 2)
+                    }
+                    Spacer(Modifier.height(5.dp))
+                }
                 Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (setup.scene == null) {
                         EditChip("Set Atmos wallpaper", strong = true) { controller.chooseWallpaperMode(androidx.compose.ui.geometry.Rect(w * 0.2f, h * 0.55f, w * 0.8f, h * 0.6f)) }
                     } else {
                         if (setup.profile?.subjectBox != null) {
-                            val on = e.depth != false
-                            EditChip(if (on) "Depth on" else "Depth off", selected = on) { e.depth = !on; DepthReveal.trigger() }
                             val blur = LocalSettings.current.depthBlur
                             EditChip("Blur background", selected = blur) { controller.app.settings.update { it.copy(depthBlur = !blur) }; DepthReveal.trigger() }
                             // Split: Auto -> On -> Off.
@@ -649,13 +806,14 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
 }
 
 @Composable
-private fun EditChip(label: String, selected: Boolean = false, strong: Boolean = false, onTap: () -> Unit) {
+private fun EditChip(label: String, selected: Boolean = false, strong: Boolean = false, announceSelection: Boolean = false, onTap: () -> Unit) {
     val p = LocalPalette.current
     Box(
         Modifier
             .clip(RoundedCornerShape(50))
             .background(when { strong -> p.accent.copy(alpha = 0.32f); selected -> p.accent.copy(alpha = 0.22f); else -> p.glassTint })
             .pressable(onTap)
+            .then(if (announceSelection) Modifier.semantics { this.selected = selected } else Modifier)
             .padding(horizontal = 14.dp, vertical = 9.dp),
     ) {
         Text(label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = if (selected || strong) p.onGlass else p.onGlassMuted), maxLines = 1)

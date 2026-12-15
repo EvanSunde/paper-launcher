@@ -10,6 +10,7 @@ import app.atmos.ui.clock.ClockFace
 import app.atmos.ui.clock.DigitAtlas
 import app.atmos.ui.clock.SceneRead
 import app.atmos.wallpaper.SceneProfile
+import app.atmos.wallpaper.SpatialMap
 import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.max
@@ -95,6 +96,7 @@ object ClockPlanner {
         /** Split parts may sit anywhere in reading order, not only straight above/below or level. */
         val splitAnywhere: Boolean = true,
         val safeTopPx: Float = 0f,
+        val spatial: SpatialMap? = null,
     )
 
     private const val C = SceneMaps.C
@@ -278,6 +280,18 @@ object ClockPlanner {
             InkPlan(lightWorst <= darkWorst, (contrastCost * 1.25f).coerceIn(0f, 1f)))
     }
 
+    /** Prefer a consistent depth plane behind the time. This cannot override legibility. */
+    private fun planeCost(inp: Input, x: Float, y: Float, w: Float, h: Float): Float {
+        val map = inp.spatial ?: return 0f
+        var lo = 1f; var hi = 0f; var sum = 0f
+        for (i in 0..2) for (j in 0..2) {
+            val d = map.near((x + w * (i + 0.5f) / 3f) / inp.screenW,
+                (y + h * (j + 0.5f) / 3f) / inp.screenH)
+            lo = min(lo, d); hi = max(hi, d); sum += d
+        }
+        return (hi - lo) * 0.12f + (sum / 9f) * 0.045f
+    }
+
     internal fun allowsOcclusion(loss: Float, upper: Float, lower: Float): Boolean =
         loss <= 0.31f && max(upper, lower) <= 0.59f
 
@@ -338,7 +352,7 @@ object ClockPlanner {
         val finalists = shortlist.flatMap { it }.mapNotNull { c ->
             val read = glyphRead(inp, glyphs, c.x, c.y, size.w * c.s * fitScale,
                 size.h * c.s * fitScale, c.depth, face.stacked(inp.mode), face == ClockFace.Board)
-            if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f), read?.ink)
+            if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f) + planeCost(inp, c.x, c.y, size.w * c.s * fitScale, size.h * c.s * fitScale), read?.ink)
         }
         val best = finalists.minByOrNull { it.second }
         val b = best?.first ?: shortlist[0].first()
@@ -385,7 +399,7 @@ object ClockPlanner {
                     val behind = if (canDepth) glyphRead(inp, glyphs, p.x, p.y, p.w, p.h, true, null) else null
                     val useBehind = behind != null && behind.cost < front.cost - 0.035f
                     val winner = if (useBehind) behind!! else front
-                    p.copy(cost = p.cost * 0.28f + winner.cost * 0.62f, behind = useBehind, ink = winner.ink)
+                    p.copy(cost = p.cost * 0.28f + winner.cost * 0.62f + planeCost(inp, p.x, p.y, p.w, p.h), behind = useBehind, ink = winner.ink)
                 }.sortedBy { it.cost }.take(6)
             }
         val sub = inp.profile.subjectFine

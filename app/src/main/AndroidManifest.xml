@@ -55,7 +55,7 @@
         android:name=".AtmosApp"
         android:allowBackup="true"
         android:icon="@mipmap/ic_launcher"
-        android:label="@string/app_name"
+        android:label="${paperAppLabel}"
         android:supportsRtl="true"
         android:theme="@style/Theme.Atmos">
 
@@ -82,8 +82,8 @@
         <activity
             android:name=".SettingsActivity"
             android:exported="true"
-            android:label="@string/settings_title"
-            android:taskAffinity="app.atmos.settings"
+            android:label="${paperSettingsLabel}"
+            android:taskAffinity="${applicationId}.settings"
             android:theme="@style/Theme.Atmos.Settings">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -104,7 +104,7 @@
         <service
             android:name=".AtmosAccessibilityService"
             android:exported="true"
-            android:label="Atmos gestures"
+            android:label="@string/preview_gestures_title"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
@@ -115,7 +115,7 @@
         <service
             android:name=".notify.AtmosNotificationListener"
             android:exported="true"
-            android:label="@string/app_name"
+            android:label="${paperAppLabel}"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />

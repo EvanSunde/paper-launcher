@@ -438,8 +438,8 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
 
 /** Physical left-to-right slots: strongest prediction is always rightmost. */
 class DockModel(private val slots: Int = 5) {
-    fun refresh(scores: List<UsageModel.Score>): List<String?> {
-        val top = scores.take(slots).map { it.key }
+    fun refresh(scores: List<UsageModel.Score>, maxApps: Int = slots): List<String?> {
+        val top = scores.take(maxApps.coerceIn(1, slots)).map { it.key }
         return List(slots - top.size) { null } + top.asReversed()
     }
 }

@@ -4,16 +4,22 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
+val glassTest = providers.gradleProperty("paperGlassTest").map { it == "true" }.getOrElse(false)
+
 android {
     namespace = "app.atmos"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.atmos.launcher"
+        applicationId = if (glassTest) "app.atmos.launcher.glasstest" else "app.atmos.launcher.preview"
+        manifestPlaceholders["paperAppLabel"] = if (glassTest) "Paper Glass Test" else "@string/app_name"
+        manifestPlaceholders["paperSettingsLabel"] = if (glassTest) "Paper Glass Test Settings" else "@string/settings_title"
         minSdk = 31
         targetSdk = 35
-        versionCode = 10
-        versionName = "0.10.0"
+        versionCode = 14
+        versionName = "0.12.2-preview"
+        // Use the ARM package for the Realme preview without packaging emulator ABIs.
+        ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
@@ -21,8 +27,7 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Signed with the debug key so the APK installs directly; replace with your own key for distribution.
-            signingConfig = signingConfigs.getByName("debug")
+            // Sign this optimized preview artifact separately, using its dedicated key.
         }
     }
     compileOptions {
@@ -61,6 +66,7 @@ dependencies {
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-play-services:1.10.2")
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
+    implementation("com.google.ai.edge.litert:litert:1.4.1") // Spatial, CPU only; weights are downloaded explicitly.
     implementation("androidx.health.connect:connect-client:1.1.0")
     // On-device ML served by Google Play services: nothing large is added to the APK.
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")

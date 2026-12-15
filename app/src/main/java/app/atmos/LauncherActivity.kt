@@ -97,6 +97,7 @@ class LauncherActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        atmos.wallpapers.spatial.batterySaverChanged()
         controller.onResume()
     }
 

@@ -106,6 +106,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     private val wallsDir = File(context.filesDir, "walls").apply { mkdirs() }
     private val io = Dispatchers.IO.limitedParallelism(1)
     val analyzer = SceneAnalyzer(context)
+    val spatial = SpatialDepth(context, scope)
     val taste = TasteModel(context)
 
     private val _config = MutableStateFlow(WallConfig())
@@ -134,6 +135,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     val current: String? get() = currentId
 
     init {
+        spatial.observe(scene)
         scope.launch(io) {
             load()
             currentId?.let { id -> _entries.value[id]?.let { loadScene(it) } }

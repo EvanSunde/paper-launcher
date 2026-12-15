@@ -36,15 +36,19 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.vector.ImageVector
 import app.atmos.ui.common.pressable
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.text.style.TextOverflow
@@ -71,6 +75,8 @@ import app.atmos.station.CaptureSource
 import app.atmos.station.DeviceState
 import app.atmos.station.HealthToday
 import app.atmos.station.Module
+import app.atmos.station.StationCandidate
+import app.atmos.station.chooseStationNow
 import app.atmos.station.ScreenTimeSource
 import app.atmos.station.HealthSource
 import androidx.compose.ui.graphics.asImageBitmap
@@ -122,7 +128,6 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
     val reminders by app.reminders.items.collectAsStateWithLifecycle()
     val notes by app.notes.items.collectAsStateWithLifecycle()
     val stacks by app.widgets.stacks.collectAsStateWithLifecycle()
-    val connected by hub.connected.collectAsStateWithLifecycle()
     val data = remember { StationData() }
     val visible = controller.stationVisible
     var editing by remember { mutableStateOf(false) }
@@ -140,20 +145,57 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
         }
     }
 
-    val modules = remember(layout, now / 3_600_000) { app.station.ordered(layout) }
+    val modules = remember(layout) { app.station.ordered(layout) }
     val events = controller.events
 
-    // Every card, in order. Small ones (device, screen time, weather, health) pair up side by side.
+    val currentActions = buildList {
+        if (CalendarSource.granted(ctx)) events.filter {
+            !it.allDay && it.end > now && it.begin - now <= 15 * 60_000L
+        }.forEach { event ->
+            CalendarSource.joinIntent(event)?.let { intent ->
+                val inProgress = event.begin <= now
+                add(StationAction(
+                    StationCandidate("join:${event.id}", Module.Today, 2, if (inProgress) 2f else 1f - (event.begin - now) / 900_000f),
+                    event.title, if (inProgress) "Meeting in progress" else "Starts in " + duration(event.begin - now),
+                    "Join", Glyphs.Calendar,
+                ) { runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess })
+            }
+        }
+        reminders.asSequence().filter { !it.done && it.time != null && it.time - now in -30 * 60_000L..10 * 60_000L }
+            .take(3).forEach { reminder ->
+                val due = requireNotNull(reminder.time) <= now
+                add(StationAction(StationCandidate("reminder:${reminder.id}", Module.Reminders, 1, if (due) 0.9f else 0.55f),
+                    reminder.text, if (due) "Reminder due" else "Reminder coming up", "Done", Glyphs.Check) {
+                    if (app.reminders.items.value.none { it.id == reminder.id && !it.done }) false
+                    else { app.reminders.toggle(reminder.id); true }
+                })
+            }
+        media?.takeIf { !it.playing && it.position > 0 && it.title.isNotBlank() }?.let { m ->
+            add(StationAction(StationCandidate("resume:${m.pkg}:${m.title}", Module.Media, 1, 0.7f),
+                m.title, "Paused in " + hub.appLabel(m.pkg), "Resume", Glyphs.Play) {
+                val player = hub.media()?.takeIf { it.packageName == m.pkg && it.metadata?.getString(android.media.MediaMetadata.METADATA_KEY_TITLE) == m.title }
+                player != null && runCatching { player.transportControls.play() }.isSuccess
+            })
+        }
+    }
+    // Pick once per visit, after the swipe has settled. Refreshing content can hide an expired
+    // action but cannot replace it beneath the user's finger until the next visit.
+    var selected by remember(visible) { mutableStateOf<String?>(null) }
+    val fullyOpen by remember(controller) { derivedStateOf { controller.stationProgress >= 0.995f } }
+    val chosen = chooseStationNow(currentActions.map { it.candidate }, layout.hidden) { app.station.habit(it, now) }
+    LaunchedEffect(fullyOpen, chosen?.key, layout.adaptive) {
+        if (fullyOpen && layout.adaptive && selected == null && chosen != null) {
+            delay(180)
+            selected = chosen.key
+        }
+    }
+    val featured = if (layout.adaptive && !editing) currentActions.firstOrNull {
+        it.candidate.key == selected && it.candidate.module !in layout.hidden
+    } else null
+
+    // Live and inbox stay distinct from the fixed tool grid.
     class Card(val key: String, val small: Boolean, val content: @Composable (Modifier) -> Unit)
     val cards = buildList {
-        val setup = setupItems(controller, connected, layout.hidden)
-        if (setup.isNotEmpty()) add(Card("setup", false) { m ->
-            Tile("Set up", Glyphs.Sparkle, m) {
-                Body("A few permissions let the Station show what matters. Everything stays on this phone.", muted = true, lines = 3)
-                Spacer(Modifier.height(10.dp))
-                setup.forEach { (label, action) -> Row(Modifier.padding(vertical = 3.dp)) { ActionChip(label, Glyphs.Check, strong = true, onTap = action) } }
-            }
-        })
         codes.forEach { c ->
             add(Card("code:" + c.key, false) { m ->
                 Tile("Code from ${hub.appLabel(c.pkg)}", Glyphs.Sparkle, m, tint = palette.accent) {
@@ -204,9 +246,36 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
         contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        item("header") { Header(now, data.device, data.weather, editing, Modifier.animateItem().stationItem(progress, 0)) { editing = !editing } }
+        item("header") {
+            Header(now, data.device?.takeUnless { Module.Device in layout.hidden },
+                data.weather?.takeUnless { Module.Weather in layout.hidden }, editing, Modifier.animateItem().stationItem(progress, 0)) { editing = !editing }
+        }
         if (editing) item("edit") { EditPanel(controller, Modifier.animateItem()) }
+        if (editing) {
+            val setup = setupItems(controller, layout.hidden)
+            if (setup.isNotEmpty()) item("setup") {
+                Tile("Optional connections", Glyphs.Sparkle, Modifier.fillMaxWidth()) {
+                    setup.forEach { (label, action) ->
+                        Row(Modifier.padding(vertical = 3.dp)) { ActionChip(label, Glyphs.Check, onTap = action) }
+                    }
+                }
+            }
+        }
+        featured?.let { action ->
+            item("station-now") {
+                NowTile(action, Modifier.animateItem()) {
+                    if (action.perform()) {
+                        app.station.used(action.candidate.module)
+                        selected = ""
+                        controller.haptics.confirm()
+                    }
+                }
+            }
+        }
+        val liveRows = rows.takeWhile { row -> row.first().let { it.key.startsWith("code:") || it.key.startsWith("live:") || it.key == "needs" } }.size
         rows.forEachIndexed { i, row ->
+            if (i == 0 && liveRows > 0) item("station-live-label") { StationSection("Live & inbox") }
+            if (i == liveRows) item("station-tools-label") { StationSection("Your tools") }
             item(row.joinToString("+") { it.key }) {
                 val m = Modifier.animateItem().stationItem(progress, i + 1)
                 if (row.size == 1) row[0].content(m.fillMaxWidth())
@@ -219,25 +288,78 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
 }
 
 @Composable
-private fun Header(now: Long, d: DeviceState?, w: Weather?, editing: Boolean, modifier: Modifier = Modifier, onEdit: () -> Unit) {
-    val ctx = LocalContext.current
-    val palette = LocalPalette.current
-    val time = DateFormat.getTimeFormat(ctx).format(Date(now)).replace(" AM", "").replace(" PM", "").replace(" am", "").replace(" pm", "")
-    val date = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault()).format(Date(now))
-    Column(modifier.fillMaxWidth().padding(start = 6.dp, end = 2.dp, top = 18.dp, bottom = 10.dp)) {
-        Row(verticalAlignment = Alignment.CenterVertically) {
-            Text(date, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 15.sp, color = palette.onGlassMuted), modifier = Modifier.weight(1f))
-            ActionChip(if (editing) "Done" else "Edit", if (editing) Glyphs.Check else Glyphs.Edit, strong = editing, onTap = onEdit)
-        }
-        Text(time, style = TextStyle(fontFamily = Flex.family(300, 92f, 144f), fontSize = 76.sp, color = palette.onGlass, lineHeight = 78.sp))
-        Row(horizontalArrangement = Arrangement.spacedBy(14.dp), verticalAlignment = Alignment.CenterVertically) {
-            w?.let { Body("%.0f° · %s".format(it.tempC, it.summary), size = 15.sp) }
-            d?.let { Body("${it.battery}%" + if (it.charging) " · charging" else "", muted = true, size = 15.sp) }
+private fun StationSection(title: String) {
+    val p = LocalPalette.current
+    Text(title, color = p.onGlassMuted, fontFamily = Flex.uiMedium, fontSize = 12.sp, letterSpacing = 1.sp,
+        modifier = Modifier.padding(start = 9.dp, top = 5.dp))
+}
+
+private data class StationAction(
+    val candidate: StationCandidate,
+    val title: String,
+    val reason: String,
+    val label: String,
+    val icon: ImageVector,
+    val perform: () -> Boolean,
+)
+
+@Composable
+private fun NowTile(action: StationAction, modifier: Modifier = Modifier, onAct: () -> Unit) {
+    val p = LocalPalette.current
+    val shape = RoundedCornerShape(30.dp)
+    Box(modifier.fillMaxWidth().clip(shape).glass(shape, emphasis = 1.15f).testTag("station-now")) {
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+            listOf(p.accent.copy(alpha = 0.17f), p.accentAlt.copy(alpha = 0.06f), Color.Transparent),
+        )))
+        Column(Modifier.fillMaxWidth().padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Image(action.icon, null, Modifier.size(17.dp), colorFilter = ColorFilter.tint(p.onGlass))
+                Text("NOW", color = p.onGlassMuted, fontSize = 11.sp, letterSpacing = 1.8.sp)
+            }
+            Spacer(Modifier.height(9.dp))
+            Text(action.title, color = p.onGlass, fontSize = 27.sp, lineHeight = 31.sp, fontFamily = Flex.family(620, 96f, 26f),
+                maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Spacer(Modifier.height(4.dp))
+            Body(action.reason, muted = true)
+            Spacer(Modifier.height(9.dp))
+            Box(Modifier.fillMaxWidth()) {
+                Box(Modifier.align(AbsoluteAlignment.CenterRight)) { ActionChip(action.label, action.icon, strong = true, onTap = onAct) }
+            }
         }
     }
 }
 
-private fun setupItems(controller: LauncherController, connected: Boolean, hidden: Set<Module>): List<Pair<String, () -> Unit>> {
+@Composable
+private fun Header(now: Long, d: DeviceState?, w: Weather?, editing: Boolean, modifier: Modifier = Modifier, onEdit: () -> Unit) {
+    val ctx = LocalContext.current
+    val p = LocalPalette.current
+    val time = DateFormat.getTimeFormat(ctx).format(Date(now))
+    val date = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault()).format(Date(now))
+    val shape = RoundedCornerShape(30.dp)
+    Box(modifier.fillMaxWidth().clip(shape).glass(shape)) {
+        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
+            listOf(p.accent.copy(alpha = 0.12f), Color.Transparent),
+        )))
+        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 15.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Station", fontFamily = Flex.family(560, 94f, 28f), fontSize = 29.sp, color = p.onGlass)
+                    Body(date + " · " + time, muted = true)
+                }
+                ActionChip(if (editing) "Done" else "Edit", if (editing) Glyphs.Check else Glyphs.Edit, strong = editing, onTap = onEdit)
+            }
+            if (d != null || w != null) {
+                Spacer(Modifier.height(9.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    d?.let { Body("${it.battery}%" + if (it.charging) " · charging" else "", muted = true, size = 12.sp) }
+                    w?.let { Body("%.0f° · %s".format(it.tempC, it.summary), muted = true, size = 12.sp) }
+                }
+            }
+        }
+    }
+}
+
+private fun setupItems(controller: LauncherController, hidden: Set<Module>): List<Pair<String, () -> Unit>> {
     val ctx = controller.view.context
     val app = ctx.atmos
     return buildList {
@@ -315,7 +437,9 @@ private fun MediaTile(controller: LauncherController, m: app.atmos.notify.MediaS
     val shape = RoundedCornerShape(28.dp)
     fun toggle() {
         hub.media()?.let { c ->
-            if (c.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+            val wasPlaying = c.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+            val sent = runCatching { if (wasPlaying) c.transportControls.pause() else c.transportControls.play() }.isSuccess
+            if (sent && !wasPlaying) ctx.atmos.station.used(Module.Media)
         }
         controller.haptics.confirm()
     }
@@ -407,7 +531,12 @@ private fun RemindersTile(controller: LauncherController, items: List<app.atmos.
                 Box(
                     Modifier.size(22.dp).clip(CircleShape).background(if (r.done) LocalPalette.current.accent else LocalPalette.current.glassTint)
                         .border(1.4.dp, LocalPalette.current.accent, CircleShape)
-                        .pointerInput(r.id) { detectTapGestures { app.reminders.toggle(r.id); controller.haptics.tick() } },
+                        .pointerInput(r.id) { detectTapGestures {
+                            val completing = app.reminders.items.value.any { it.id == r.id && !it.done }
+                            app.reminders.toggle(r.id)
+                            if (completing) app.station.used(Module.Reminders)
+                            controller.haptics.tick()
+                        } },
                     contentAlignment = Alignment.Center,
                 ) { if (r.done) Image(Glyphs.Check, null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(LocalPalette.current.onGlass)) }
                 Spacer(Modifier.width(10.dp))
@@ -667,8 +796,8 @@ private fun EditPanel(controller: LauncherController, modifier: Modifier = Modif
     Tile("Arrange the Station", Glyphs.Edit, modifier) {
         Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(bottom = 4.dp)) {
             Column(Modifier.weight(1f)) {
-                Body("Adaptive order")
-                Body("Moves cards you use at this hour up", muted = true, size = 12.sp)
+                Body("Adapt the Now card")
+                Body("Learns from actions you take. Tools keep their places.", muted = true, size = 12.sp, lines = 2)
             }
             ActionChip(if (layout.adaptive) "On" else "Off", strong = layout.adaptive) { app.station.update { it.copy(adaptive = !it.adaptive) } }
         }

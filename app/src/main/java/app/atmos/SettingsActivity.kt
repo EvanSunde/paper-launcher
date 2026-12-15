@@ -8,8 +8,11 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -17,8 +20,10 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.Button
 import androidx.compose.material3.FilterChip
@@ -38,12 +43,21 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import app.atmos.data.ClockMode
+import app.atmos.data.DockAlignment
+import app.atmos.data.DrawerTintMode
+import app.atmos.data.DEFAULT_DOCK_ICON_DP
+import app.atmos.data.DEFAULT_DRAWER_COLOR
+import app.atmos.data.DEFAULT_DRAWER_TINT
+import app.atmos.data.parseDrawerTintHex
+import app.atmos.data.MAX_PREDICTED_DOCK_APPS
 import app.atmos.data.GlowSource
 import app.atmos.data.IconStyle
 import app.atmos.data.Moods
@@ -58,6 +72,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import kotlin.math.roundToInt
 
 class SettingsActivity : ComponentActivity() {
     private var isDefault by mutableStateOf(false)
@@ -100,8 +115,8 @@ class SettingsActivity : ComponentActivity() {
         Clock("Clock", "Style, face, depth and where it sits"),
         Wallpaper("Wallpaper", "Playlists, how often it changes, Home only"),
         Look("Look and feel", "Mood, icons, glow, motion"),
-        Home("Home and dock", "Dock, status chips, gestures"),
-        Drawer("Drawer and search", "App names, keyboard, hidden apps"),
+        Home("Home and dock", "Dock size, position and gestures"),
+        Drawer("Drawer and search", "Tint, layout, keyboard and hidden apps"),
         Notifications("Notifications", "Needs you, VIPs"),
         Ai("AI", "On the phone, or Claude with your key"),
         Privacy("Privacy and data", "What Atmos knows, backup"),
@@ -149,12 +164,12 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun Overview(open: (Page) -> Unit) {
-        Text("Atmos", style = TextStyle(fontFamily = Flex.family(700, 100f, 72f), fontSize = 40.sp, color = MaterialTheme.colorScheme.primary))
+        Text("Paper Preview", style = TextStyle(fontFamily = Flex.family(700, 100f, 72f), fontSize = 40.sp, color = MaterialTheme.colorScheme.primary))
         Text(runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         message?.let { Text(it, color = MaterialTheme.colorScheme.tertiary) }
         Spacer(Modifier.height(8.dp))
         if (!isDefault) {
-            Button(onClick = { requestRole.launch(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_HOME)) }, modifier = Modifier.fillMaxWidth()) { Text("Make Atmos your home app") }
+            Button(onClick = { requestRole.launch(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_HOME)) }, modifier = Modifier.fillMaxWidth()) { Text("Make Paper Preview your home app") }
         }
         if (!atmos.wallpapers.isActive()) OutlinedButton(onClick = { open(Page.Wallpaper) }, modifier = Modifier.fillMaxWidth()) { Text("Turn on Atmos wallpapers") }
         Spacer(Modifier.height(8.dp))
@@ -181,10 +196,63 @@ class SettingsActivity : ComponentActivity() {
         Hint("Long-press the clock on Home (or pinch) to move it, resize it, split it around the subject and preview faces.")
         Choice("Size", ClockMode.entries, s.clockMode, { it.name }) { v -> store.update { it.copy(clockMode = v) } }
         Choice("Face", listOf("Auto") + app.atmos.ui.clock.ClockFace.entries.map { it.name }, s.clockFace, { n -> app.atmos.ui.clock.ClockFace.parse(n)?.label ?: "Auto (fits the wallpaper)" }) { v -> store.update { it.copy(clockFace = v) } }
+        Section("Clock color")
+        TuningSlider("Wallpaper tint in the digits", s.clockInkTint, 0f..1f, steps = 19,
+            display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(clockInkTint = v) } }
+        Hint("Set to 0% for neutral ink. The clock still picks light or dark for readability.")
+        Section("Liquid Glass style")
+        val glassStore = remember { app.atmos.ui.clock.GlassClockSettings.of(this@SettingsActivity) }
+        val glassLook by glassStore.look.collectAsStateWithLifecycle()
+        TuningSlider("Wallpaper color bleed", glassLook.bleed, 0f..1f, steps = 19,
+            display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(bleed = v) } }
+        TuningSlider("Ink fill", glassLook.fill, 0f..1f, steps = 19,
+            display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(fill = v) } }
+        Toggle("Water reflections", glassLook.reflective) { v -> glassStore.update { it.copy(reflective = v) } }
+        if (glassLook.reflective) {
+            TuningSlider("Reflection strength", glassLook.reflection, 0f..1f, steps = 19,
+                display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(reflection = v) } }
+        }
+        Toggle("Keep glass quieter over large subjects", glassLook.respectSubject) { v ->
+            glassStore.update { it.copy(respectSubject = v) }
+        }
+        Hint("Applies when you choose Liquid glass, or Auto chooses it. Increase fill for stronger digits or bleed for more local wallpaper color.")
+        TextButton(onClick = { glassStore.update { app.atmos.ui.clock.GlassLook() } }) { Text("Reset Liquid Glass style") }
         Section("Depth")
         Toggle("Subject steps in front of the clock", s.depthEffect) { v -> store.update { it.copy(depthEffect = v) } }
         Toggle("Blur the background behind the subject", s.depthBlur, enabled = s.depthEffect) { v -> store.update { it.copy(depthBlur = v) } }
         Toggle("Clock floats as you tilt the phone", s.tiltParallax) { v -> store.update { it.copy(tiltParallax = v) } }
+        val spatial = atmos.wallpapers.spatial
+        val spatialInstalled by spatial.installed.collectAsStateWithLifecycle()
+        val spatialEnabled by spatial.enabled.collectAsStateWithLifecycle()
+        val spatialStatus by spatial.status.collectAsStateWithLifecycle()
+        val spatialPrefs by spatial.preferences.collectAsStateWithLifecycle()
+        val spatialResult by spatial.result.collectAsStateWithLifecycle()
+        Section("Spatial (experimental)")
+        Hint("Optional 27.73 MB model. Paper estimates relative depth on your phone, once per photo and crop. Photos are never uploaded.")
+        if (spatialInstalled) {
+            Toggle("Spatial wallpaper depth", spatialEnabled) { spatial.enable(it) }
+            if (spatialEnabled) {
+                Choice("Spatial movement", app.atmos.wallpaper.SpatialStrength.entries, spatialPrefs.strength, { it.label }) {
+                    value -> spatial.tune { it.copy(strength = value) }
+                }
+                Toggle("Soften distant scenery in the drawer", spatialPrefs.drawerFocus) {
+                    value -> spatial.tune { it.copy(drawerFocus = value) }
+                }
+                Choice("Foreground in front of the clock", app.atmos.wallpaper.SpatialClockMask.entries,
+                    spatialPrefs.clockMask, { it.label }) { value -> spatial.tune { it.copy(clockMask = value) } }
+                if (spatialPrefs.clockMask == app.atmos.wallpaper.SpatialClockMask.DepthOnly) {
+                    Hint("Depth Anything estimates distance, not object outlines. Paper leaves digits unobstructed when it can’t find a distinct foreground.")
+                    if (spatialResult?.clockMask == app.atmos.wallpaper.SpatialClockMask.DepthOnly && spatialResult?.foreground == null)
+                        Hint("No clear foreground in this photo. Spatial motion still works.")
+                }
+            }
+        } else {
+            OutlinedButton(onClick = { spatial.downloadAndEnable() },
+                enabled = spatialStatus != app.atmos.wallpaper.SpatialDepth.Status.Downloading) {
+                Text("Download model and enable")
+            }
+        }
+        Hint(spatialStatus.label)
         Section("Split")
         Toggle("Hours and minutes may part around the subject", s.splitClock) { v -> store.update { it.copy(splitClock = v) } }
         Toggle("Anywhere on the picture (diagonally too), not only straight above, below or level", s.splitAnywhere, enabled = s.splitClock) { v -> store.update { it.copy(splitAnywhere = v) } }
@@ -275,10 +343,28 @@ class SettingsActivity : ComponentActivity() {
         val s by store.settings.collectAsStateWithLifecycle()
         val apps by atmos.apps.apps.collectAsStateWithLifecycle()
         Section("Dock")
+        Choice("Position", DockAlignment.entries, s.dockAlignment, { if (it == DockAlignment.Right) "Right side" else "Centered" }) { v ->
+            store.update { it.copy(dockAlignment = v) }
+        }
+        Choice("Maximum apps", (1..MAX_PREDICTED_DOCK_APPS).toList(), s.dockAppLimit, { it.toString() }) { v ->
+            store.update { it.copy(dockAppLimit = v) }
+        }
+        Hint("A maximum, not a quota. Only strong predictions appear.")
+        TuningSlider("Icon size", s.dockIconDp.toFloat(), 38f..62f, steps = 11,
+            display = { "${it.roundToInt()} dp" }) { v -> store.update { it.copy(dockIconDp = v.roundToInt()) } }
+        Toggle("Grow icons after likely mis-taps", s.adaptiveDockSize) { v -> store.update { it.copy(adaptiveDockSize = v) } }
         Toggle("Glass panel behind the dock", s.dockBackground) { v -> store.update { it.copy(dockBackground = v) } }
-        if (s.dockBoost > 0) Row(verticalAlignment = Alignment.CenterVertically) {
+        Toggle("Reflective dock icons", s.dockReflectiveIcons) { v -> store.update { it.copy(dockReflectiveIcons = v) } }
+        if (s.dockReflectiveIcons) {
+            TuningSlider("Icon reflection strength", s.dockIconReflection, 0f..1f, steps = 19,
+                display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(dockIconReflection = v) } }
+        }
+        if (s.adaptiveDockSize && s.dockBoost > 0) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Dock icons enlarged by ${s.dockBoost} dp after likely mis-taps", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = { store.update { it.copy(dockBoost = 0, mistapScore = 0f) } }) { Text("Reset") }
+        }
+        TextButton(onClick = { store.update { it.copy(dockIconDp = DEFAULT_DOCK_ICON_DP, dockBoost = 0, mistapScore = 0f) } }) {
+            Text("Reset dock icon size")
         }
         Section("Under the clock")
         Toggle("Status chips (battery, headphones, sound)", s.showStatusChips) { v -> store.update { it.copy(showStatusChips = v) } }
@@ -292,10 +378,55 @@ class SettingsActivity : ComponentActivity() {
         val s by store.settings.collectAsStateWithLifecycle()
         val apps by atmos.apps.apps.collectAsStateWithLifecycle()
         val labels = apps.associate { it.key to it.label }
-        Toggle("App names", s.drawerLabels) { v -> store.update { it.copy(drawerLabels = v) } }
+        Section("Appearance")
+        Toggle("Wallpaper-reactive glass", s.drawerReactiveGlass) { v -> store.update { it.copy(drawerReactiveGlass = v) } }
+        Hint("Turn off for a solid drawer with the same tint.")
+        Toggle("Reflective app icons", s.drawerReflectiveIcons) { v -> store.update { it.copy(drawerReflectiveIcons = v) } }
+        if (s.drawerReflectiveIcons) {
+            TuningSlider("Icon reflection strength", s.drawerIconReflection, 0f..1f, steps = 19,
+                display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(drawerIconReflection = v) } }
+        }
+        Choice("Tint source", DrawerTintMode.entries, s.drawerTintMode, { it.label }) { v ->
+            store.update { it.copy(drawerTintMode = v) }
+        }
+        if (s.drawerTintMode != DrawerTintMode.Neutral) {
+            TuningSlider("Tint strength", s.drawerTintStrength, 0f..1f, steps = 19,
+                display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(drawerTintStrength = v) } }
+        }
+        if (s.drawerTintMode == DrawerTintMode.Custom) {
+            var hex by remember(s.drawerTintColor) { mutableStateOf(s.drawerTintColor) }
+            val parsed = parseDrawerTintHex(hex)
+            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                OutlinedTextField(hex, { hex = it.take(9) }, label = { Text("Color hex") },
+                    supportingText = if (parsed == null) ({ Text("Use six hex digits, for example #8B86C8.") }) else null,
+                    isError = parsed == null, modifier = Modifier.weight(1f), singleLine = true)
+                TextButton(onClick = { parsed?.let { c -> store.update { it.copy(drawerTintColor = c) } } },
+                    enabled = parsed != null && parsed != s.drawerTintColor) { Text("Apply") }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(7.dp), modifier = Modifier.horizontalScroll(rememberScrollState())) {
+                listOf("Iris" to "#8B86C8", "Moss" to "#617C6A", "Ember" to "#AC6856", "Ocean" to "#5A819A").forEach { (name, c) ->
+                    FilterChip(selected = s.drawerTintColor == c, onClick = { store.update { it.copy(drawerTintColor = c) } },
+                        label = { Text(name) }, leadingIcon = { Box(Modifier.size(12.dp).background(Color(android.graphics.Color.parseColor(c)), CircleShape)) })
+                }
+            }
+        }
+        TextButton(onClick = { store.update { it.copy(
+            drawerTintMode = DrawerTintMode.Wallpaper, drawerTintStrength = DEFAULT_DRAWER_TINT, drawerTintColor = DEFAULT_DRAWER_COLOR,
+        ) } }) { Text("Reset drawer tint") }
+
+        Section("Layout")
+        Choice("View", listOf(false, true), s.drawerList, { if (it) "List" else "Grid" }) { v -> store.update { it.copy(drawerList = v) } }
+        Choice("Sort", listOf("az", "used", "new"), s.drawerSort, { when (it) { "used" -> "Most used"; "new" -> "Recently installed"; else -> "A–Z" } }) { v ->
+            store.update { it.copy(drawerSort = v) }
+        }
+        Toggle("Group apps by category", s.drawerCategorized) { v -> store.update { it.copy(drawerCategorized = v) } }
+        Toggle("App names in grid", s.drawerLabels, enabled = !s.drawerList) { v -> store.update { it.copy(drawerLabels = v) } }
+        Toggle("Show Next up suggestions", s.drawerShowNextUp) { v -> store.update { it.copy(drawerShowNextUp = v) } }
+
+        Section("Search")
         Toggle("Open the keyboard with the drawer", s.autoKeyboard) { v -> store.update { it.copy(autoKeyboard = v) } }
-        Toggle("Offer to act on what you just copied (reads the clipboard when the drawer opens)", s.clipboardHints) { v -> store.update { it.copy(clipboardHints = v) } }
-        Hint("Sorting, categories and grid or list: the button next to the filters in the drawer.")
+        Toggle("Suggest actions from the clipboard", s.clipboardHints) { v -> store.update { it.copy(clipboardHints = v) } }
+        Hint("If enabled, the clipboard is checked only when the drawer opens.")
         Section("Apps")
         KeyList("Hidden apps", s.hiddenApps, labels, "Show") { k -> store.update { it.copy(hiddenApps = it.hiddenApps - k) } }
         KeyList("Never suggested", s.neverSuggest, labels, "Allow") { k -> store.update { it.copy(neverSuggest = it.neverSuggest - k) } }
@@ -381,7 +512,7 @@ class SettingsActivity : ComponentActivity() {
             }
         }
         if (!AtmosAccessibilityService.enabled && s.gestures.values.any { app.atmos.data.GestureAction.parse(it).first.accessibility }) {
-            Text("Lock screen, recent apps and screenshot need the Atmos gestures accessibility service.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
+            Text("Lock screen, recent apps and screenshot need the Paper Preview gestures accessibility service.", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
             OutlinedButton(onClick = { startActivity(android.content.Intent(android.provider.Settings.ACTION_ACCESSIBILITY_SETTINGS)) }) { Text("Turn on in Accessibility") }
         }
         picking?.let { g ->
@@ -449,9 +580,10 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-        Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurface)
-            Switch(checked = value, onCheckedChange = onChange, enabled = enabled)
+        Row(Modifier.fillMaxWidth().toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+            .padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text(label, Modifier.weight(1f), color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            Switch(checked = value, onCheckedChange = null, enabled = enabled)
         }
     }
 
@@ -460,6 +592,19 @@ class SettingsActivity : ComponentActivity() {
         Column {
             Text(label, color = MaterialTheme.colorScheme.onSurface)
             Slider(value = value, onValueChange = onChange, valueRange = range)
+        }
+    }
+
+    @Composable
+    private fun TuningSlider(label: String, value: Float, range: ClosedFloatingPointRange<Float>,
+        steps: Int, display: (Float) -> String, onFinished: (Float) -> Unit) {
+        var pending by remember(value) { mutableStateOf(value.coerceIn(range)) }
+        Column {
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(label, color = MaterialTheme.colorScheme.onSurface)
+                Text(display(pending), color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Slider(pending, { pending = it }, valueRange = range, steps = steps, onValueChangeFinished = { onFinished(pending) })
         }
     }
 

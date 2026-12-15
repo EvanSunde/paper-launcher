@@ -2,6 +2,7 @@ package app.atmos.ui.home
 
 import androidx.compose.runtime.Immutable
 import app.atmos.data.ClockAnchor
+import app.atmos.data.ClockLayer
 import app.atmos.data.ClockMode
 import app.atmos.data.ClockTweak
 import app.atmos.ui.clock.ClockFace
@@ -30,6 +31,14 @@ data class ClockPlacement(
 
     /** Lines of a stacked clock and the glance below align the same way the clock sits. */
     val centered: Boolean get() = x in 0.3f..0.7f
+
+    /** A hand-picked layer changes only stacking; it cannot move or scale either clock part. */
+    fun withLayer(layer: ClockLayer, foregroundAvailable: Boolean): ClockPlacement {
+        if (layer == ClockLayer.Auto) return this
+        val behind = layer.hasForeground && foregroundAvailable
+        val parts = split?.let { SplitPlan(it.hours.copy(behind = behind), it.minutes.copy(behind = behind)) }
+        return copy(depth = behind && parts == null, split = parts)
+    }
 }
 
 /**

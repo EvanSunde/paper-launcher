@@ -1,7 +1,8 @@
 <resources>
-    <string name="app_name">Atmos</string>
-    <string name="settings_title">Atmos settings</string>
-    <string name="wallpaper_name">Atmos</string>
+    <string name="app_name">Paper Preview</string>
+    <string name="settings_title">Paper Preview</string>
+    <string name="wallpaper_name">Paper Preview</string>
     <string name="wallpaper_description">Your photo playlists, with colors and depth shared with the Atmos launcher.</string>
     <string name="a11y_description">Lets Atmos run system actions you map to Home gestures: lock screen, recent apps and screenshot. It reads nothing on screen.</string>
+    <string name="preview_gestures_title">Paper Preview gestures</string>
 </resources>

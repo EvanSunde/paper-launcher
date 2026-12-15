@@ -8,6 +8,17 @@ import kotlinx.coroutines.flow.StateFlow
 enum class IconStyle { Line, Original }
 enum class GlowSource { Wallpaper, App, Off }
 enum class ClockMode { Subtle, Balanced, Expressive }
+enum class DockAlignment { Centered, Right }
+enum class DrawerTintMode(val label: String) { Wallpaper("Wallpaper"), Neutral("Neutral"), Custom("Custom") }
+const val DEFAULT_ICON_REFLECTION = 0.55f
+const val DEFAULT_DOCK_ICON_DP = 50
+const val DEFAULT_DRAWER_TINT = 0.55f
+const val DEFAULT_DRAWER_COLOR = "#8B86C8"
+
+fun parseDrawerTintHex(raw: String): String? =
+    raw.trim().removePrefix("#").uppercase().takeIf { it.length == 6 && it.all { ch -> ch in '0'..'9' || ch in 'A'..'F' } }
+        ?.let { "#$it" }
+const val MAX_PREDICTED_DOCK_APPS = 5
 
 @Immutable
 data class AtmosSettings(
@@ -72,6 +83,21 @@ data class AtmosSettings(
     val drawerCategorized: Boolean = false,
     /** The glass panel behind the dock icons; off = icons float on the wallpaper. */
     val dockBackground: Boolean = true,
+    val dockReflectiveIcons: Boolean = true,
+    val dockIconReflection: Float = DEFAULT_ICON_REFLECTION,
+    val drawerReflectiveIcons: Boolean = true,
+    val drawerIconReflection: Float = DEFAULT_ICON_REFLECTION,
+    /** Limit, not a target: if fewer predictions qualify, no generic apps fill the gaps. */
+    val dockAppLimit: Int = MAX_PREDICTED_DOCK_APPS,
+    val dockAlignment: DockAlignment = DockAlignment.Centered,
+    val dockIconDp: Int = DEFAULT_DOCK_ICON_DP,
+    val adaptiveDockSize: Boolean = true,
+    val drawerTintMode: DrawerTintMode = DrawerTintMode.Wallpaper,
+    val drawerTintStrength: Float = DEFAULT_DRAWER_TINT,
+    val drawerTintColor: String = DEFAULT_DRAWER_COLOR,
+    val drawerShowNextUp: Boolean = true,
+    val drawerReactiveGlass: Boolean = true,
+    val clockInkTint: Float = 1f,
 )
 
 class SettingsStore(context: Context) {
@@ -82,11 +108,12 @@ class SettingsStore(context: Context) {
 
     fun importJson(o: org.json.JSONObject) {
         val e = prefs.edit().clear()
+        val intKeys = setOf("dockBoost", "dockAppLimit", "dockIconDp")
         o.keys().forEach { k ->
             when (val v = o.get(k)) {
                 is Boolean -> e.putBoolean(k, v)
-                is Int -> if (k == "dockBoost") e.putInt(k, v) else e.putFloat(k, v.toFloat())
-                is Double -> e.putFloat(k, v.toFloat())
+                is Int -> if (k in intKeys) e.putInt(k, v) else e.putFloat(k, v.toFloat())
+                is Double -> if (k in intKeys) e.putInt(k, v.toInt()) else e.putFloat(k, v.toFloat())
                 is String -> e.putString(k, v)
                 is org.json.JSONArray -> e.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
             }
@@ -145,7 +172,24 @@ class SettingsStore(context: Context) {
         depthBlur = prefs.getBoolean("depthBlur", false),
         drawerCategorized = prefs.getBoolean("drawerCategorized", false),
         dockBackground = prefs.getBoolean("dockBackground", true),
+        dockReflectiveIcons = prefs.getBoolean("dockReflectiveIcons", true),
+        dockIconReflection = iconReflectionPreference("dockIconReflection"),
+        drawerReflectiveIcons = prefs.getBoolean("drawerReflectiveIcons", true),
+        drawerIconReflection = iconReflectionPreference("drawerIconReflection"),
+        dockAppLimit = prefs.getInt("dockAppLimit", MAX_PREDICTED_DOCK_APPS).coerceIn(1, MAX_PREDICTED_DOCK_APPS),
+        dockAlignment = enumOr(prefs.getString("dockAlignment", null), DockAlignment.Centered),
+        dockIconDp = prefs.getInt("dockIconDp", DEFAULT_DOCK_ICON_DP).coerceIn(38, 62),
+        adaptiveDockSize = prefs.getBoolean("adaptiveDockSize", true),
+        drawerTintMode = enumOr(prefs.getString("drawerTintMode", null), DrawerTintMode.Wallpaper),
+        drawerTintStrength = prefs.getFloat("drawerTintStrength", DEFAULT_DRAWER_TINT).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_DRAWER_TINT,
+        drawerTintColor = parseDrawerTintHex(prefs.getString("drawerTintColor", null).orEmpty()) ?: DEFAULT_DRAWER_COLOR,
+        drawerShowNextUp = prefs.getBoolean("drawerShowNextUp", true),
+        drawerReactiveGlass = prefs.getBoolean("drawerReactiveGlass", true),
+        clockInkTint = prefs.getFloat("clockInkTint", 1f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
     )
+
+    private fun iconReflectionPreference(key: String): Float =
+        prefs.getFloat(key, DEFAULT_ICON_REFLECTION).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_ICON_REFLECTION
 
     private fun write(s: AtmosSettings) {
         prefs.edit()
@@ -186,6 +230,20 @@ class SettingsStore(context: Context) {
             .putBoolean("depthBlur", s.depthBlur)
             .putBoolean("drawerCategorized", s.drawerCategorized)
             .putBoolean("dockBackground", s.dockBackground)
+            .putBoolean("dockReflectiveIcons", s.dockReflectiveIcons)
+            .putFloat("dockIconReflection", s.dockIconReflection.coerceIn(0f, 1f))
+            .putBoolean("drawerReflectiveIcons", s.drawerReflectiveIcons)
+            .putFloat("drawerIconReflection", s.drawerIconReflection.coerceIn(0f, 1f))
+            .putInt("dockAppLimit", s.dockAppLimit.coerceIn(1, MAX_PREDICTED_DOCK_APPS))
+            .putString("dockAlignment", s.dockAlignment.name)
+            .putInt("dockIconDp", s.dockIconDp.coerceIn(38, 62))
+            .putBoolean("adaptiveDockSize", s.adaptiveDockSize)
+            .putString("drawerTintMode", s.drawerTintMode.name)
+            .putFloat("drawerTintStrength", s.drawerTintStrength.coerceIn(0f, 1f))
+            .putString("drawerTintColor", parseDrawerTintHex(s.drawerTintColor) ?: DEFAULT_DRAWER_COLOR)
+            .putBoolean("drawerShowNextUp", s.drawerShowNextUp)
+            .putBoolean("drawerReactiveGlass", s.drawerReactiveGlass)
+            .putFloat("clockInkTint", s.clockInkTint.coerceIn(0f, 1f))
             .apply()
     }
 

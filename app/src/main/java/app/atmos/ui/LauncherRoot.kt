@@ -1,5 +1,7 @@
 package app.atmos.ui
 
+import androidx.compose.ui.unit.dp
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.foundation.gestures.Orientation
@@ -28,6 +30,7 @@ import app.atmos.ui.home.MindfulPause
 import app.atmos.ui.home.rememberDepthMotion
 import app.atmos.ui.home.rememberClockSetup
 import app.atmos.ui.home.StageFront
+import app.atmos.ui.home.SpatialWarp
 import app.atmos.ui.home.StageBack
 import app.atmos.ui.home.HomeLayoutState
 import app.atmos.ui.home.rememberShownSetup
@@ -112,7 +115,7 @@ fun LauncherRoot(controller: LauncherController) {
     }
 
     // First load, and whenever the app list changes (install, uninstall), refill the dock.
-    LaunchedEffect(apps, settings.hiddenApps, settings.neverSuggest) { controller.refreshSuggestions() }
+    LaunchedEffect(apps, settings.hiddenApps, settings.neverSuggest, settings.dockAppLimit) { controller.refreshSuggestions() }
     // A notification that usually leads you to an app moves that app up while you're on Home.
     val ctxApp = androidx.compose.ui.platform.LocalContext.current.atmos
     LaunchedEffect(Unit) { ctxApp.notifications.fresh.collect { kotlinx.coroutines.delay(300); controller.refreshSuggestions() } }
@@ -163,17 +166,35 @@ fun LauncherRoot(controller: LauncherController) {
         ) {
             // The scene: wallpaper and subject drawn by the launcher (when the Atmos wallpaper is on), the clock
             // in between, so all three layers zoom and parallax together.
-            val motion = rememberDepthMotion(settings.tiltParallax && controller.wallpaperActive && !controller.lowPower)
+            val editingClock = controller.clockEdit != null
+            val depthAsset by ctxApp.wallpapers.spatial.result.collectAsStateWithLifecycle()
+            val spatialEnabled by ctxApp.wallpapers.spatial.enabled.collectAsStateWithLifecycle()
+            val spatialPrefs by ctxApp.wallpapers.spatial.preferences.collectAsStateWithLifecycle()
+            val still = spatialEnabled && spatialPrefs.strength.fraction == 0f
+            val motionAllowed = !editingClock && !controller.lowPower && !still && settings.motionScale > 0.05f
+            val motion = rememberDepthMotion(settings.tiltParallax && controller.wallpaperActive, animate = motionAllowed)
             val liveSetup = rememberClockSetup(controller, settings)
             // The clock and glance show [setup], which waits for a new wallpaper to be fully read.
             val (setup, clockVisible) = rememberShownSetup(liveSetup)
             val homeLayout = remember { HomeLayoutState() }
+            val factor = if (motionAllowed) spatialPrefs.strength.fraction * settings.motionScale.coerceAtMost(1f) else 0f
+            val spatialStrength = with(androidx.compose.ui.platform.LocalDensity.current) { 13.dp.toPx() } * factor
+            val preserveClockPixels = setup.face == ClockFace.Window || setup.face == ClockFace.Glass ||
+                setup.face == ClockFace.Water || setup.face == ClockFace.Lane
+            val spatial = remember(depthAsset, liveSetup.scene?.bitmap, spatialEnabled, spatialStrength, factor, preserveClockPixels) {
+                depthAsset?.takeIf { spatialEnabled && it.bitmap === liveSetup.scene?.bitmap }
+                    ?.let {
+                        SpatialWarp(it, spatialStrength, { controller.drawerProgress },
+                            motionFactor = factor, protectedClock = { if (preserveClockPixels) homeLayout.clockRect else null })
+                    }
+            }
             val matchingScene = setup.scene?.bitmap === liveSetup.scene?.bitmap
-            val depthOn = settings.depthEffect && setup.placement.hasOcclusion && matchingScene
+            val depthOn = (settings.depthEffect || setup.chosenLayer.hasForeground) && setup.placement.hasOcclusion && matchingScene
             StageBack(
                 liveSetup, motion, editing = controller.clockEdit != null,
                 depthOn = depthOn || (settings.depthEffect && settings.depthBlur && matchingScene),
                 blurBackground = settings.depthBlur, dim = setup.face == ClockFace.Window,
+                spatial = spatial, drawer = { controller.drawerProgress }, drawerFocus = spatialPrefs.drawerFocus && !editingClock && !controller.lowPower,
             )
             controller.previewImage?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             // Late at night the wallpaper dims a little, so Home is easy on the eyes in the dark.
@@ -188,8 +209,8 @@ fun LauncherRoot(controller: LauncherController) {
                 translationY = -p * 48f
                 translationX = -q * size.width * 0.22f
             }
-            HomeClock(controller, setup, motion, homeLayout, clockVisible, homeFade, depthOn = depthOn)
-            if (setup.placement.split == null) StageFront(setup, motion, depthOn, clockVisible)
+            HomeClock(controller, setup, motion, homeLayout, clockVisible, homeFade, depthOn = depthOn, spatial = spatial)
+            if (setup.placement.split == null) StageFront(setup, motion, depthOn, clockVisible, spatial, homeLayout)
             HomeContent(
                 controller, glance, setup, homeLayout, motion,
                 Modifier.graphicsLayer {

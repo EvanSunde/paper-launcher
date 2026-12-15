@@ -28,6 +28,7 @@ import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
 import app.atmos.data.ClockAnchor
 import app.atmos.data.ClockMode
+import app.atmos.data.ClockLayer
 import app.atmos.data.ChipKind
 import app.atmos.data.ContextSnapshot
 import app.atmos.data.Mood
@@ -37,6 +38,7 @@ import app.atmos.wallpaper.SceneProfile
 import app.atmos.station.CalendarSource
 import app.atmos.station.Event
 import app.atmos.data.DockModel
+import app.atmos.data.MAX_PREDICTED_DOCK_APPS
 import app.atmos.data.UsageAccess
 import app.atmos.ui.common.GlideMenuState
 import app.atmos.ui.common.Glyphs
@@ -427,12 +429,16 @@ class LauncherController(private val activity: ComponentActivity) {
         clockEdit = ClockEdit(
             face = ClockFace.parse(t.face) ?: ClockFace.parse(settings.settings.value.clockFace),
             mode = settings.settings.value.clockMode, y = t.y, x = t.xBias, scale = t.scale, depth = t.depth, split = t.split,
+            layer = t.layer ?: ClockLayer.Auto,
         )
     }
 
     fun resetClockEdit(setup: ClockSetup) {
         haptics.tick()
-        clockEdit?.let { e -> e.face = null; e.y = null; e.x = null; e.scale = 1f; e.depth = null; e.split = null }
+        clockEdit?.let { e ->
+            e.face = null; e.y = null; e.x = null; e.scale = 1f; e.depth = null; e.split = null
+            e.layer = ClockLayer.Auto; e.layerChanged = true
+        }
         app.clockTweaks.reset(setup.profile)
         settings.update { it.copy(clockFace = "Auto") }
         DepthReveal.trigger()
@@ -446,8 +452,15 @@ class LauncherController(private val activity: ComponentActivity) {
         if (!save) return
         haptics.confirm()
         settings.update { it.copy(clockMode = e.mode, clockFace = if (e.allWallpapers) e.face?.name ?: "Auto" else it.clockFace) }
+        val ownLayer = app.clockTweaks.ownLayer(setup.profile)
+        if (e.allWallpapers) app.clockTweaks.setGlobalLayer(e.layer)
         app.clockTweaks.apply(setup.profile) {
-            it.copy(y = e.y, x = e.x, centered = null, scale = e.scale, depth = e.depth, split = e.split, face = if (e.allWallpapers) null else e.face?.name)
+            it.copy(
+                y = e.y, x = e.x, centered = null, scale = e.scale,
+                depth = if (e.allWallpapers || e.layerChanged) null else e.depth,
+                split = e.split, face = if (e.allWallpapers) null else e.face?.name,
+                layer = if (e.allWallpapers) null else if (e.layerChanged) e.layer else ownLayer,
+            )
         }
         DepthReveal.trigger()
     }
@@ -565,7 +578,7 @@ class LauncherController(private val activity: ComponentActivity) {
         val focusHidden = if (s.mood == "Focus") s.focusApps else emptySet()
         val candidates = apps.filter { it.key !in s.hiddenApps && it.key !in s.neverSuggest && it.key !in focusHidden }.map { it.key }
         val ranked = usage.scores(candidates, System.currentTimeMillis(), snapshot.features, freshBoost(apps), includeNotificationCues = app.notifications.connected.value)
-        val slots = dockModel.refresh(ranked)
+        val slots = dockModel.refresh(ranked, s.dockAppLimit)
         dock = slots.map { k -> k?.let { byKey[it] } }
         val inDock = slots.filterNotNull().toSet()
         nextUp = ranked.asSequence().map { it.key }.filter { it !in inDock }.take(NEXT_UP).mapNotNull { byKey[it] }.toList()
@@ -580,7 +593,7 @@ class LauncherController(private val activity: ComponentActivity) {
         if (predictionRefreshPending) refreshSuggestions()
     }
 
-    fun predictedKeys(): List<String> = dock.mapNotNull { it?.key } + nextUp.map { it.key }
+    fun predictedKeys(): List<String> = dock.asReversed().mapNotNull { it?.key } + nextUp.map { it.key }
 
     // ---- Lifecycle -----------------------------------------------------------------------------
 
@@ -595,7 +608,7 @@ class LauncherController(private val activity: ComponentActivity) {
 
     fun onResume() {
         // A dock launch that bounced straight back is probably a mis-tap: enough of them enlarge the dock targets.
-        if (lastDockLaunch > 0 && System.currentTimeMillis() - lastDockLaunch < 2_000) {
+        if (settings.settings.value.adaptiveDockSize && lastDockLaunch > 0 && System.currentTimeMillis() - lastDockLaunch < 2_000) {
             settings.update { s ->
                 val score = s.mistapScore + 1f
                 s.copy(mistapScore = score, dockBoost = when { score >= 6f -> 8; score >= 3f -> 4; else -> s.dockBoost })
@@ -696,7 +709,7 @@ class LauncherController(private val activity: ComponentActivity) {
     }
 
     companion object {
-        const val DOCK_SLOTS = 5
+        const val DOCK_SLOTS = MAX_PREDICTED_DOCK_APPS
         const val NEXT_UP = 5
     }
 }

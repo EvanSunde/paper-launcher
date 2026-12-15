@@ -30,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -48,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
+import app.atmos.data.DockAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -209,19 +211,22 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
             }
         }
 
-        // Predictions stay on the physical right for the user's thumb, even in RTL locales.
-        // Keep the glass around the actual suggestions, never around empty slots.
+        // Position the whole compact group independently of its physical order: strongest
+        // stays on the right in every locale. Glass hugs suggestions, not empty slots.
         val predictions = controller.dock.filterNotNull()
         if (predictions.isNotEmpty()) {
+            val preferredIcon = settings.dockIconDp + if (settings.adaptiveDockSize) settings.dockBoost else 0
+            val cell = dockCellSize(maxWidth.value, predictions.size, preferredIcon)
             CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
             ) {
                 Dock(
                     controller, predictions,
-                    Modifier.align(AbsoluteAlignment.BottomRight)
+                    Modifier.align(if (settings.dockAlignment == DockAlignment.Right) AbsoluteAlignment.BottomRight else Alignment.BottomCenter)
                         .navigationBarsPadding()
-                        .padding(end = 12.dp, bottom = 14.dp)
-                        .width((16 + (64 + settings.dockBoost.coerceAtLeast(0)) * predictions.size).dp),
+                        .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
+                        .width((16 + cell * predictions.size).dp),
+                    iconDp = preferredIcon.toFloat().coerceAtMost((cell - 4f).coerceAtLeast(1f)),
                 )
             }
         }
@@ -314,7 +319,7 @@ private fun Chip(chip: StatusChip, onTap: () -> Unit) {
  * lifting there opens nothing. The glass panel is a separate layer, so magnified icons are never cut.
  */
 @Composable
-fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifier = Modifier) {
+fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifier = Modifier, iconDp: Float = 50f) {
     val motion = LocalMotionScale.current
     val scope = rememberCoroutineScope()
     val lens = remember { Animatable(0f) }
@@ -326,7 +331,9 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
     val lift = with(LocalDensity.current) { 14.dp.toPx() }
     val cancelAbove = with(LocalDensity.current) { 64.dp.toPx() }
     var dockSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    val showPanel = LocalSettings.current.dockBackground
+    val settings = LocalSettings.current
+    val showPanel = settings.dockBackground
+    val iconReflection = if (settings.dockReflectiveIcons) settings.dockIconReflection else 0f
 
     fun indexAt(x: Float): Int {
         var best = -1; var bestD = Float.MAX_VALUE
@@ -412,7 +419,7 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
         apps.forEachIndexed { i, app ->
             Box(
                 Modifier
-                    .weight(1f)
+                    .weight(1f).heightIn(min = 48.dp)
                     .then(if (app == null) Modifier else Modifier
                         .testTag("home-prediction-${app.key}")
                         .semantics(mergeDescendants = true) {
@@ -439,8 +446,8 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
                     },
                 contentAlignment = Alignment.Center,
             ) {
-                val iconSize = (50 + LocalSettings.current.dockBoost).dp
-                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f)
+                val iconSize = iconDp.dp
+                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f, reflection = iconReflection)
                 else Spacer(Modifier.size(iconSize))
             }
         }
