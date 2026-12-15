@@ -1,0 +1,225 @@
+package app.atmos.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import app.atmos.atmos
+import app.atmos.core.color.AtmosPalette
+import app.atmos.core.motion.LocalMotionScale
+import app.atmos.core.motion.Springs
+import app.atmos.ui.common.GlideMenuOverlay
+import app.atmos.ui.home.MindfulPause
+import app.atmos.ui.home.rememberDepthMotion
+import app.atmos.ui.home.rememberClockSetup
+import app.atmos.ui.home.StageFront
+import app.atmos.ui.home.StageBack
+import app.atmos.ui.home.HomeLayoutState
+import app.atmos.ui.home.rememberShownSetup
+import app.atmos.ui.clock.ClockFace
+import app.atmos.ui.home.HomeClock
+import app.atmos.ui.home.ClockEditor
+import app.atmos.ui.common.LocalIconCache
+import app.atmos.ui.common.LocalSettings
+import app.atmos.ui.drawer.Drawer
+import app.atmos.ui.glass.Backdrop
+import app.atmos.ui.glass.LocalBackdrop
+import app.atmos.ui.glass.LocalPalette
+import app.atmos.ui.wallpaper.WallpaperSheet
+import app.atmos.ui.station.StationScreen
+import app.atmos.ui.station.WidgetPicker
+import app.atmos.ui.home.GlanceComposer
+import app.atmos.ui.home.isLateNight
+import app.atmos.ui.home.rememberMinute
+import app.atmos.ui.home.rememberOutdoor
+import app.atmos.ui.home.warmed
+import app.atmos.ui.glass.LocalGlassBoost
+import app.atmos.ui.common.LocalLowPower
+import androidx.compose.foundation.background
+import app.atmos.ui.glass.glass
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.layout.offset
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.unit.IntOffset
+import androidx.compose.foundation.Image
+import androidx.compose.ui.layout.ContentScale
+import app.atmos.ui.home.HomeBackgroundGestures
+import app.atmos.ui.home.HomeContent
+
+/**
+ * Every palette token is animated with the same gentle spring in OKLab space (Compose's color converter),
+ * so when the wallpaper changes, the clock, glass, icons and glow all shift together.
+ */
+@Composable
+private fun animatedPalette(target: AtmosPalette, motion: Float): AtmosPalette {
+    val spec = Springs.Gentle.spec<androidx.compose.ui.graphics.Color>(motion)
+    val onWallpaper by animateColorAsState(target.onWallpaper, spec, label = "p1")
+    val onWallpaperMuted by animateColorAsState(target.onWallpaperMuted, spec, label = "p2")
+    val accent by animateColorAsState(target.accent, spec, label = "p3")
+    val accentAlt by animateColorAsState(target.accentAlt, spec, label = "p4")
+    val glow by animateColorAsState(target.glow, spec, label = "p5")
+    val glassTint by animateColorAsState(target.glassTint, spec, label = "p6")
+    val onGlass by animateColorAsState(target.onGlass, spec, label = "p7")
+    val onGlassMuted by animateColorAsState(target.onGlassMuted, spec, label = "p8")
+    val glassEdge by animateColorAsState(target.glassEdge, spec, label = "p9")
+    val scrim by animateColorAsState(target.scrim, spec, label = "p10")
+    return AtmosPalette(target.isLight, onWallpaper, onWallpaperMuted, accent, accentAlt, glow, glassTint, onGlass, onGlassMuted, glassEdge, scrim)
+}
+
+@Composable
+fun LauncherRoot(controller: LauncherController) {
+    val view = LocalView.current
+    controller.view = view
+    controller.uiScope = rememberCoroutineScope()
+    val app = view.context.atmos
+    val settings by app.settings.settings.collectAsStateWithLifecycle()
+    val targetPalette by app.palette.palette.collectAsStateWithLifecycle()
+    val apps by app.apps.apps.collectAsStateWithLifecycle()
+    val status by app.status.state.collectAsStateWithLifecycle()
+    val live by app.notifications.live.collectAsStateWithLifecycle()
+    val needs by app.notifications.needs.collectAsStateWithLifecycle()
+    val media by app.notifications.media.collectAsStateWithLifecycle()
+    val codes by app.notifications.codes.collectAsStateWithLifecycle()
+    val contextLabel = controller.contextLabel
+    val glance = GlanceComposer.compose(status, live, needs.size, media, codes.lastOrNull(), controller.events, contextLabel)
+    val scene by app.wallpapers.scene.collectAsStateWithLifecycle()
+    val active = controller.wallpaperActive
+    // With the Atmos wallpaper, the launcher follows the image itself, even when system-color updates are throttled.
+    val sourcePalette = scene?.takeIf { active }?.let { s -> remember(s.profile.id) { AtmosPalette.from(s.colors) } } ?: targetPalette
+    val now = rememberMinute()
+    val night = settings.nightDim && isLateNight(now)
+    val palette = animatedPalette(if (night) warmed(sourcePalette) else sourcePalette, settings.motionScale)
+    val outdoor by rememberOutdoor(settings.outdoorGlass)
+    val backdrop = scene?.takeIf { active }?.let { s ->
+        s.blur?.let { b -> remember(s.profile.id) { Backdrop(b, s.bitmap.width, s.bitmap.height, s.profile.lightSide) } }
+    }
+
+    // First load, and whenever the app list changes (install, uninstall), refill the dock.
+    LaunchedEffect(apps, settings.hiddenApps, settings.neverSuggest, settings.pinnedDock) { controller.refreshSuggestions() }
+    // A notification that usually leads you to an app moves that app up while you're on Home.
+    val ctxApp = androidx.compose.ui.platform.LocalContext.current.atmos
+    LaunchedEffect(Unit) { ctxApp.notifications.fresh.collect { kotlinx.coroutines.delay(300); controller.refreshSuggestions() } }
+
+    val backEnabled by remember { derivedStateOf { controller.drawerProgress > 0f || controller.stationProgress > 0f || controller.menu.isOpen || controller.sheet != Sheet.None || controller.pause != null || controller.clockEdit != null } }
+    BackHandler(enabled = backEnabled) {
+        when {
+            controller.pause != null -> controller.resolvePause(false)
+            controller.clockEdit != null -> controller.cancelClockEdit()
+            controller.menu.isOpen -> controller.menu.dismiss()
+            controller.sheet != Sheet.None -> controller.closeSheet()
+            controller.stationProgress > 0f -> controller.closeStation()
+            else -> controller.close()
+        }
+    }
+
+    CompositionLocalProvider(
+        LocalPalette provides palette,
+        LocalSettings provides settings,
+        LocalMotionScale provides settings.motionScale,
+        LocalIconCache provides app.icons,
+        LocalBackdrop provides backdrop,
+        LocalGlassBoost provides if (outdoor) 1.6f else 1f,
+        LocalLowPower provides controller.lowPower,
+    ) {
+        val dragState = rememberDraggableState { delta -> controller.onDrag(delta) }
+        val hDragState = rememberDraggableState { delta -> controller.onHDrag(delta) }
+        val hEnabled by remember { derivedStateOf { controller.drawerProgress == 0f && !controller.menu.isOpen && controller.sheet == Sheet.None && controller.clockEdit == null } }
+        val vEnabled by remember { derivedStateOf { controller.stationProgress == 0f && !controller.menu.isOpen && controller.sheet == Sheet.None && controller.clockEdit == null } }
+        Box(
+            Modifier
+                .fillMaxSize()
+                .onSizeChanged { controller.travelPx = it.height * 0.62f; controller.widthPx = it.width.toFloat() }
+                .draggable(
+                    state = dragState,
+                    orientation = Orientation.Vertical,
+                    enabled = vEnabled,
+                    onDragStarted = { pos -> controller.onDragStart(pos.x) },
+                    onDragStopped = { v -> controller.settle(v) },
+                )
+                .draggable(
+                    state = hDragState,
+                    orientation = Orientation.Horizontal,
+                    enabled = hEnabled,
+                    onDragStarted = { controller.onHDragStart() },
+                    onDragStopped = { v -> controller.settleH(v) },
+                ),
+        ) {
+            // The scene: wallpaper and subject drawn by the launcher (when the Atmos wallpaper is on), the clock
+            // in between, so all three layers zoom and parallax together.
+            val motion = rememberDepthMotion(settings.tiltParallax && controller.wallpaperActive && !controller.lowPower)
+            val liveSetup = rememberClockSetup(controller, settings)
+            // The clock and glance show [setup], which waits for a new wallpaper to be fully read.
+            val (setup, clockVisible) = rememberShownSetup(liveSetup)
+            val homeLayout = remember { HomeLayoutState() }
+            val depthOn = settings.depthEffect && setup.placement.depth && setup.scene?.bitmap === liveSetup.scene?.bitmap
+            StageBack(
+                liveSetup, motion, editing = controller.clockEdit != null, depthOn = depthOn,
+                blurBackground = settings.depthBlur, dim = setup.face == ClockFace.Window,
+            )
+            controller.previewImage?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            // Late at night the wallpaper dims a little, so Home is easy on the eyes in the dark.
+            if (night) Box(Modifier.fillMaxSize().background(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.22f)))
+            HomeBackgroundGestures(controller)
+            val homeFade = Modifier.graphicsLayer {
+                val p = controller.drawerProgress
+                val q = controller.stationProgress
+                val sc = 1f - 0.07f * p - 0.05f * q
+                scaleX = sc; scaleY = sc
+                alpha = (1f - p * 1.6f - q * 1.4f).coerceIn(0f, 1f)
+                translationY = -p * 48f
+                translationX = -q * size.width * 0.22f
+            }
+            HomeClock(controller, setup, motion, homeLayout, clockVisible, homeFade)
+            StageFront(setup, motion, depthOn, clockVisible)
+            HomeContent(
+                controller, glance, setup, homeLayout, motion,
+                Modifier.graphicsLayer {
+                    // Home recedes as the drawer arrives: a little smaller, a little higher, then gone.
+                    val p = controller.drawerProgress
+                    val q = controller.stationProgress
+                    val s = 1f - 0.07f * p - 0.05f * q
+                    scaleX = s; scaleY = s
+                    alpha = (1f - p * 1.6f - q * 1.4f).coerceIn(0f, 1f)
+                    translationY = -p * 48f
+                    translationX = -q * size.width * 0.22f
+                },
+            )
+            // The Station: frosted glass over the wallpaper, sliding in from the right.
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .offset { if (controller.stationProgress == 0f) IntOffset(100_000, 0) else IntOffset.Zero }
+                    .graphicsLayer {
+                        val q = controller.stationProgress
+                        translationX = (1f - q) * size.width * 0.45f
+                        alpha = (q * 1.3f).coerceIn(0f, 1f)
+                    }
+                    .glass(RectangleShape, emphasis = 1.3f)
+                    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
+            ) { StationScreen(controller) }
+            Drawer(controller, apps)
+            if (controller.sheet == Sheet.Wallpaper) WallpaperSheet(controller)
+            if (controller.sheet == Sheet.Widgets) WidgetPicker(controller)
+            controller.pause?.let { MindfulPause(it, onResolve = controller::resolvePause) }
+            ClockEditor(controller, liveSetup, homeLayout)
+            GlideMenuOverlay(controller.menu)
+        }
+    }
+}

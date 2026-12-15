@@ -1,0 +1,526 @@
+package app.atmos
+
+import app.atmos.ui.home.ClockSetup
+import app.atmos.ui.home.ClockPlacement
+import app.atmos.ui.clock.ClockFace
+import android.app.WallpaperColors
+import android.content.ComponentName
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RadialGradient
+import android.graphics.Shader
+import android.graphics.Typeface
+import android.os.Process
+import androidx.activity.ComponentActivity
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.test.junit4.createAndroidComposeRule
+import androidx.compose.ui.test.onRoot
+import androidx.compose.ui.test.onNodeWithTag
+import androidx.compose.ui.test.onNodeWithText
+import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollToIndex
+import app.atmos.core.color.AtmosPalette
+import app.atmos.core.color.OkLch
+import app.atmos.data.AppEntry
+import app.atmos.data.AppIcon
+import app.atmos.data.ChipKind
+import app.atmos.data.ClockMode
+import app.atmos.data.GlanceState
+import app.atmos.data.IconStyle
+import app.atmos.data.StatusChip
+import app.atmos.ui.LauncherController
+import app.atmos.ui.LauncherRoot
+import app.atmos.ui.Sheet
+import app.atmos.notify.LiveItem
+import app.atmos.notify.NeedItem
+import app.atmos.notify.MediaState
+import app.atmos.notify.DigestGroup
+import app.atmos.notify.CodeItem
+import app.atmos.ui.home.ClockLayout
+import app.atmos.wallpaper.Scene
+import app.atmos.wallpaper.WallEntry
+import com.github.takahirom.roborazzi.captureRoboImage
+import org.junit.Rule
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.annotation.Config
+import org.robolectric.annotation.GraphicsMode
+
+/**
+ * Renders the real launcher UI on the JVM at the Realme 9's screen size (1080 x 2400, about 411 x 914 dp)
+ * over synthetic wallpapers, so the design can be checked without a phone. Output: app/build/screens/.
+ */
+@RunWith(RobolectricTestRunner::class)
+@GraphicsMode(GraphicsMode.Mode.NATIVE)
+@Config(sdk = [34], qualifiers = "w411dp-h914dp-xxhdpi")
+class ScreensTest {
+    @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    private val labels = listOf(
+        "Calendar", "Camera", "Chrome", "Clock", "Contacts", "Drive", "Files", "Gallery", "Gmail", "Keep Notes",
+        "Maps", "Messages", "Music", "Notes", "Phone", "Photos", "Play Store", "Settings", "Spotify", "Telegram",
+        "Weather", "WhatsApp", "YouTube", "Zoom",
+    )
+
+    private fun setUp(
+        wallpaper: Bitmap, mode: ClockMode, style: IconStyle = IconStyle.Line, subject: ((Canvas, Paint, Int, Int) -> Unit)? = null,
+        face: String = "Auto", scene: Boolean = subject != null, sceneLabels: List<String> = emptyList(),
+    ): LauncherController {
+        val app = compose.activity.atmos
+        app.apps // starts the repository; its first (empty) scan must finish before the preview list is set
+        Thread.sleep(400)
+        val entries = labels.mapIndexed { i, l ->
+            AppEntry("demo/$l", l, "demo.$i", ComponentName("demo.$i", "Main"), Process.myUserHandle(), false, 0L)
+        }
+        app.apps.setForPreview(entries)
+        val d = compose.activity.resources.displayMetrics.density
+        val px = listOf((50 * d).toInt(), (54 * d).toInt(), (50 * d + 0.5f).toInt(), (54 * d + 0.5f).toInt()).distinct()
+        entries.forEachIndexed { i, e -> px.forEach { s -> app.icons.prime(e.key, s, fakeIcon(e.label, i, s)) } }
+        app.palette.set(AtmosPalette.from(WallpaperColors.fromBitmap(wallpaper)))
+        app.status.setForPreview(
+            GlanceState(
+                line = "Alarm 6:30 · in 7h 10m", lineKind = ChipKind.Alarm,
+                chips = listOf(StatusChip(ChipKind.Charging, "82% · 40m to full"), StatusChip(ChipKind.Headphones, "Buds Air"), StatusChip(ChipKind.Ringer, "Vibrate")),
+            ),
+        )
+        app.settings.update { it.copy(clockMode = mode, iconStyle = style, clockFace = face) }
+        val controller = LauncherController(compose.activity)
+        var shown = wallpaper
+        if (scene) {
+            // Phase 2-3 path: a full Atmos scene (blurred glass backdrop, subject cut-out for depth).
+            val w = compose.activity.resources.displayMetrics.widthPixels
+            val h = compose.activity.resources.displayMetrics.heightPixels
+            val full = Bitmap.createScaledBitmap(wallpaper, w, h, true)
+            val sw = 270; val sh = (270f * h / w).toInt()
+            val maskBmp = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+            subject?.invoke(Canvas(maskBmp), Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.WHITE }, sw, sh)
+            val conf = FloatArray(sw * sh) { i -> android.graphics.Color.alpha(maskBmp.getPixel(i % sw, i / sw)) / 255f }
+            val id = "test-" + mode.name + face + sceneLabels.joinToString("")
+            val profile = kotlinx.coroutines.runBlocking {
+                val fast = app.wallpapers.analyzer.analyze(id, full, deep = false)
+                app.wallpapers.analyzer.fromConfidence(id, full, fast, conf, sw, sh)
+            }.let { pr -> if (sceneLabels.isEmpty()) pr else pr.copy(labels = sceneLabels.map { it to 0.9f }) }
+            val blur = android.graphics.BitmapFactory.decodeFile(app.wallpapers.analyzer.blurFile(id).path).asImageBitmap()
+            val cut = android.graphics.BitmapFactory.decodeFile(app.wallpapers.analyzer.cutoutFile(id).path)?.asImageBitmap()
+            val plate = android.graphics.BitmapFactory.decodeFile(app.wallpapers.analyzer.plateFile(id).path)?.asImageBitmap()
+            app.wallpapers.setSceneForPreview(Scene(WallEntry(id, "", "test", 0), full, profile, blur, if (subject != null) cut else null, if (subject != null) plate else null))
+            controller.setWallpaperActiveForPreview(true)
+            shown = full
+        }
+        compose.setContent {
+            Box(Modifier.fillMaxSize()) {
+                Image(shown.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                LauncherRoot(controller)
+            }
+        }
+        compose.waitForIdle()
+        return controller
+    }
+
+    private fun shot(name: String) = compose.onRoot().captureRoboImage("build/screens/$name.png")
+
+    @Test fun homeDuskBalanced() { setUp(dusk(), ClockMode.Balanced); shot("1_home_dusk_balanced") }
+
+    @Test fun homeDuskExpressive() { setUp(dusk(), ClockMode.Expressive); shot("2_home_dusk_expressive") }
+
+    @Test fun homeShoreSubtle() { setUp(shore(), ClockMode.Subtle); shot("3_home_shore_subtle") }
+
+    @Test fun drawerOpen() {
+        val c = setUp(dusk(), ClockMode.Balanced)
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        shot("4_drawer_dusk")
+    }
+
+    @Test fun drawerHalfway() {
+        val c = setUp(shore(), ClockMode.Balanced)
+        compose.runOnUiThread { c.onDragStart(); c.onDrag(-c.travelPx * 0.45f) }
+        compose.waitForIdle()
+        shot("5_drawer_halfway_shore")
+    }
+
+    @Test fun searchCalc() {
+        val c = setUp(dusk(), ClockMode.Balanced)
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.runOnUiThread { c.query = "12*7+3" }
+        compose.waitForIdle()
+        shot("6_search_calc")
+    }
+
+    @Test fun searchApps() {
+        val c = setUp(shore(), ClockMode.Balanced)
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.runOnUiThread { c.query = "wa" }
+        compose.waitForIdle()
+        shot("7_search_initials_shore")
+    }
+
+    @Test fun appMenu() {
+        val c = setUp(dusk(), ClockMode.Balanced)
+        compose.runOnUiThread {
+            val app = c.dock.firstNotNullOf { it }
+            c.appMenu(app, Rect(120f, 2120f, 260f, 2260f), dockSlot = 0)
+            c.menu.glideTo(androidx.compose.ui.geometry.Offset(330f, 1700f))
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        shot("8_glide_menu")
+    }
+
+    @Test fun originalIcons() { setUp(shore(), ClockMode.Expressive, IconStyle.Original); shot("9_home_shore_expressive_original_icons") }
+
+    @Test fun depthExpressive() { setUp(lighthouseDusk(), ClockMode.Expressive, subject = ::lighthouse); shot("10_depth_expressive") }
+
+    @Test fun depthBalanced() { setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse); shot("11_depth_balanced") }
+
+    @Test fun frostedDrawer() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        shot("12_frosted_drawer")
+    }
+
+    @Test fun wallpaperSheet() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        compose.runOnUiThread { c.openSheet(Sheet.Wallpaper) }
+        compose.mainClock.advanceTimeBy(1200)
+        compose.waitForIdle()
+        shot("13_wallpaper_sheet")
+    }
+
+    @Test fun depthRock() { setUp(rockDusk(), ClockMode.Expressive, subject = ::rock); shot("14_depth_rock_expressive") }
+
+    private fun stationData() {
+        val app = compose.activity.atmos
+        val now = System.currentTimeMillis()
+        app.notifications // let the hub finish loading its saved state before the preview data goes in
+        Thread.sleep(400)
+        app.notifications.setForPreview(
+            live = listOf(LiveItem("l1", "demo.food", "Food order · arriving in 6 min", "Rider is 1.2 km away", 0.72f, null, null, now)),
+            needs = listOf(
+                NeedItem("n1", "demo.chat", "Rahul", "Can you send the slides by 5? Need them for the review", now - 2 * 3_600_000L, "asks something · mentions by 5 · you usually reply", now + 3_600_000L, "by 5", 0.9f, false),
+                NeedItem("n2", "demo.mail", "HR Team", "Reminder: submit the travel form before Friday", now - 5 * 3_600_000L, "mentions Friday", null, null, 0.7f, false),
+            ),
+            media = MediaState("demo.music", "Midnight City Drive", "Lo-fi Nights", null, true, 83_000, 214_000, 0),
+            digest = listOf(DigestGroup("Rahul", 4), DigestGroup("Promotions", 12), DigestGroup("Bank", 2)),
+            codes = listOf(CodeItem("c1", "demo.bank", "482913", now)),
+        )
+        if (app.reminders.items.value.isEmpty()) {
+            app.reminders.add("Call dad", now + 2 * 3_600_000L)
+            app.reminders.add("Buy milk", null)
+        }
+        if (app.notes.items.value.isEmpty()) app.notes.add("Trip list\n[x] Tickets\n[ ] Charger\n[ ] Passport")
+    }
+
+    @Test fun station() {
+        stationData()
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        compose.runOnUiThread { c.openStation() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        shot("15_station")
+        compose.onNodeWithTag("station").performScrollToIndex(5)
+        compose.waitForIdle()
+        shot("16_station_scrolled")
+    }
+
+    @Test fun homeGlanceLive() {
+        stationData()
+        setUp(shore(), ClockMode.Balanced)
+        shot("17_home_glance_live")
+    }
+
+    /** A rounded rock rising from the lower left: broad enough to tuck under the clock's digits. */
+    private fun rock(c: Canvas, p: Paint, w: Int, h: Int) {
+        c.drawPath(Path().apply {
+            moveTo(-w * 0.1f, h.toFloat()); lineTo(-w * 0.1f, h * 0.42f)
+            cubicTo(w * 0.05f, h * 0.27f, w * 0.38f, h * 0.24f, w * 0.52f, h * 0.36f)
+            cubicTo(w * 0.62f, h * 0.45f, w * 0.66f, h * 0.7f, w * 0.7f, h.toFloat()); close()
+        }, p)
+    }
+
+    private fun rockDusk(): Bitmap {
+        val b = dusk(); val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, b.height * 0.25f, b.width * 0.6f, b.height * 0.8f, 0xFF7A5A78.toInt(), 0xFF241B33.toInt(), Shader.TileMode.CLAMP)
+        rock(c, p, b.width, b.height)
+        return b
+    }
+
+    /** A lighthouse standing over the dusk sea: a clear subject for the depth clock. */
+    private fun lighthouse(c: Canvas, p: Paint, w: Int, h: Int) {
+        val cx = w * 0.62f
+        val path = Path().apply {
+            moveTo(cx - w * 0.07f, h * 0.86f); lineTo(cx - w * 0.045f, h * 0.24f); lineTo(cx + w * 0.045f, h * 0.24f); lineTo(cx + w * 0.07f, h * 0.86f); close()
+        }
+        c.drawPath(path, p)
+        c.drawRect(cx - w * 0.06f, h * 0.2f, cx + w * 0.06f, h * 0.245f, p)
+        c.drawRect(cx - w * 0.035f, h * 0.14f, cx + w * 0.035f, h * 0.2f, p)
+        c.drawPath(Path().apply { moveTo(cx - w * 0.05f, h * 0.14f); lineTo(cx, h * 0.1f); lineTo(cx + w * 0.05f, h * 0.14f); close() }, p)
+    }
+
+    private fun lighthouseDusk(): Bitmap {
+        val b = dusk()
+        val c = Canvas(b)
+        val w = b.width; val h = b.height
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(w * 0.55f, 0f, w * 0.69f, 0f, 0xFFF3E6D8.toInt(), 0xFFB9A4B8.toInt(), Shader.TileMode.CLAMP)
+        lighthouse(c, p, w, h)
+        p.shader = null; p.color = 0xFFC2453F.toInt()
+        val cx = w * 0.62f
+        c.drawRect(cx - w * 0.052f, h * 0.42f, cx + w * 0.052f, h * 0.47f, p)
+        c.drawRect(cx - w * 0.061f, h * 0.62f, cx + w * 0.061f, h * 0.67f, p)
+        p.color = 0xFFFFE7A3.toInt(); c.drawRect(cx - w * 0.025f, h * 0.15f, cx + w * 0.025f, h * 0.19f, p)
+        return b
+    }
+
+    // ---- Synthetic wallpapers ----------------------------------------------------------------
+
+    private fun dusk(): Bitmap {
+        val w = 540; val h = 1200
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, 0f, h.toFloat(), intArrayOf(0xFF141B33.toInt(), 0xFF3B3560.toInt(), 0xFF8A577A.toInt(), 0xFFE29A6E.toInt()), floatArrayOf(0f, 0.45f, 0.68f, 0.82f), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = RadialGradient(360f, 860f, 160f, intArrayOf(0x88FFD7A0.toInt(), 0x00FFD7A0), null, Shader.TileMode.CLAMP)
+        c.drawCircle(360f, 860f, 160f, p)
+        p.shader = null; p.color = 0xFFFFE2B8.toInt(); c.drawCircle(360f, 860f, 34f, p)
+        fun ridge(color: Int, base: Float, amp: Float, seed: Int) {
+            val path = Path().apply {
+                moveTo(0f, h.toFloat()); lineTo(0f, base)
+                var x = 0f; var i = seed
+                while (x <= w) { lineTo(x, base - amp * (0.5f + 0.5f * kotlin.math.sin(i * 1.7f) * kotlin.math.cos(i * 0.6f))); x += 45f; i++ }
+                lineTo(w.toFloat(), h.toFloat()); close()
+            }
+            p.color = color; c.drawPath(path, p)
+        }
+        ridge(0xFF4A3358.toInt(), 900f, 120f, 1)
+        ridge(0xFF2A2340.toInt(), 960f, 140f, 5)
+        ridge(0xFF15132A.toInt(), 1030f, 110f, 9)
+        return b
+    }
+
+    private fun shore(): Bitmap {
+        val w = 540; val h = 1200
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, 0f, 700f, intArrayOf(0xFFBFDCEF.toInt(), 0xFFEAF1F2.toInt(), 0xFFF6E8D6.toInt()), null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), 700f, p)
+        p.shader = LinearGradient(0f, 700f, 0f, 880f, 0xFF7FBCCB.toInt(), 0xFFA9D6DB.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 700f, w.toFloat(), 880f, p)
+        p.shader = LinearGradient(0f, 860f, 0f, h.toFloat(), 0xFFF0DFC2.toInt(), 0xFFE3C9A2.toInt(), Shader.TileMode.CLAMP)
+        val sand = Path().apply { moveTo(0f, 900f); cubicTo(180f, 860f, 360f, 930f, 540f, 880f); lineTo(540f, 1200f); lineTo(0f, 1200f); close() }
+        c.drawPath(sand, p)
+        p.shader = null; p.color = 0xFFFFFFFF.toInt(); p.alpha = 150; c.drawCircle(120f, 260f, 46f, p)
+        return b
+    }
+
+    // ---- Stand-in icons: a colored disc (full icon) and a stroked letter (line mask) ----------
+
+    private fun fakeIcon(label: String, i: Int, size: Int): AppIcon {
+        val hue = (i * 47.0) % 360
+        val brand = OkLch(0.66, 0.14, hue).toColor()
+        val full = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888).also { b ->
+            val c = Canvas(b)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG)
+            p.color = android.graphics.Color.argb(255, (brand.red * 255).toInt(), (brand.green * 255).toInt(), (brand.blue * 255).toInt())
+            c.drawRoundRect(0f, 0f, size.toFloat(), size.toFloat(), size * 0.3f, size * 0.3f, p)
+            p.color = android.graphics.Color.WHITE; p.textSize = size * 0.48f; p.typeface = Typeface.DEFAULT_BOLD; p.textAlign = Paint.Align.CENTER
+            c.drawText(label.take(1), size / 2f, size * 0.66f, p)
+        }
+        val line = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8).also { b ->
+            val c = Canvas(b)
+            val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeWidth = size * 0.045f; color = android.graphics.Color.BLACK }
+            val r = size * 0.22f
+            when (i % 4) {
+                0 -> c.drawCircle(size / 2f, size / 2f, r, p)
+                1 -> c.drawRoundRect(size / 2f - r, size / 2f - r, size / 2f + r, size / 2f + r, r * 0.4f, r * 0.4f, p)
+                2 -> c.drawPath(Path().apply { moveTo(size / 2f, size / 2f - r); lineTo(size / 2f + r, size / 2f + r * 0.8f); lineTo(size / 2f - r, size / 2f + r * 0.8f); close() }, p)
+                else -> { c.drawCircle(size / 2f, size / 2f, r, p); c.drawCircle(size / 2f, size / 2f, r * 0.35f, p.apply { style = Paint.Style.FILL }) }
+            }
+        }
+        return AppIcon(full.asImageBitmap(), line.asImageBitmap(), true, brand, app.atmos.data.IconCache.haloOf(line))
+    }
+
+    @Test fun mindfulPause() {
+        val c = setUp(dusk(), ClockMode.Balanced)
+        val app = compose.activity.atmos
+        val yt = app.apps.apps.value.first { it.label == "YouTube" }
+        app.settings.update { it.copy(pauseApps = setOf(yt.key)) }
+        compose.runOnUiThread { c.launch(yt, null) }
+        compose.mainClock.advanceTimeBy(1800)
+        compose.waitForIdle()
+        shot("18_mindful_pause")
+        app.settings.update { it.copy(pauseApps = emptySet()) }
+    }
+
+    @Test fun askAtmos() {
+        val c = setUp(shore(), ClockMode.Balanced)
+        val ai = compose.activity.atmos.ai
+        ai.providerOverride = app.atmos.ai.AiRouter.Provider.OnDevice
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.runOnUiThread { c.query = "remind me to call mom at 7pm" }
+        compose.waitForIdle()
+        shot("19_ask_atmos")
+        ai.providerOverride = null
+    }
+
+    // ---- Phase 7: scene faces -----------------------------------------------------------------
+
+    @Test fun faceMonolith() { setUp(rockDusk(), ClockMode.Expressive, subject = ::rock, sceneLabels = listOf("Rock", "Mountain")); shot("20_face_monolith_auto") }
+    @Test fun faceGlass() { setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse, face = "Glass"); shot("21_face_glass") }
+    @Test fun faceWater() { setUp(shore(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Sea", "Beach")); shot("22_face_water_auto") }
+    @Test fun faceLane() { setUp(road(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Road", "Asphalt")); shot("23_face_lane_auto") }
+    @Test fun faceBoard() { setUp(dusk(), ClockMode.Balanced, scene = true, face = "Board"); shot("24_face_board") }
+    @Test fun faceNeon() { setUp(night(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Night", "City")); shot("25_face_neon_auto") }
+    @Test fun faceCloud() { setUp(shore(), ClockMode.Balanced, scene = true, face = "Cloud"); shot("26_face_cloud") }
+    @Test fun faceOutline() { setUp(lighthouseDusk(), ClockMode.Expressive, subject = ::lighthouse, face = "Outline"); shot("27_face_outline_depth") }
+    @Test fun facePosterSubtle() { setUp(lighthouseDusk(), ClockMode.Subtle, subject = ::lighthouse, face = "Poster"); shot("28_face_poster_subtle_depth") }
+
+    @Test fun clockEditor() {
+        val c = setUp(lighthouseDusk(), ClockMode.Expressive, subject = ::lighthouse)
+        val app = compose.activity.atmos
+        compose.runOnUiThread {
+            c.editClock(app.wallpapers.scene.value!!.let { sc ->
+                ClockSetup(sc, sc.profile, ClockFace.Poster, ClockFace.Poster, ClockMode.Expressive,
+                    ClockPlacement(0.1f, 0f, true, 1f, null), app.palette.palette.value, null, app.wallpapers.depthStatus.value)
+            })
+        }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        shot("29_clock_editor")
+    }
+
+    @Test fun faceCutout() { setUp(lighthouseDusk(), ClockMode.Expressive, scene = true, face = "Window"); shot("35_face_cutout") }
+
+    @Test fun splitAroundSubject() {
+        setUp(lighthouseDusk(), ClockMode.Expressive, subject = ::lighthouse, face = "Poster")
+        val app = compose.activity.atmos
+        compose.runOnUiThread { app.clockTweaks.apply(app.wallpapers.scene.value?.profile) { it.copy(split = true) } }
+        // The plan is made off the main thread: give it real time, then let the UI settle.
+        repeat(6) { Thread.sleep(700); compose.mainClock.advanceTimeBy(500); compose.waitForIdle() }
+        shot("36_split_around_subject")
+    }
+
+    @Test fun depthBlurBackground() {
+        setUp(rockDusk(), ClockMode.Expressive, subject = ::rock)
+        compose.runOnUiThread { compose.activity.atmos.settings.update { it.copy(depthBlur = true) } }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        shot("37_depth_blur_background")
+    }
+
+    @Test fun faceLaneLeaning() { setUp(leaningRoad(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Road", "Highway")); shot("30_face_lane_leaning") }
+
+    @Test fun clockRight() {
+        setUp(dusk(), ClockMode.Balanced, scene = true, face = "Poster")
+        val app = compose.activity.atmos
+        compose.runOnUiThread { app.clockTweaks.apply(app.wallpapers.scene.value?.profile) { it.copy(x = 1f, y = 0.3f, scale = 1.3f) } }
+        compose.mainClock.advanceTimeBy(800)
+        compose.waitForIdle()
+        shot("31_clock_right")
+    }
+
+    @Test fun drawerCategories() {
+        val c = setUp(dusk(), ClockMode.Balanced)
+        compose.runOnUiThread { compose.activity.atmos.settings.update { it.copy(drawerCategorized = true) }; c.open() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        shot("32_drawer_categories")
+    }
+
+    @Test fun searchSuggestions() {
+        val c = setUp(dusk(), ClockMode.Balanced)
+        compose.runOnUiThread { c.recordSearchForTest("timer 10m"); c.recordSearchForTest("weather"); c.open() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasImeAction(androidx.compose.ui.text.input.ImeAction.Go)).performClick()
+        compose.mainClock.advanceTimeBy(800)
+        compose.waitForIdle()
+        shot("33_search_suggestions")
+    }
+
+    @Test fun stationEditor() {
+        stationData()
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        compose.runOnUiThread { c.openStation() }
+        compose.mainClock.advanceTimeBy(1500)
+        compose.waitForIdle()
+        compose.onNodeWithText("Edit").performClick()
+        compose.mainClock.advanceTimeBy(1000)
+        compose.waitForIdle()
+        compose.onNodeWithTag("station").performScrollToIndex(1)
+        compose.waitForIdle()
+        shot("34_station_editor")
+    }
+
+    /** A road that runs off to the right, with a yellow centre line. */
+    private fun leaningRoad(): Bitmap {
+        val w = 540; val h = 1200
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, 0f, 480f, 0xFF7FA8D6.toInt(), 0xFFE9CFAF.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), 480f, p)
+        p.shader = LinearGradient(0f, 480f, 0f, h.toFloat(), 0xFFB79C6E.toInt(), 0xFF7D6A45.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 480f, w.toFloat(), h.toFloat(), p)
+        p.shader = LinearGradient(0f, 480f, 0f, h.toFloat(), 0xFF5F5E5C.toInt(), 0xFF34332F.toInt(), Shader.TileMode.CLAMP)
+        c.drawPath(Path().apply { moveTo(392f, 480f); lineTo(412f, 480f); lineTo(w + 120f, h.toFloat()); lineTo(-200f, h.toFloat()); close() }, p)
+        p.shader = null; p.color = 0xFFE8B93A.toInt(); p.strokeWidth = 7f
+        for (i in 0 until 9) { val t0 = i / 9f; val t1 = t0 + 0.05f + i * 0.004f
+            c.drawLine(402f + (w / 2f - 40f - 402f) * t0 * t0, 480f + (h - 480f) * t0 * t0, 402f + (w / 2f - 40f - 402f) * t1 * t1, 480f + (h - 480f) * t1 * t1, p) }
+        return b
+    }
+
+    private fun road(): Bitmap {
+        val w = 540; val h = 1200
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, 0f, 520f, 0xFF9CC3E4.toInt(), 0xFFF2D7B8.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), 520f, p)
+        p.shader = LinearGradient(0f, 520f, 0f, h.toFloat(), 0xFF6E6A66.toInt(), 0xFF3B3936.toInt(), Shader.TileMode.CLAMP)
+        c.drawPath(Path().apply { moveTo(250f, 520f); lineTo(290f, 520f); lineTo(w + 260f, h.toFloat()); lineTo(-260f, h.toFloat()); close() }, p)
+        p.shader = LinearGradient(0f, 520f, 0f, h.toFloat(), 0xFF8FA66B.toInt(), 0xFF56693C.toInt(), Shader.TileMode.CLAMP)
+        c.drawPath(Path().apply { moveTo(0f, 520f); lineTo(250f, 520f); lineTo(-260f, h.toFloat()); lineTo(0f, h.toFloat()); close() }, p)
+        c.drawPath(Path().apply { moveTo(290f, 520f); lineTo(w.toFloat(), 520f); lineTo(w.toFloat(), h.toFloat()); lineTo(w + 260f, h.toFloat()); close() }, p)
+        p.shader = null; p.color = 0xFFF1E9D4.toInt(); p.strokeWidth = 6f
+        for (i in 0 until 8) { val y0 = 540f + i * i * 11f; val y1 = y0 + 8f + i * 6f; c.drawLine(270f, y0, 270f, y1, p) }
+        return b
+    }
+
+    private fun night(): Bitmap {
+        val w = 540; val h = 1200
+        val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val c = Canvas(b)
+        val p = Paint(Paint.ANTI_ALIAS_FLAG)
+        p.shader = LinearGradient(0f, 0f, 0f, h.toFloat(), 0xFF070A1A.toInt(), 0xFF1B1030.toInt(), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w.toFloat(), h.toFloat(), p)
+        p.shader = null
+        val rnd = java.util.Random(3)
+        for (i in 0 until 14) {
+            val bw = 30f + rnd.nextInt(50); val bh = 220f + rnd.nextInt(420); val x = i * 40f - 10f
+            p.color = 0xFF0E1124.toInt(); c.drawRect(x, h - bh, x + bw, h.toFloat(), p)
+            p.color = if (i % 2 == 0) 0xFFFFC46B.toInt() else 0xFF7FD6FF.toInt()
+            for (k in 0 until 10) c.drawRect(x + 6f + (k % 3) * 8f, h - bh + 20f + k * 28f, x + 10f + (k % 3) * 8f, h - bh + 26f + k * 28f, p)
+        }
+        return b
+    }
+}

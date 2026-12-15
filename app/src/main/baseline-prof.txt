@@ -1,0 +1,4 @@
+# Atmos startup and interaction paths: compiled ahead of time on install (via ProfileInstaller),
+# so the first drags, scrolls and springs do not stutter while the JIT warms up.
+HSPLapp/atmos/**->**(**)**
+Lapp/atmos/**;

@@ -1,0 +1,115 @@
+package app.atmos.ui.clock
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.Rect
+import android.graphics.Typeface
+import android.util.LruCache
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import app.atmos.R
+import app.atmos.wallpaper.SceneAnalyzer
+import java.io.File
+import kotlin.math.max
+
+/** One pre-rendered character: an alpha mask plus where it sits relative to the pen at the baseline. */
+class Glyph(
+    val image: ImageBitmap,
+    /** Bitmap's top-left relative to the pen position on the baseline. */
+    val dx: Float, val dy: Float,
+    /** Drawn size (the soft variant is stored at 1/4 and scaled up). */
+    val w: Int, val h: Int,
+    val advance: Float,
+)
+
+/** Roboto Flex settings for one clock face. YTFI = figure height (taller digits), a Flex parametric axis. */
+data class FontSpec(val weight: Int, val width: Float, val grade: Int = 0, val figureHeight: Int = 738) {
+    fun variation() = "'wght' $weight, 'wdth' $width, 'opsz' 144, 'GRAD' $grade, 'YTFI' $figureHeight"
+}
+
+/**
+ * Every character the clock needs ("0"–"9" and ":"), rendered once per face and size as alpha masks:
+ * a solid fill, a hairline outline, and a soft (blurred) copy for glows and shadows. Faces then draw
+ * these bitmaps with tints, blends and offsets — extrusion, glass, water, paint — at almost no cost per
+ * frame, instead of laying out large text (which Android draws as paths) every frame.
+ */
+class DigitAtlas(
+    val size: Float,
+    val fill: Map<Char, Glyph>,
+    val line: Map<Char, Glyph>,
+    val soft: Map<Char, Glyph>,
+    /** Height of the digits above the baseline. */
+    val capHeight: Float,
+    val maxAdvance: Float,
+) {
+    fun advance(c: Char) = fill[c]?.advance ?: 0f
+
+    companion object {
+        const val CHARS = "0123456789:"
+        private val cache = LruCache<String, DigitAtlas>(4)
+        @Volatile private var fontFile: File? = null
+
+        fun cached(spec: FontSpec, sizePx: Float): DigitAtlas? = cache.get(key(spec, sizePx))
+
+        private fun key(spec: FontSpec, sizePx: Float) = "${spec.variation()}@${sizePx.toInt()}"
+
+        /** Builds (or returns) the atlas. Call off the main thread: ~10–30 ms for a large face. */
+        fun get(context: Context, spec: FontSpec, sizePx: Float): DigitAtlas {
+            cache.get(key(spec, sizePx))?.let { return it }
+            val tf = typeface(context, spec)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = tf; textSize = sizePx; color = android.graphics.Color.WHITE }
+            val stroke = Paint(paint).apply { style = Paint.Style.STROKE; strokeWidth = max(1.5f, sizePx * 0.02f); strokeJoin = Paint.Join.ROUND }
+            val pad = (sizePx * 0.14f).toInt().coerceAtLeast(6)
+            val fill = HashMap<Char, Glyph>(); val line = HashMap<Char, Glyph>(); val soft = HashMap<Char, Glyph>()
+            var cap = 0f; var maxAdv = 0f
+            for (ch in CHARS) {
+                val s = ch.toString()
+                val b = Rect().also { paint.getTextBounds(s, 0, 1, it) }
+                val w = b.width() + 2 * pad; val h = b.height() + 2 * pad
+                val adv = paint.measureText(s)
+                if (ch.isDigit()) { cap = max(cap, -b.top.toFloat()); maxAdv = max(maxAdv, adv) }
+                fun render(p: Paint): Bitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ALPHA_8).also {
+                    Canvas(it).drawText(s, (pad - b.left).toFloat(), (pad - b.top).toFloat(), p)
+                }
+                val dx = (b.left - pad).toFloat(); val dy = (b.top - pad).toFloat()
+                val f = render(paint)
+                fill[ch] = Glyph(f.asImageBitmap(), dx, dy, w, h, adv)
+                line[ch] = Glyph(render(stroke).asImageBitmap(), dx, dy, w, h, adv)
+                // Soft copy at 1/4 size, box-blurred: drawn scaled up it is a smooth glow or shadow.
+                val small = Bitmap.createBitmap(max(1, w / 4), max(1, h / 4), Bitmap.Config.ARGB_8888)
+                Canvas(small).drawBitmap(f, Rect(0, 0, w, h), Rect(0, 0, small.width, small.height), Paint(Paint.FILTER_BITMAP_FLAG))
+                soft[ch] = Glyph(SceneAnalyzer.boxBlur(small, radius = 2, passes = 3).asImageBitmap(), dx, dy, w, h, adv)
+                small.recycle()
+            }
+            return DigitAtlas(sizePx, fill, line, soft, cap, maxAdv).also { cache.put(key(spec, sizePx), it) }
+        }
+
+        private val faces = HashMap<String, Typeface>()
+
+        /**
+         * Width of [text] and the digits' cap height, in px, for this font and size, without rendering
+         * anything: used to plan where the clock goes before it is drawn.
+         */
+        fun measure(context: Context, spec: FontSpec, sizePx: Float, text: String): Pair<Float, Float> {
+            val tf = synchronized(faces) { faces.getOrPut(spec.variation()) { typeface(context, spec) } }
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = tf; textSize = sizePx }
+            val b = Rect().also { paint.getTextBounds("0", 0, 1, it) }
+            return paint.measureText(text) to (-b.top).toFloat()
+        }
+
+        private fun typeface(context: Context, spec: FontSpec): Typeface {
+            val f = fontFile ?: synchronized(this) {
+                fontFile ?: File(context.filesDir, "fonts/roboto_flex.ttf").also { out ->
+                    if (!out.exists() || out.length() == 0L) {
+                        out.parentFile?.mkdirs()
+                        context.resources.openRawResource(R.font.roboto_flex).use { i -> out.outputStream().use { i.copyTo(it) } }
+                    }
+                    fontFile = out
+                }
+            }
+            return runCatching { Typeface.Builder(f).setFontVariationSettings(spec.variation()).build() }.getOrNull() ?: Typeface.DEFAULT_BOLD
+        }
+    }
+}

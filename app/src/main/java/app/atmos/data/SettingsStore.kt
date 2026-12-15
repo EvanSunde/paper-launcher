@@ -1,0 +1,194 @@
+package app.atmos.data
+
+import android.content.Context
+import androidx.compose.runtime.Immutable
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+
+enum class IconStyle { Line, Original }
+enum class GlowSource { Wallpaper, App, Off }
+enum class ClockMode { Subtle, Balanced, Expressive }
+
+@Immutable
+data class AtmosSettings(
+    val iconStyle: IconStyle = IconStyle.Line,
+    val glowSource: GlowSource = GlowSource.Wallpaper,
+    val glowIntensity: Float = 0.6f,
+    val clockMode: ClockMode = ClockMode.Balanced,
+    val drawerLabels: Boolean = true,
+    /** Motion personality: 0.6 calm ... 1.4 lively. Scales spring stiffness. */
+    val motionScale: Float = 1f,
+    val autoKeyboard: Boolean = true,
+    val showStatusChips: Boolean = true,
+    /** Compositor blur behind the drawer, only where the phone supports it. Off by default on low-end GPUs. */
+    val systemBlur: Boolean = false,
+    /** Depth clock: the wallpaper's subject drawn above the digits (Atmos wallpaper only). */
+    val depthEffect: Boolean = true,
+    /** The clock floats slightly as the phone tilts. Sensor runs only while Home is visible. */
+    val tiltParallax: Boolean = true,
+    val pinnedDock: Map<Int, String> = emptyMap(),
+    val hiddenApps: Set<String> = emptySet(),
+    val mood: String = "",
+    val customMoods: List<Mood> = emptyList(),
+    /** Switch to the Night mood from 22:00 to 06:00, and back. */
+    val autoNightMood: Boolean = false,
+    val moodBeforeNight: String = "",
+    /** Apps hidden from suggestions while the Focus mood is on. */
+    val focusApps: Set<String> = emptySet(),
+    /** Dim the wallpaper and warm the glow late at night. */
+    val nightDim: Boolean = true,
+    /** Thicker glass in bright sunlight (light sensor, only while Home is visible). */
+    val outdoorGlass: Boolean = true,
+    /** Learned from likely mis-taps on the dock: extra dp added to dock icons (0, 4 or 8). */
+    val dockBoost: Int = 0,
+    val mistapScore: Float = 0f,
+    /** How readily messages enter Needs you: VIPs only, balanced, or catch everything. */
+    val needsSensitivity: String = "Balanced",
+    /** People (as they appear in notifications) whose messages always count as important. */
+    val vips: Set<String> = emptySet(),
+    /** Apps the user asked never to be suggested in the dock or Next up. */
+    val neverSuggest: Set<String> = emptySet(),
+    /** Apps that get a short breathing pause before they open. */
+    val pauseApps: Set<String> = emptySet(),
+    /** Offer to act on something just copied (link, number, code) when the drawer opens. Reads the clipboard only then. */
+    val clipboardHints: Boolean = false,
+    /** Clock face: "Auto" picks one from the wallpaper's scene; otherwise a ClockFace name. */
+    val clockFace: String = "Auto",
+    /** Home gesture → action ("NextWallpaper", "App:<key>", ...). */
+    val gestures: Map<HomeGesture, String> = GestureAction.defaults,
+    /** Drawer order: "az", "used" or "new". */
+    val drawerSort: String = "az",
+    /** Drawer as a list with details instead of a grid. */
+    val drawerList: Boolean = false,
+    /** Auto may split hours and minutes around the subject. */
+    val splitClock: Boolean = true,
+    /** Split parts may sit anywhere (diagonally too), not only straight above/below or level. */
+    val splitAnywhere: Boolean = true,
+    /** Atmos wallpapers on Home only: the launcher draws them itself and the lock screen keeps its own. */
+    val wallpaperHomeOnly: Boolean = false,
+    /** Blur the background behind the depth subject, like a portrait photo. */
+    val depthBlur: Boolean = false,
+    /** Drawer grouped by kind of app (Social, Media, Work…) instead of A to Z. */
+    val drawerCategorized: Boolean = false,
+    /** The glass panel behind the dock icons; off = icons float on the wallpaper. */
+    val dockBackground: Boolean = true,
+)
+
+class SettingsStore(context: Context) {
+    /** Every preference as JSON, for backup. */
+    fun exportJson(): org.json.JSONObject = org.json.JSONObject().apply {
+        prefs.all.forEach { (k, v) -> put(k, if (v is Set<*>) org.json.JSONArray(v.toList()) else v) }
+    }
+
+    fun importJson(o: org.json.JSONObject) {
+        val e = prefs.edit().clear()
+        o.keys().forEach { k ->
+            when (val v = o.get(k)) {
+                is Boolean -> e.putBoolean(k, v)
+                is Int -> if (k == "dockBoost") e.putInt(k, v) else e.putFloat(k, v.toFloat())
+                is Double -> e.putFloat(k, v.toFloat())
+                is String -> e.putString(k, v)
+                is org.json.JSONArray -> e.putStringSet(k, (0 until v.length()).map { v.getString(it) }.toSet())
+            }
+        }
+        e.apply()
+        _settings.value = read()
+    }
+
+    private val prefs = context.getSharedPreferences("atmos", Context.MODE_PRIVATE)
+    private val _settings = MutableStateFlow(read())
+    val settings: StateFlow<AtmosSettings> = _settings
+
+    fun update(transform: (AtmosSettings) -> AtmosSettings) {
+        val next = transform(_settings.value)
+        _settings.value = next
+        write(next)
+    }
+
+    private fun read() = AtmosSettings(
+        iconStyle = enumOr(prefs.getString("iconStyle", null), IconStyle.Line),
+        glowSource = enumOr(prefs.getString("glowSource", null), GlowSource.Wallpaper),
+        glowIntensity = prefs.getFloat("glowIntensity", 0.6f),
+        clockMode = enumOr(prefs.getString("clockMode", null), ClockMode.Balanced),
+        drawerLabels = prefs.getBoolean("drawerLabels", true),
+        motionScale = prefs.getFloat("motionScale", 1f),
+        autoKeyboard = prefs.getBoolean("autoKeyboard", true),
+        showStatusChips = prefs.getBoolean("showStatusChips", true),
+        systemBlur = prefs.getBoolean("systemBlur", false),
+        depthEffect = prefs.getBoolean("depthEffect", true),
+        tiltParallax = prefs.getBoolean("tiltParallax", true),
+        pinnedDock = prefs.getString("pinnedDock", "").orEmpty().split(';').mapNotNull { e ->
+            val i = e.indexOf('='); if (i <= 0) null else e.substring(0, i).toIntOrNull()?.let { it to e.substring(i + 1) }
+        }.toMap(),
+        hiddenApps = prefs.getStringSet("hiddenApps", emptySet()).orEmpty().toSet(),
+        neverSuggest = prefs.getStringSet("neverSuggest", emptySet()).orEmpty().toSet(),
+        mood = prefs.getString("mood", "").orEmpty(),
+        customMoods = Moods.decode(prefs.getString("customMoods", null)),
+        autoNightMood = prefs.getBoolean("autoNightMood", false),
+        moodBeforeNight = prefs.getString("moodBeforeNight", "").orEmpty(),
+        focusApps = prefs.getStringSet("focusApps", emptySet()).orEmpty().toSet(),
+        nightDim = prefs.getBoolean("nightDim", true),
+        outdoorGlass = prefs.getBoolean("outdoorGlass", true),
+        dockBoost = prefs.getInt("dockBoost", 0),
+        mistapScore = prefs.getFloat("mistapScore", 0f),
+        needsSensitivity = prefs.getString("needsSensitivity", "Balanced").orEmpty(),
+        vips = prefs.getStringSet("vips", emptySet()).orEmpty().toSet(),
+        pauseApps = prefs.getStringSet("pauseApps", emptySet()).orEmpty().toSet(),
+        clipboardHints = prefs.getBoolean("clipboardHints", false),
+        clockFace = prefs.getString("clockFace", "Auto").orEmpty(),
+        gestures = GestureAction.decode(prefs.getString("gestures", null)),
+        drawerSort = prefs.getString("drawerSort", "az").orEmpty(),
+        drawerList = prefs.getBoolean("drawerList", false),
+        splitClock = prefs.getBoolean("splitClock", true),
+        splitAnywhere = prefs.getBoolean("splitAnywhere", true),
+        wallpaperHomeOnly = prefs.getBoolean("wallpaperHomeOnly", false),
+        depthBlur = prefs.getBoolean("depthBlur", false),
+        drawerCategorized = prefs.getBoolean("drawerCategorized", false),
+        dockBackground = prefs.getBoolean("dockBackground", true),
+    )
+
+    private fun write(s: AtmosSettings) {
+        prefs.edit()
+            .putString("iconStyle", s.iconStyle.name)
+            .putString("glowSource", s.glowSource.name)
+            .putFloat("glowIntensity", s.glowIntensity)
+            .putString("clockMode", s.clockMode.name)
+            .putBoolean("drawerLabels", s.drawerLabels)
+            .putFloat("motionScale", s.motionScale)
+            .putBoolean("autoKeyboard", s.autoKeyboard)
+            .putBoolean("showStatusChips", s.showStatusChips)
+            .putBoolean("systemBlur", s.systemBlur)
+            .putBoolean("depthEffect", s.depthEffect)
+            .putBoolean("tiltParallax", s.tiltParallax)
+            .putString("pinnedDock", s.pinnedDock.entries.joinToString(";") { "${it.key}=${it.value}" })
+            .putStringSet("hiddenApps", s.hiddenApps)
+            .putStringSet("neverSuggest", s.neverSuggest)
+            .putString("mood", s.mood)
+            .putString("customMoods", Moods.encode(s.customMoods))
+            .putBoolean("autoNightMood", s.autoNightMood)
+            .putString("moodBeforeNight", s.moodBeforeNight)
+            .putStringSet("focusApps", s.focusApps)
+            .putBoolean("nightDim", s.nightDim)
+            .putBoolean("outdoorGlass", s.outdoorGlass)
+            .putInt("dockBoost", s.dockBoost)
+            .putFloat("mistapScore", s.mistapScore)
+            .putString("needsSensitivity", s.needsSensitivity)
+            .putStringSet("vips", s.vips)
+            .putStringSet("pauseApps", s.pauseApps)
+            .putBoolean("clipboardHints", s.clipboardHints)
+            .putString("clockFace", s.clockFace)
+            .putString("gestures", GestureAction.encode(s.gestures))
+            .putString("drawerSort", s.drawerSort)
+            .putBoolean("drawerList", s.drawerList)
+            .putBoolean("splitClock", s.splitClock)
+            .putBoolean("splitAnywhere", s.splitAnywhere)
+            .putBoolean("wallpaperHomeOnly", s.wallpaperHomeOnly)
+            .putBoolean("depthBlur", s.depthBlur)
+            .putBoolean("drawerCategorized", s.drawerCategorized)
+            .putBoolean("dockBackground", s.dockBackground)
+            .apply()
+    }
+
+    private inline fun <reified E : Enum<E>> enumOr(name: String?, default: E): E =
+        name?.let { n -> enumValues<E>().firstOrNull { it.name == n } } ?: default
+}
