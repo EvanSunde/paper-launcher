@@ -12,8 +12,8 @@ android {
         applicationId = "app.atmos.launcher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 9
-        versionName = "0.9.0"
+        versionCode = 10
+        versionName = "0.10.0"
     }
 
     buildTypes {

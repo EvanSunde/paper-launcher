@@ -194,6 +194,10 @@ class NotificationHub(private val context: Context, private val scope: Coroutine
 
     fun engagementFor(pkg: String): Float = engagement[pkg]?.let { (it[0] + 1f) / (it[0] + it[1] + it[2] + 2f) } ?: 0.5f
 
+    /** Unfamiliar notifications are weak evidence, not automatic launcher suggestions. */
+    fun predictionEngagementFor(pkg: String): Float = engagement[pkg]
+        ?.let { (it[0] + 0.35f) / (it[0] + it[1] + it[2] + 2.0f) } ?: 0f
+
     fun exportFacts(): JSONObject = JSONObject().apply {
         put("engagement", JSONObject().apply { engagement.forEach { (k, v) -> put(k, JSONArray(v.map { it.toDouble() })) } })
         put("needs", pending.size)
@@ -223,7 +227,10 @@ class NotificationHub(private val context: Context, private val scope: Coroutine
         if (fresh) {
             rollDay()
             if (isNew && !ongoing) receivedToday++
-            _fresh.value = (_fresh.value + (sbn.packageName to System.currentTimeMillis())).filterValues { System.currentTimeMillis() - it < 600_000 }
+            if (isNew && !ongoing) {
+                val now = System.currentTimeMillis()
+                _fresh.value = (_fresh.value + (sbn.packageName to now)).filterValues { now - it < 600_000 }
+            }
             if (!ongoing) {
                 val facts = Extractor.read("$title $text")
                 // What this notification is about, so Atmos can learn which apps it leads you to.

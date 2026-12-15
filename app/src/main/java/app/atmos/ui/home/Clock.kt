@@ -153,10 +153,15 @@ fun regionalInk(p: app.atmos.core.color.AtmosPalette, luma: Float?): app.atmos.c
 }
 
 /** The palette's own hues, toned to light ink (on dark backgrounds) or dark ink (on light ones). */
-fun toneInk(p: app.atmos.core.color.AtmosPalette, wantLight: Boolean): app.atmos.core.color.AtmosPalette {
-    val hue = app.atmos.core.color.OkLch.from(p.accent).h
-    val altHue = app.atmos.core.color.OkLch.from(p.accentAlt).h
-    val c = app.atmos.core.color.OkLch.from(p.accent).c.coerceIn(0.03, 0.15)
+fun toneInk(
+    p: app.atmos.core.color.AtmosPalette, wantLight: Boolean,
+    tintHue: Float? = null, tintChroma: Float = 0f,
+): app.atmos.core.color.AtmosPalette {
+    val baseHue = app.atmos.core.color.OkLch.from(p.accent).h
+    val hue = tintHue?.toDouble() ?: baseHue
+    val altHue = if (tintHue != null) (hue + 22.0) % 360.0 else app.atmos.core.color.OkLch.from(p.accentAlt).h
+    val c = if (tintHue != null) (tintChroma * 0.65).coerceIn(0.025, 0.075)
+        else app.atmos.core.color.OkLch.from(p.accent).c.coerceIn(0.03, 0.15)
     fun ink(l: Double, h: Double, cc: Double = c) = app.atmos.core.color.OkLch(l, cc, h).toColor()
     return if (wantLight) p.copy(isLight = false, onWallpaper = ink(0.97, hue, 0.015), onWallpaperMuted = ink(0.97, hue, 0.015).copy(alpha = 0.76f), accent = ink(0.86, hue), accentAlt = ink(0.84, altHue))
     else p.copy(isLight = true, onWallpaper = ink(0.22, hue, 0.03), onWallpaperMuted = ink(0.22, hue, 0.03).copy(alpha = 0.74f), accent = ink(0.40, hue), accentAlt = ink(0.42, altHue))

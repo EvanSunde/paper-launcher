@@ -14,8 +14,6 @@ import android.os.Looper
 import android.os.Process
 import android.os.UserHandle
 import android.os.UserManager
-import android.provider.Settings
-import android.provider.Telephony
 import android.view.View
 import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.CoroutineScope
@@ -102,11 +100,11 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
     }
 
     /** Launches with the system "grow from the icon" animation, starting at [bounds] (window pixels). */
-    fun launch(app: AppEntry, view: View, bounds: Rect?) {
+    fun launch(app: AppEntry, view: View, bounds: Rect?): Boolean {
         val opts = bounds?.let {
             ActivityOptions.makeScaleUpAnimation(view, it.left, it.top, it.width(), it.height()).toBundle()
         }
-        runCatching { launcherApps.startMainActivity(app.component, app.user, bounds, opts) }
+        return runCatching { launcherApps.startMainActivity(app.component, app.user, bounds, opts) }.isSuccess
     }
 
     /** Plain launch without an origin view (used by "Ask Atmos"). */
@@ -160,22 +158,5 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
 
     fun startShortcut(s: ShortcutInfo, bounds: Rect?) {
         runCatching { launcherApps.startShortcut(s, bounds, null) }
-    }
-
-    /**
-     * Apps a new user most likely needs on day one, before Atmos has learned anything:
-     * phone, messages, browser, camera.
-     */
-    fun coldStartPackages(): List<String> {
-        val pm = context.packageManager
-        fun resolve(i: Intent) = runCatching { pm.resolveActivity(i, 0)?.activityInfo?.packageName }.getOrNull()
-            ?.takeIf { it != "android" }
-        return listOfNotNull(
-            resolve(Intent(Intent.ACTION_DIAL)),
-            runCatching { Telephony.Sms.getDefaultSmsPackage(context) }.getOrNull(),
-            resolve(Intent(Intent.ACTION_VIEW, Uri.parse("https://example.com"))),
-            resolve(Intent("android.media.action.STILL_IMAGE_CAMERA")),
-            resolve(Intent(Settings.ACTION_SETTINGS)),
-        ).distinct()
     }
 }

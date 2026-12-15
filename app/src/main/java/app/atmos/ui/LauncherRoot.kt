@@ -112,7 +112,7 @@ fun LauncherRoot(controller: LauncherController) {
     }
 
     // First load, and whenever the app list changes (install, uninstall), refill the dock.
-    LaunchedEffect(apps, settings.hiddenApps, settings.neverSuggest, settings.pinnedDock) { controller.refreshSuggestions() }
+    LaunchedEffect(apps, settings.hiddenApps, settings.neverSuggest) { controller.refreshSuggestions() }
     // A notification that usually leads you to an app moves that app up while you're on Home.
     val ctxApp = androidx.compose.ui.platform.LocalContext.current.atmos
     LaunchedEffect(Unit) { ctxApp.notifications.fresh.collect { kotlinx.coroutines.delay(300); controller.refreshSuggestions() } }
@@ -168,9 +168,11 @@ fun LauncherRoot(controller: LauncherController) {
             // The clock and glance show [setup], which waits for a new wallpaper to be fully read.
             val (setup, clockVisible) = rememberShownSetup(liveSetup)
             val homeLayout = remember { HomeLayoutState() }
-            val depthOn = settings.depthEffect && setup.placement.depth && setup.scene?.bitmap === liveSetup.scene?.bitmap
+            val matchingScene = setup.scene?.bitmap === liveSetup.scene?.bitmap
+            val depthOn = settings.depthEffect && setup.placement.hasOcclusion && matchingScene
             StageBack(
-                liveSetup, motion, editing = controller.clockEdit != null, depthOn = depthOn,
+                liveSetup, motion, editing = controller.clockEdit != null,
+                depthOn = depthOn || (settings.depthEffect && settings.depthBlur && matchingScene),
                 blurBackground = settings.depthBlur, dim = setup.face == ClockFace.Window,
             )
             controller.previewImage?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
@@ -186,8 +188,8 @@ fun LauncherRoot(controller: LauncherController) {
                 translationY = -p * 48f
                 translationX = -q * size.width * 0.22f
             }
-            HomeClock(controller, setup, motion, homeLayout, clockVisible, homeFade)
-            StageFront(setup, motion, depthOn, clockVisible)
+            HomeClock(controller, setup, motion, homeLayout, clockVisible, homeFade, depthOn = depthOn)
+            if (setup.placement.split == null) StageFront(setup, motion, depthOn, clockVisible)
             HomeContent(
                 controller, glance, setup, homeLayout, motion,
                 Modifier.graphicsLayer {

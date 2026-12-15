@@ -26,6 +26,8 @@ data class ClockPlacement(
     /** Ink read from the pixels behind the digits; null = from [backdropLuma]. */
     val ink: InkPlan? = null,
 ) {
+    val hasOcclusion: Boolean get() = depth || split?.let { it.hours.behind || it.minutes.behind } == true
+
     /** Lines of a stacked clock and the glance below align the same way the clock sits. */
     val centered: Boolean get() = x in 0.3f..0.7f
 }
@@ -66,7 +68,7 @@ object ClockLayout {
             var bestY = -1f; var bestD = Float.MAX_VALUE
             var yy = lo; while (yy <= 0.86f) { val d = abs(road.widthAt(yy) - target); if (d < bestD) { bestD = d; bestY = yy }; yy += 0.01f }
             if (bestY > 0f) {
-                sceneY = (bestY - hFrac * 0.7f).coerceIn(0.2f, maxY)
+                sceneY = (bestY - hFrac * 0.7f).coerceIn(minOf(0.2f, maxY), maxY)
                 val left = 0.4f; val right = (C - 0.4f - w).coerceAtLeast(left)
                 val col = road.centerAt(bestY) * C - w / 2f
                 sceneX = if (right - left < 0.01f) 0.5f else ((col - left) / (right - left)).coerceIn(0f, 1f)

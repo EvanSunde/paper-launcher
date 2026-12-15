@@ -5,6 +5,16 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## What's new in 0.10.0
+
+- **Prediction-only dock.** The strongest current suggestion is nearest the right thumb. There
+  are no pinned slots or generic fillers. Apps remain available in the drawer and search, even
+  before usage history is available. The dock stays put while a gesture is active.
+- **A more legible wallpaper clock.** Placement and ink follow the scene. The split clock can
+  layer the hour and minute independently around the existing subject cutout.
+- **Spatial is not part of this build.** This version still uses existing subject segmentation,
+  not a downloadable relative-depth model.
+
 ## What's new in 0.9.0
 
 - **The clock reads the actual picture.** A planner looks at the real pixels of the wallpaper (brightness,

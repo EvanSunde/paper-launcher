@@ -20,6 +20,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.statusBars
@@ -46,6 +47,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
+import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
@@ -60,6 +62,12 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.onLongClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
@@ -187,6 +195,7 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
                 Modifier
                     .fillMaxWidth()
                     .offset { IntOffset(0, layout.clockBottom + with(density) { 6.dp.roundToPx() }) }
+                    .testTag("home-glance")
                     .padding(horizontal = 26.dp)
                     .graphicsLayer { translationX = tilt.x * float; translationY = tilt.y * float }
                     .graphicsLayer { alpha = if (controller.clockEdit != null) 0.25f else 1f },
@@ -200,11 +209,22 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
             }
         }
 
-        // 4. The dock.
-        Dock(
-            controller, controller.dock,
-            Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 18.dp).padding(bottom = 14.dp),
-        )
+        // Predictions stay on the physical right for the user's thumb, even in RTL locales.
+        // Keep the glass around the actual suggestions, never around empty slots.
+        val predictions = controller.dock.filterNotNull()
+        if (predictions.isNotEmpty()) {
+            CompositionLocalProvider(
+                androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
+            ) {
+                Dock(
+                    controller, predictions,
+                    Modifier.align(AbsoluteAlignment.BottomRight)
+                        .navigationBarsPadding()
+                        .padding(end = 12.dp, bottom = 14.dp)
+                        .width((16 + (64 + settings.dockBoost.coerceAtLeast(0)) * predictions.size).dp),
+                )
+            }
+        }
     }
 }
 
@@ -323,57 +343,66 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
             .pointerInput(apps) {
                 awaitEachGesture {
                     val down = awaitFirstDown()
-                    val slop = viewConfiguration.touchSlop
-                    val deadline = SystemClock.uptimeMillis() + viewConfiguration.longPressTimeoutMillis
-                    var mode = 0 // 0 = pressed, 1 = gliding, 2 = menu
-                    highlighted = indexAt(origin.x + down.position.x)
-                    scope.launch { press.snapTo(0f); press.animateTo(1f, Springs.Snappy.spec(motion)) }
-                    while (true) {
-                        val ev = if (mode == 0) {
-                            withTimeoutOrNull((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1)) { awaitPointerEvent() }
-                        } else awaitPointerEvent()
-                        if (ev == null) {
-                            val app = apps.getOrNull(highlighted)
-                            val r = rects.getOrNull(highlighted)
-                            if (app == null || r == null) break
-                            mode = 2
-                            controller.appMenu(app, r, dockSlot = highlighted)
-                            continue
-                        }
-                        val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                        val pos = origin + ch.position
-                        if (!ch.pressed) {
-                            when (mode) {
-                                0, 1 -> if (highlighted >= 0) apps.getOrNull(highlighted)?.let { controller.launch(it, rects[highlighted], fromDock = true) }
-                                2 -> controller.menu.release()
+                    controller.dockInteracting = true
+                    try {
+                        val slop = viewConfiguration.touchSlop
+                        val deadline = SystemClock.uptimeMillis() + viewConfiguration.longPressTimeoutMillis
+                        var mode = 0 // 0 = pressed, 1 = gliding, 2 = menu
+                        val downX = origin.x + down.position.x
+                        highlighted = indexAt(downX).takeIf { i ->
+                            val r = rects.getOrNull(i)
+                            r != null && downX >= r.left && downX <= r.right
+                        } ?: -1
+                        scope.launch { press.snapTo(0f); press.animateTo(1f, Springs.Snappy.spec(motion)) }
+                        while (true) {
+                            val ev = if (mode == 0) {
+                                withTimeoutOrNull((deadline - SystemClock.uptimeMillis()).coerceAtLeast(1)) { awaitPointerEvent() }
+                            } else awaitPointerEvent()
+                            if (ev == null) {
+                                val app = apps.getOrNull(highlighted)
+                                val r = rects.getOrNull(highlighted)
+                                if (app == null || r == null) break
+                                mode = 2
+                                controller.appMenu(app, r)
+                                continue
                             }
-                            break
-                        }
-                        val d = ch.position - down.position
-                        if (mode == 0) {
-                            if (abs(d.y) > slop && abs(d.y) > abs(d.x)) break // a swipe: the drawer or shade takes it
-                            if (abs(d.x) > slop) { mode = 1; scope.launch { lens.animateTo(1f, Springs.Snappy.spec(motion)) } }
-                        }
-                        when (mode) {
-                            1 -> {
-                                // Above the dock or past its ends: cancelled (until the finger comes back).
-                                val out = ch.position.y < -cancelAbove || ch.position.x < -cancelAbove / 2 || ch.position.x > dockSize.width + cancelAbove / 2
-                                if (out) {
-                                    if (highlighted >= 0) { highlighted = -1; controller.haptics.tick(); scope.launch { lens.animateTo(0f, Springs.Fluid.spec(motion)) } }
-                                } else {
-                                    if (lens.targetValue == 0f) scope.launch { lens.animateTo(1f, Springs.Snappy.spec(motion)) }
-                                    fingerX = pos.x
-                                    val i = indexAt(pos.x)
-                                    if (i != highlighted && i >= 0) { highlighted = i; controller.haptics.tick() }
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            val pos = origin + ch.position
+                            if (!ch.pressed) {
+                                when (mode) {
+                                    0, 1 -> if (highlighted >= 0) apps.getOrNull(highlighted)?.let { controller.launch(it, rects[highlighted], fromDock = true) }
+                                    2 -> controller.menu.release()
                                 }
-                                ch.consume()
+                                break
                             }
-                            2 -> { controller.menu.glideTo(pos); ch.consume() }
+                            val d = ch.position - down.position
+                            if (mode == 0) {
+                                if (abs(d.y) > slop && abs(d.y) > abs(d.x)) break // a swipe: the drawer or shade takes it
+                                if (abs(d.x) > slop) { mode = 1; scope.launch { lens.animateTo(1f, Springs.Snappy.spec(motion)) } }
+                            }
+                            when (mode) {
+                                1 -> {
+                                    // Above the dock or past its ends: cancelled (until the finger comes back).
+                                    val out = ch.position.y < -cancelAbove || ch.position.x < -cancelAbove / 2 || ch.position.x > dockSize.width + cancelAbove / 2
+                                    if (out) {
+                                        if (highlighted >= 0) { highlighted = -1; controller.haptics.tick(); scope.launch { lens.animateTo(0f, Springs.Fluid.spec(motion)) } }
+                                    } else {
+                                        if (lens.targetValue == 0f) scope.launch { lens.animateTo(1f, Springs.Snappy.spec(motion)) }
+                                        fingerX = pos.x
+                                        val i = indexAt(pos.x)
+                                        if (i != highlighted && i >= 0) { highlighted = i; controller.haptics.tick() }
+                                    }
+                                    ch.consume()
+                                }
+                                2 -> { controller.menu.glideTo(pos); ch.consume() }
+                            }
                         }
+                    } finally {
+                        controller.finishDockInteraction()
+                        highlighted = -1
+                        scope.launch { lens.animateTo(0f, Springs.Fluid.spec(motion)) }
+                        scope.launch { press.animateTo(0f, Springs.Snappy.spec(motion)) }
                     }
-                    highlighted = -1
-                    scope.launch { lens.animateTo(0f, Springs.Fluid.spec(motion)) }
-                    scope.launch { press.animateTo(0f, Springs.Snappy.spec(motion)) }
                 }
             }
             .padding(horizontal = 8.dp, vertical = 12.dp),
@@ -384,6 +413,18 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
             Box(
                 Modifier
                     .weight(1f)
+                    .then(if (app == null) Modifier else Modifier
+                        .testTag("home-prediction-${app.key}")
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            onClick(label = "Open ${app.label}") {
+                                controller.launch(app, rects[i], fromDock = true); true
+                            }
+                            onLongClick(label = "Options for ${app.label}") {
+                                val rect = rects[i] ?: return@onLongClick false
+                                controller.appMenu(app, rect); true
+                            }
+                        })
                     .onGloballyPositioned { rects[i] = it.boundsInRoot() }
                     .graphicsLayer {
                         // Read in the draw phase: the lens follows the finger without recomposing anything.

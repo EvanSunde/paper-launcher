@@ -43,6 +43,7 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -54,6 +55,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.focus.focusRequester
@@ -305,7 +308,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
 }
 
 @Composable
-private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boolean, badge: Boolean = false, isNew: Boolean = false, row: Int = 0) {
+private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boolean, badge: Boolean = false, isNew: Boolean = false, row: Int = 0, prediction: Boolean = false) {
     val palette = LocalPalette.current
     val motion = LocalMotionScale.current
     val press = remember { Animatable(0f) }
@@ -330,7 +333,7 @@ private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boo
                 .glideTarget(
                     key = app.key, menu = controller.menu,
                     onPress = { down -> scope.launch { if (down) press.animateTo(1f, Springs.Snappy.spec(motion)) else press.animateTo(0f, androidx.compose.animation.core.spring(0.45f, 520f)) } },
-                    onTap = { b -> controller.launch(app, b) },
+                    onTap = { b -> controller.launch(app, b, fromPrediction = prediction) },
                     onLongPress = { b -> controller.appMenu(app, b) },
                 ),
         )
@@ -478,12 +481,29 @@ private fun NextUpRow(controller: LauncherController, cols: Int) {
     // Same columns as the grid below, so every icon lines up with the ones under it.
     Column {
         Text("Next up", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = palette.onGlassMuted), modifier = Modifier.padding(start = 10.dp, bottom = 2.dp))
-        Row(Modifier.fillMaxWidth()) {
-            val apps = controller.nextUp.take(cols)
-            apps.forEach { app -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { DrawerApp(controller, app, LocalSettings.current.drawerLabels) } }
-            repeat(cols - apps.size) { Spacer(Modifier.weight(1f)) }
-        }
+        PredictionIcons(controller, cols, LocalSettings.current.drawerLabels)
         Box(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp).height(0.8.dp).background(palette.glassEdge))
+    }
+}
+
+/** Keep prediction priority on the physical right without mirroring normal drawer content. */
+@Composable
+private fun PredictionIcons(controller: LauncherController, cols: Int, labels: Boolean) {
+    val apps = controller.nextUp.take(cols)
+    val contentDirection = LocalLayoutDirection.current
+    CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+        Row(Modifier.fillMaxWidth()) {
+            repeat(cols - apps.size) { Spacer(Modifier.weight(1f)) }
+            apps.asReversed().forEach { app ->
+                androidx.compose.runtime.key(app.key) {
+                    Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
+                        CompositionLocalProvider(LocalLayoutDirection provides contentDirection) {
+                            DrawerApp(controller, app, labels, prediction = true)
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -513,11 +533,7 @@ private fun SearchSuggestions(controller: LauncherController, apps: List<AppEntr
         if (controller.nextUp.isNotEmpty()) item("s") {
             Column(Modifier.animateItem()) {
                 SuggestTitle("Suggested")
-                Row(Modifier.fillMaxWidth()) {
-                    val list = controller.nextUp.take(cols)
-                    list.forEach { a -> Box(Modifier.weight(1f), contentAlignment = Alignment.Center) { DrawerApp(controller, a, true) } }
-                    repeat(cols - list.size) { Spacer(Modifier.weight(1f)) }
-                }
+                PredictionIcons(controller, cols, labels = true)
             }
         }
         if (controller.recentSearches.isNotEmpty()) item("r") {

@@ -59,7 +59,7 @@ class SceneMaps private constructor(val luma: FloatArray, val busy: FloatArray, 
 
 /** Where one part of a split clock goes: its top-left (fractions of the screen) and its size. */
 @Immutable
-data class PartAt(val x: Float, val y: Float, val scale: Float)
+data class PartAt(val x: Float, val y: Float, val scale: Float, val behind: Boolean = false, val ink: InkPlan? = null)
 
 /** Hours and minutes placed apart, around the subject. */
 @Immutable
@@ -67,7 +67,7 @@ data class SplitPlan(val hours: PartAt, val minutes: PartAt)
 
 /** Light or dark ink, decided from the actual pixels behind the text, and how much halo it needs. */
 @Immutable
-data class InkPlan(val light: Boolean, val halo: Float)
+data class InkPlan(val light: Boolean, val halo: Float, val tintHue: Float? = null, val tintChroma: Float = 0f)
 
 /**
  * Plans the clock for one wallpaper, from its pixels: which face suits it, where the clock reads best
@@ -94,6 +94,7 @@ object ClockPlanner {
         val splitAuto: Boolean = true,
         /** Split parts may sit anywhere in reading order, not only straight above/below or level. */
         val splitAnywhere: Boolean = true,
+        val safeTopPx: Float = 0f,
     )
 
     private const val C = SceneMaps.C
@@ -209,68 +210,147 @@ object ClockPlanner {
     }
 
     private fun depthCost(st: Stats): Float = when {
-        st.subj < 0.04f -> 0.22f                                        // depth on, but nothing to step in front
-        st.worstStrip > 0.7f -> (st.worstStrip - 0.7f) * 5f + 0.35f     // a digit would vanish behind it
+        st.subj < 0.04f -> 0.22f
+        st.worstStrip > 0.7f -> (st.worstStrip - 0.7f) * 5f + 0.35f
         st.subj > 0.38f -> (st.subj - 0.38f) * 4f + 0.1f
-        else -> -0.38f - st.subj * 0.3f                                  // tucked partly behind: the look
+        else -> -0.38f - st.subj * 0.3f
     }
+
+    private data class GlyphRead(val cost: Float, val ink: InkPlan)
+
+    /** Stable sample of every possible numeral in each slot. Contrast ignores hidden ink only. */
+    private fun glyphRead(
+        inp: Input, glyphs: List<FloatArray>, x: Float, y: Float, w: Float, h: Float,
+        behind: Boolean, stacked: Boolean?, board: Boolean = false,
+    ): GlyphRead? {
+        val subject = inp.profile.subjectFine
+        val hasSubject = subject.size == C * R
+        val cols = if (stacked == false) 4 else 2
+        val rows = if (stacked == true) 2 else 1
+        val separator = if (cols == 4) 0.47f else 0f
+        val advance = w / (cols + separator)
+        val gap = if (rows == 2) 0.10f else 0f
+        val cap = h / (rows + gap)
+        var lightWorst = 0f
+        var darkWorst = 0f
+        var sumBusy = 0f
+        var sumHidden = 0f
+        var seen = 0
+        for (row in 0 until rows) for (col in 0 until cols) {
+            val gx = x + (col + if (cols == 4 && col >= 2) separator else 0f) * advance
+            val gy = y + row * cap * (1f + gap)
+            for (glyph in glyphs) {
+                var hide = 0f; var count = 0
+                var light = 0f; var dark = 0f; var visible = 0f
+                var upper = 0f; var lower = 0f; var upperN = 0; var lowerN = 0
+                for (i in glyph.indices step 2) {
+                    val fx = if (board) glyph[i] * 0.75f + 0.125f else glyph[i]
+                    val fy = if (board) glyph[i + 1] * 0.66f + 0.17f else glyph[i + 1]
+                    val at = cell(inp, gx + fx * advance, gy + fy * cap)
+                    val obscured = if (behind && hasSubject) ((subject[at] - 0.35f) / 0.5f).coerceIn(0f, 1f) else 0f
+                    hide += obscured
+                    if (fy < 0.5f) { upper += obscured; upperN++ } else { lower += obscured; lowerN++ }
+                    val weight = 1f - obscured
+                    val l = inp.maps.luma[at]
+                    light += (1f - (0.93f / (l + 0.05f)) / 4.5f).coerceIn(0f, 1f) * weight
+                    dark += (1f - ((l + 0.05f) / 0.075f) / 4.5f).coerceIn(0f, 1f) * weight
+                    visible += weight
+                    sumBusy += inp.maps.busy[at] * weight
+                    count++
+                }
+                if (count == 0) continue
+                val loss = hide / count
+                if (behind && !allowsOcclusion(loss, upper / upperN.coerceAtLeast(1), lower / lowerN.coerceAtLeast(1))) return null
+                if (visible > 0f) {
+                    lightWorst = max(lightWorst, light / visible)
+                    darkWorst = max(darkWorst, dark / visible)
+                }
+                sumHidden += hide
+                seen += count
+            }
+        }
+        if (seen == 0) return null
+        val hidden = sumHidden / seen
+        if (behind && hidden < 0.018f) return null // Do not spend a subject pass if no ink goes behind it.
+        val contrastCost = min(lightWorst, darkWorst)
+        val reward = if (behind) 0.11f + min(hidden, 0.18f) * 0.48f else 0f
+        return GlyphRead(contrastCost * 0.72f + sumBusy / seen * 0.22f - reward,
+            InkPlan(lightWorst <= darkWorst, (contrastCost * 1.25f).coerceIn(0f, 1f)))
+    }
+
+    internal fun allowsOcclusion(loss: Float, upper: Float, lower: Float): Boolean =
+        loss <= 0.31f && max(upper, lower) <= 0.59f
+
+    private fun cell(inp: Input, x: Float, y: Float): Int =
+        (y / inp.screenH * R).toInt().coerceIn(0, R - 1) * C +
+            (x / inp.screenW * C).toInt().coerceIn(0, C - 1)
 
     // ------------------------------------------------------------------------------------ plan
 
     fun plan(inp: Input): ClockPlacement {
         val W = inp.screenW; val H = inp.screenH
         val margin = 26f * inp.dp
-        val top = H * 0.05f
+        val top = max(inp.safeTopPx, H * 0.05f)
         val glanceRoom = H * 0.085f
         val dockTop = H * 0.80f
         val face = inp.face
         val size = measureWhole(inp, face)
-        val fitScale = ((W - 2 * margin) / size.w).coerceAtMost(1f)
+        val fitScale = ((W - 2 * margin) / size.w).coerceIn(0.05f, 1f)
         val hasSubject = inp.profile.subjectBox != null && inp.profile.subjectFine.size == C * R
         val depthFace = face != ClockFace.Window && face != ClockFace.Water && face != ClockFace.Lane
         val canDepth = inp.depthAllowed && hasSubject && depthFace && inp.tweak.depth != false
         val fixedX = inp.tweak.xBias; val fixedY = inp.tweak.y
-        val userScale = inp.tweak.scale.takeIf { abs(it - 1f) > 0.01f }
-        val scales = if (userScale != null) listOf(userScale) else listOf(1f, 0.88f, 0.76f)
+        val maxScale = min((W - margin * 2) / (size.w * fitScale),
+            (dockTop - glanceRoom - top).coerceAtLeast(1f) / (size.h * fitScale)).coerceAtLeast(0.05f)
+        val userScale = inp.tweak.scale.takeIf { abs(it - 1f) > 0.01f }?.coerceAtMost(maxScale)
+        val desired = if (inp.mode == ClockMode.Expressive) listOf(1.10f, 1f, 0.88f, 0.76f) else listOf(1f, 0.88f, 0.76f)
+        val scales = if (userScale != null) listOf(userScale) else desired.map { min(it, maxScale) }.distinct()
 
         class Cand(val cost: Float, val x: Float, val y: Float, val s: Float, val depth: Boolean, val st: Stats)
-        var best: Cand? = null
+        val shortlist = Array(2) { mutableListOf<Cand>() }
         fun consider(x: Float, y: Float, s: Float, depth: Boolean) {
             val w = size.w * s * fitScale; val h = size.h * s * fitScale
             val st = stats(inp, x, y, w, h, ignoreSubject = !depth)
             var cost = st.legib
-            cost += if (depth) depthCost(st) else st.subj * 4f
+            cost += if (depth) depthCost(st) else st.subj * 0.9f
             if (fixedY == null) cost += abs(y / H - 0.1f) * (if (inp.mode == ClockMode.Expressive) 0.18f else 0.3f)
             val bias = if (W - 2 * margin - w < 1f) 0.5f else ((x - margin) / (W - 2 * margin - w)).coerceIn(0f, 1f)
             if (fixedX == null) cost += when { bias < 0.02f -> 0f; abs(bias - 0.5f) < 0.02f -> 0.015f; bias > 0.98f -> 0.03f; else -> 0.05f }
             if (userScale == null) cost += (1f - s) * 0.45f
-            if (best == null || cost < best!!.cost) best = Cand(cost, x, y, s, depth, st)
+            val candidates = shortlist[if (depth) 1 else 0]
+            if (candidates.size == 16 && cost >= candidates.last().cost) return
+            val at = candidates.indexOfFirst { it.cost > cost }.let { if (it < 0) candidates.size else it }
+            candidates.add(at, Cand(cost, x, y, s, depth, st))
+            if (candidates.size > 16) candidates.removeAt(candidates.lastIndex)
         }
         for (s in scales) {
             val w = size.w * s * fitScale; val h = size.h * s * fitScale
             val xs = if (fixedX != null) listOf(margin + fixedX * (W - 2 * margin - w).coerceAtLeast(0f))
                 else (0..24).map { margin + it / 24f * (W - 2 * margin - w).coerceAtLeast(0f) }
-            val ys = if (fixedY != null) listOf(fixedY * H)
+            val ys = if (fixedY != null) listOf((fixedY * H).coerceIn(top, (dockTop - glanceRoom - h).coerceAtLeast(top)))
                 else { val lo = top; val hi = (dockTop - glanceRoom - h).coerceAtLeast(lo); (0..40).map { lo + it / 40f * (hi - lo) } }
             for (x in xs) for (y in ys) {
                 consider(x, y, s, false)
                 if (canDepth) consider(x, y, s, true)
             }
         }
-        val b = best!!
+        val glyphs = DigitAtlas.planningGlyphs(inp.context, face.font(inp.mode))
+        val finalists = shortlist.flatMap { it }.mapNotNull { c ->
+            val read = glyphRead(inp, glyphs, c.x, c.y, size.w * c.s * fitScale,
+                size.h * c.s * fitScale, c.depth, face.stacked(inp.mode), face == ClockFace.Board)
+            if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f), read?.ink)
+        }
+        val best = finalists.minByOrNull { it.second }
+        val b = best?.first ?: shortlist[0].first()
         val w = size.w * b.s * fitScale; val h = size.h * b.s * fitScale
 
-        // Split: hours and minutes on either side of the subject (above and below it, or left and right),
-        // each sized to its own free space. Only when the subject really stands between them, and only
-        // when that reads better than the clock in one piece.
+        // Split composition uses independent occlusion and ink for each half.
         val splitFace = face in setOf(ClockFace.Poster, ClockFace.Monolith, ClockFace.Glass, ClockFace.Outline, ClockFace.Neon, ClockFace.Cloud, ClockFace.Window)
-        var split: SplitPlan? = null
-        if (splitFace && hasSubject && inp.mode != ClockMode.Subtle && fixedX == null && fixedY == null && inp.tweak.split != false && (inp.splitAuto || inp.tweak.split == true)) {
-            split = planSplit(inp, face, b.cost, force = inp.tweak.split == true)
-        }
-        val inkRect = if (split == null) floatArrayOf(b.x, b.y, w, h) else floatArrayOf(0f, 0f, 0f, 0f)
-        val ink = if (split == null) inkFor(inp, inkRect[0], inkRect[1], inkRect[2], inkRect[3], b.depth)
-            else inkFor(inp, split.hours, face, split.minutes)
+        val split = if (splitFace && hasSubject && inp.mode != ClockMode.Subtle && fixedX == null && fixedY == null &&
+            inp.tweak.split != false && (inp.splitAuto || inp.tweak.split == true))
+            planSplit(inp, face, glyphs, canDepth, best?.second ?: b.cost, force = inp.tweak.split == true)
+        else null
+        val ink = localInk(inp, best?.third ?: inkFor(inp, b.x, b.y, w, h, b.depth), b.x, b.y, w, h, b.depth)
         val bias = if (W - 2 * margin - w < 1f) 0.5f else ((b.x - margin) / (W - 2 * margin - w)).coerceIn(0f, 1f)
         return ClockPlacement(
             y = b.y / H, x = fixedX ?: bias, depth = b.depth && split == null, scale = b.s * fitScale,
@@ -278,26 +358,36 @@ object ClockPlanner {
         )
     }
 
-    private fun planSplit(inp: Input, face: ClockFace, wholeCost: Float, force: Boolean): SplitPlan? {
+    private fun planSplit(inp: Input, face: ClockFace, glyphs: List<FloatArray>, canDepth: Boolean, wholeCost: Float, force: Boolean): SplitPlan? {
         val W = inp.screenW; val H = inp.screenH
         val margin = 22f * inp.dp
-        val top = H * 0.05f; val bottom = H * 0.80f - H * 0.085f
+        val top = max(inp.safeTopPx, H * 0.05f); val bottom = H * 0.80f - H * 0.085f
         val part = measurePart(inp, face)
-        class P(val x: Float, val y: Float, val s: Float, val w: Float, val h: Float, val cost: Float)
+        data class P(val x: Float, val y: Float, val s: Float, val w: Float, val h: Float, val cost: Float, val edgeCost: Float, val behind: Boolean = false, val ink: InkPlan? = null)
         val cands = ArrayList<P>()
         for (s in listOf(1.15f, 1f, 0.85f, 0.7f)) {
             val w = part.w * s; val h = part.h * s
-            if (w > W - 2 * margin) continue
+            if (w > W - 2 * margin || h > bottom - top) continue
             for (ix in 0..16) for (iy in 0..36) {
                 val x = margin + ix / 16f * (W - 2 * margin - w); val y = top + iy / 36f * (bottom - top - h)
                 val st = stats(inp, x, y, w, h, ignoreSubject = false)
-                val cost = st.legib + st.subj * 5f + (1.15f - s) * 0.25f
-                cands += P(x, y, s, w, h, cost)
+                val cost = st.legib + st.subj * 0.8f + (1.15f - s) * 0.25f
+                cands += P(x, y, s, w, h, cost, cost + depthCost(st) - st.subj * 0.8f)
             }
         }
         // The best few spots in every region of the screen, so both sides of the subject are in the running.
         val good = cands.groupBy { ((it.x + it.w / 2) / W * 4).toInt() * 10 + ((it.y + it.h / 2) / H * 6).toInt() }
-            .values.flatMap { g -> g.sortedBy { it.cost }.take(10) }
+            .values.flatMap { g ->
+                val open = g.sortedBy { it.cost }.take(5)
+                val edges = if (canDepth) g.sortedBy { it.edgeCost }.take(4) else emptyList()
+                (open + edges).distinct().mapNotNull { p ->
+                    val front = glyphRead(inp, glyphs, p.x, p.y, p.w, p.h, false, null) ?: return@mapNotNull null
+                    val behind = if (canDepth) glyphRead(inp, glyphs, p.x, p.y, p.w, p.h, true, null) else null
+                    val useBehind = behind != null && behind.cost < front.cost - 0.035f
+                    val winner = if (useBehind) behind!! else front
+                    p.copy(cost = p.cost * 0.28f + winner.cost * 0.62f, behind = useBehind, ink = winner.ink)
+                }.sortedBy { it.cost }.take(6)
+            }
         val sub = inp.profile.subjectFine
         /** How surely the subject stands between two parts: the strongest subject cell the line between them crosses. */
         fun between(a: P, b: P): Float {
@@ -325,12 +415,35 @@ object ClockPlanner {
             val dist = sqrt(((hh.x + hh.w / 2 - mm.x - mm.w / 2) / W).pow(2) + ((hh.y + hh.h / 2 - mm.y - mm.h / 2) / H).pow(2))
             // Far apart reads less easily; a diagonal reads a little less easily than straight or level.
             val diagonal = if (belowOk && abs((hh.x + hh.w / 2) - (mm.x + mm.w / 2)) > W * 0.35f) 0.06f else 0f
-            val cost = hh.cost + mm.cost + 0.2f + max(0f, dist - 0.5f) * 1.6f + diagonal - btw * 0.35f + (if (btw < 0.5f) 0.4f else 0f)
+            val cost = hh.cost + mm.cost + 0.13f - (if (hh.behind != mm.behind) 0.12f else 0f) + max(0f, dist - 0.5f) * 1.6f + diagonal - btw * 0.35f + (if (btw < 0.5f) 0.4f else 0f)
             if (cost < bestCost) { bestCost = cost; bestPair = hh to mm }
         }
         val (hh, mm) = bestPair ?: return null
         if (!force && bestCost > wholeCost - 0.08f) return null
-        return SplitPlan(PartAt(hh.x / W, hh.y / H, hh.s), PartAt(mm.x / W, mm.y / H, mm.s))
+        fun place(p: P) = PartAt(p.x / W, p.y / H, p.s, p.behind,
+            p.ink?.let { localInk(inp, it, p.x, p.y, p.w, p.h, p.behind) })
+        return SplitPlan(place(hh), place(mm))
+    }
+
+    /** A coherent local hue gets a restrained tint; mixed or gray regions stay neutral. */
+    private fun localInk(inp: Input, ink: InkPlan, x: Float, y: Float, w: Float, h: Float, behind: Boolean): InkPlan {
+        var vx = 0.0; var vy = 0.0; var weight = 0f; var count = 0
+        val mask = inp.profile.subjectFine
+        for (row in 0..4) for (col in 0..4) {
+            val at = cell(inp, x + (col + 0.5f) * w / 5, y + (row + 0.5f) * h / 5)
+            if (behind && mask.size == C * R && mask[at] > 0.6f) continue
+            val sat = inp.maps.sat[at]
+            val radians = Math.toRadians(inp.maps.hue[at].toDouble())
+            vx += kotlin.math.cos(radians) * sat
+            vy += kotlin.math.sin(radians) * sat
+            weight += sat
+            count++
+        }
+        val strength = sqrt(vx * vx + vy * vy)
+        val chroma = weight / count.coerceAtLeast(1)
+        if (chroma < 0.035f || strength < weight * 0.52) return ink
+        val hue = ((Math.toDegrees(kotlin.math.atan2(vy, vx)) + 360.0) % 360.0).toFloat()
+        return ink.copy(tintHue = hue, tintChroma = chroma.coerceAtMost(0.12f))
     }
 
     private fun inkFor(inp: Input, x: Float, y: Float, w: Float, h: Float, depth: Boolean): InkPlan {
@@ -338,16 +451,6 @@ object ClockPlanner {
         return InkPlan(st.bestLight, ((3.6f - st.bestContrast) / 2.4f).coerceIn(0f, 1f))
     }
 
-    private fun inkFor(inp: Input, hours: PartAt, face: ClockFace, minutes: PartAt): InkPlan {
-        val part = measurePart(inp, face)
-        val a = stats(inp, hours.x * inp.screenW, hours.y * inp.screenH, part.w * hours.scale, part.h * hours.scale, false)
-        val b = stats(inp, minutes.x * inp.screenW, minutes.y * inp.screenH, part.w * minutes.scale, part.h * minutes.scale, false)
-        // One ink for both parts: the side that is better in the worse of the two places.
-        val light = if (a.bestLight == b.bestLight) a.bestLight else (min(a.bestContrast, b.bestContrast) == a.bestContrast) == a.bestLight
-        return InkPlan(light, ((3.6f - min(a.bestContrast, b.bestContrast)) / 2.4f).coerceIn(0f, 1f))
-    }
-
-    /** Ink for the glance line, read from just under the clock. */
     fun glanceInk(maps: SceneMaps, yTop: Float, align: Float): InkPlan {
         val r0 = (yTop * R).toInt().coerceIn(0, R - 1); val r1 = (r0 + 4).coerceAtMost(R - 1)
         val c0 = when { align < 0.3f -> 1; align > 0.7f -> C / 3; else -> C / 6 }; val c1 = when { align < 0.3f -> C * 2 / 3; align > 0.7f -> C - 2; else -> C * 5 / 6 }

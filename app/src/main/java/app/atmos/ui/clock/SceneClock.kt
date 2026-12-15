@@ -121,7 +121,6 @@ fun SceneClock(
     // While a pinch is still moving, builds wait until the size has been still for a moment.
     var held by remember { mutableStateOf<DigitAtlas?>(null) }
     val cached = DigitAtlas.cached(spec, sizePx)
-    if (held == null && cached == null) held = DigitAtlas.get(ctx, spec, sizePx) // very first frame only
     LaunchedEffect(spec, sizePx) {
         if (cached != null) { held = cached; return@LaunchedEffect }
         if (held?.let { it.size != sizePx } == true) kotlinx.coroutines.delay(140)
@@ -197,7 +196,9 @@ fun SceneClock(
             val dd = DrawCtx(this, atlas, geo, previous, roll.value, stacked)
             if (k != 1f) drawContext.transform.scale(k, k, Offset.Zero)
             val spread = atlas.size * 0.025f
-            dd.all(atlas.soft, hc, alpha = 0.5f * halo)
+            dd.all(atlas.soft, hc, alpha = 0.42f * halo)
+            // A fine opposing keyline preserves the stroke on a split light/dark scene without a plate.
+            dd.all(atlas.line, hc, alpha = 0.44f * halo)
             dd.all(atlas.soft, hc, alpha = 0.28f * halo, dx = spread, dy = spread)
             dd.all(atlas.soft, hc, alpha = 0.28f * halo, dx = -spread, dy = -spread)
             if (k != 1f) drawContext.transform.scale(1f / k, 1f / k, Offset.Zero)
@@ -308,14 +309,16 @@ private fun lighter(c: Color, f: Float) = lerp(c, Color.White, f)
 
 private fun drawPoster(d: DrawCtx, ink: AtmosPalette, mode: ClockMode) = with(d) {
     val (top, bottom) = when (mode) {
-        ClockMode.Expressive -> ink.accent to ink.accentAlt
+        ClockMode.Expressive -> lerp(ink.onWallpaper, ink.accent, 0.38f) to lerp(ink.onWallpaper, ink.accentAlt, 0.62f)
         ClockMode.Balanced -> lerp(ink.onWallpaper, ink.accent, 0.35f) to lerp(ink.onWallpaper, ink.accent, 0.6f)
         ClockMode.Subtle -> ink.onWallpaper to lerp(ink.onWallpaper, ink.accent, 0.25f)
     }
     all(a.soft, if (ink.isLight) Color.White else Color.Black, alpha = if (ink.isLight) 0.45f else 0.32f, dy = a.size * 0.025f)
     layer {
         all(a.fill, Color.White)
-        s.drawRect(Brush.verticalGradient(listOf(top, bottom), 0f, g.height), topLeft = bounds.topLeft, size = bounds.size, blendMode = BlendMode.SrcIn)
+        val middle = lerp(top, bottom, 0.28f)
+        s.drawRect(Brush.verticalGradient(0f to top, 0.58f to middle, 1f to bottom, startY = 0f, endY = g.height),
+            topLeft = bounds.topLeft, size = bounds.size, blendMode = BlendMode.SrcIn)
     }
 }
 
@@ -351,7 +354,9 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
         val blur = stage?.blur
         if (blur != null) {
             drawPatch(s, blur, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcIn, 1f, k = k)
-            s.drawRect(Color.White.copy(alpha = if (ink.isLight) 0.16f else 0.10f), bounds.topLeft, bounds.size, blendMode = BlendMode.SrcAtop)
+            val clarity = Brush.verticalGradient(
+                listOf(ink.onWallpaper.copy(alpha = 0.38f), ink.onWallpaper.copy(alpha = 0.22f)), 0f, g.height)
+            s.drawRect(clarity, bounds.topLeft, bounds.size, blendMode = BlendMode.SrcAtop)
         } else s.drawRect(ink.onWallpaper.copy(alpha = 0.4f), bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
     }
     val lx = if (light > 0.2f) 1f else if (light < -0.2f) -1f else 0.4f

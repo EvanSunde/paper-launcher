@@ -86,6 +86,54 @@ class DigitAtlas(
             return DigitAtlas(sizePx, fill, line, soft, cap, maxAdv).also { cache.put(key(spec, sizePx), it) }
         }
 
+        /**
+         * Compact normalized samples of the actual Roboto Flex ink, by numeral. The planner
+         * tests every numeral in each slot (not just the current time), so the layout stays put
+         * when the digits change. Only the planner asks for these, not the frame renderer.
+         */
+        private val planningGlyphs = LruCache<FontSpec, List<FloatArray>>(12)
+
+        fun planningGlyphs(context: Context, spec: FontSpec): List<FloatArray> {
+            planningGlyphs.get(spec)?.let { return it }
+            val font = synchronized(faces) { faces.getOrPut(spec.variation()) { typeface(context, spec) } }
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = font
+                textSize = 44f
+                color = android.graphics.Color.WHITE
+            }
+            val advance = (0..9).maxOf { paint.measureText(it.toString()) }.coerceAtLeast(1f)
+            val cap = (0..9).maxOf {
+                val b = Rect()
+                val text = it.toString()
+                paint.getTextBounds(text, 0, 1, b)
+                -b.top
+            }.coerceAtLeast(1)
+            val w = kotlin.math.ceil(advance).toInt()
+            val result = (0..9).map { value ->
+                val glyph = Bitmap.createBitmap(w, cap, Bitmap.Config.ARGB_8888)
+                Canvas(glyph).drawText(value.toString(), 0f, cap.toFloat(), paint)
+                val px = IntArray(w * cap)
+                glyph.getPixels(px, 0, w, 0, 0, w, cap)
+                glyph.recycle()
+                val xy = ArrayList<Float>(120)
+                // Average within coarse cells, rather than relying on one pixel to hit a thin stroke.
+                for (y in 0 until cap step 3) for (x in 0 until w step 3) {
+                    var sum = 0; var xSum = 0; var ySum = 0
+                    for (dy in y until minOf(y + 3, cap)) for (dx in x until minOf(x + 3, w)) {
+                        val a = px[dy * w + dx] ushr 24
+                        sum += a; xSum += dx * a; ySum += dy * a
+                    }
+                    if (sum > 140) {
+                        xy += ((xSum.toFloat() / sum + 0.5f) / advance).coerceIn(0f, 1f)
+                        xy += (ySum.toFloat() / sum + 0.5f) / cap
+                    }
+                }
+                xy.toFloatArray()
+            }
+            planningGlyphs.put(spec, result)
+            return result
+        }
+
         private val faces = HashMap<String, Typeface>()
 
         /**

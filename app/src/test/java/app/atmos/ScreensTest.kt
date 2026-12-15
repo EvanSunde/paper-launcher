@@ -17,6 +17,9 @@ import android.os.Process
 import androidx.activity.ComponentActivity
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalLayoutDirection
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Rect
@@ -75,6 +78,7 @@ class ScreensTest {
     private fun setUp(
         wallpaper: Bitmap, mode: ClockMode, style: IconStyle = IconStyle.Line, subject: ((Canvas, Paint, Int, Int) -> Unit)? = null,
         face: String = "Auto", scene: Boolean = subject != null, sceneLabels: List<String> = emptyList(),
+        direction: LayoutDirection = LayoutDirection.Ltr,
     ): LauncherController {
         val app = compose.activity.atmos
         app.apps // starts the repository; its first (empty) scan must finish before the preview list is set
@@ -83,6 +87,14 @@ class ScreensTest {
             AppEntry("demo/$l", l, "demo.$i", ComponentName("demo.$i", "Main"), Process.myUserHandle(), false, 0L)
         }
         app.apps.setForPreview(entries)
+        // Seed real observations for the visual fixtures; production no longer inserts filler apps.
+        val now = System.currentTimeMillis()
+        val observed = listOf("Calendar", "Music", "Camera", "Maps", "Messages")
+        repeat(3) { round ->
+            observed.forEachIndexed { i, label ->
+                app.usage.recordLaunch("demo/$label", now = now - (3 - round) * 60_000L + i * 1_000L)
+            }
+        }
         val d = compose.activity.resources.displayMetrics.density
         val px = listOf((50 * d).toInt(), (54 * d).toInt(), (50 * d + 0.5f).toInt(), (54 * d + 0.5f).toInt()).distinct()
         entries.forEachIndexed { i, e -> px.forEach { s -> app.icons.prime(e.key, s, fakeIcon(e.label, i, s)) } }
@@ -120,7 +132,7 @@ class ScreensTest {
         compose.setContent {
             Box(Modifier.fillMaxSize()) {
                 Image(shown.asImageBitmap(), null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
-                LauncherRoot(controller)
+                CompositionLocalProvider(LocalLayoutDirection provides direction) { LauncherRoot(controller) }
             }
         }
         compose.waitForIdle()
@@ -128,6 +140,15 @@ class ScreensTest {
     }
 
     private fun shot(name: String) = compose.onRoot().captureRoboImage("build/screens/$name.png")
+
+    @Test fun strongestPredictionIsPhysicallyRightInRtl() {
+        val controller = setUp(dusk(), ClockMode.Balanced, direction = LayoutDirection.Rtl)
+        val keys = compose.runOnIdle { controller.dock.filterNotNull().map { it.key } }
+        org.junit.Assert.assertTrue("Fixture needs multiple learned suggestions", keys.size >= 2)
+        val left = compose.onNodeWithTag("home-prediction-${keys.first()}").fetchSemanticsNode().boundsInRoot.center.x
+        val right = compose.onNodeWithTag("home-prediction-${keys.last()}").fetchSemanticsNode().boundsInRoot.center.x
+        org.junit.Assert.assertTrue("Highest priority should be right even in RTL", right > left)
+    }
 
     @Test fun homeDuskBalanced() { setUp(dusk(), ClockMode.Balanced); shot("1_home_dusk_balanced") }
 
@@ -172,7 +193,7 @@ class ScreensTest {
         val c = setUp(dusk(), ClockMode.Balanced)
         compose.runOnUiThread {
             val app = c.dock.firstNotNullOf { it }
-            c.appMenu(app, Rect(120f, 2120f, 260f, 2260f), dockSlot = 0)
+            c.appMenu(app, Rect(120f, 2120f, 260f, 2260f))
             c.menu.glideTo(androidx.compose.ui.geometry.Offset(330f, 1700f))
         }
         compose.mainClock.advanceTimeBy(600)
@@ -416,6 +437,10 @@ class ScreensTest {
         compose.runOnUiThread { app.clockTweaks.apply(app.wallpapers.scene.value?.profile) { it.copy(split = true) } }
         // The plan is made off the main thread: give it real time, then let the UI settle.
         repeat(6) { Thread.sleep(700); compose.mainClock.advanceTimeBy(500); compose.waitForIdle() }
+        val hours = compose.onNodeWithTag("clock-hours", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val minutes = compose.onNodeWithTag("clock-minutes", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val glance = compose.onNodeWithTag("home-glance", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertTrue("Date and glance must not overlap the split digits", glance.top >= maxOf(hours.bottom, minutes.bottom) - 1f)
         shot("36_split_around_subject")
     }
 

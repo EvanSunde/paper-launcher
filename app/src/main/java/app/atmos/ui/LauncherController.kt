@@ -37,6 +37,7 @@ import app.atmos.wallpaper.SceneProfile
 import app.atmos.station.CalendarSource
 import app.atmos.station.Event
 import app.atmos.data.DockModel
+import app.atmos.data.UsageAccess
 import app.atmos.ui.common.GlideMenuState
 import app.atmos.ui.common.Glyphs
 import app.atmos.ui.common.MenuItem
@@ -47,6 +48,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
 /**
  * State and actions for the launcher window. Compose reads its fields; gestures write them.
@@ -193,11 +196,14 @@ class LauncherController(private val activity: ComponentActivity) {
 
     private fun setProgress(p: Float) {
         val v = p.coerceIn(0f, 1f)
+        val returnedHome = drawerProgress > 0f && v == 0f
+        if (v > 0f) predictionRefreshPending = true
         if (v >= 0.5f && !crossedHalf) { crossedHalf = true; haptics.threshold() }
         if (v < 0.5f) crossedHalf = false
         drawerProgress = v
         if (v == 0f && query.isNotEmpty()) query = ""
         applySystemBlur(v)
+        if (returnedHome && predictionRefreshPending) refreshSuggestions()
     }
 
     private var lastBlurStep = -1
@@ -235,6 +241,7 @@ class LauncherController(private val activity: ComponentActivity) {
             animate(stationProgress, target, velocity, Springs.Fluid.spec(settings.settings.value.motionScale, 0.001f)) { v, _ -> stationProgress = v.coerceIn(0f, 1f) }
             stationProgress = target
             if (target == 1f) haptics.threshold()
+            else if (predictionRefreshPending) refreshSuggestions()
         }
     }
 
@@ -271,53 +278,55 @@ class LauncherController(private val activity: ComponentActivity) {
     private var lastDockLaunch = 0L
 
     /** A launch held back by the mindful pause. */
-    data class Pause(val entry: AppEntry, val bounds: Rect?, val fromDock: Boolean, val opensToday: Int)
+    data class Pause(val entry: AppEntry, val bounds: Rect?, val fromDock: Boolean, val fromPrediction: Boolean, val opensToday: Int)
     var pause by mutableStateOf<Pause?>(null)
         private set
     private val opensToday = HashMap<String, Int>()
     private var opensDay = 0L
 
-    fun launch(entry: AppEntry, bounds: Rect?, fromDock: Boolean = false, skipPause: Boolean = false) {
+    fun launch(entry: AppEntry, bounds: Rect?, fromDock: Boolean = false, skipPause: Boolean = false, fromPrediction: Boolean = false) {
         val day = System.currentTimeMillis() / 86_400_000L
         if (day != opensDay) { opensDay = day; opensToday.clear() }
         if (!skipPause && entry.key in settings.settings.value.pauseApps) {
             haptics.tick()
-            pause = Pause(entry, bounds, fromDock, opensToday[entry.key] ?: 0)
+            pause = Pause(entry, bounds, fromDock, fromPrediction, opensToday[entry.key] ?: 0)
             return
         }
+        if (!repo.launch(entry, view, bounds?.toAndroid())) return
         opensToday[entry.key] = (opensToday[entry.key] ?: 0) + 1
         if (query.isNotBlank()) recordSearch()
         haptics.confirm()
-        usage.recordLaunch(entry.key, features = snapshot.features)
+        usage.recordLaunch(entry.key, features = snapshot.features, acceptedPrediction = fromDock || fromPrediction)
         if (fromDock) {
             lastDockLaunch = System.currentTimeMillis()
             settings.update { it.copy(mistapScore = (it.mistapScore - 0.15f).coerceAtLeast(0f)) }
         }
-        repo.launch(entry, view, bounds?.toAndroid())
     }
 
     fun resolvePause(open: Boolean) {
         val p = pause ?: return
         pause = null
-        if (open) launch(p.entry, p.bounds, p.fromDock, skipPause = true) else haptics.tick()
+        if (open) launch(p.entry, p.bounds, p.fromDock, skipPause = true, fromPrediction = p.fromPrediction) else haptics.tick()
     }
 
     /** Apps with a fresh notification get a boost, weighted by how often you act on that app's notifications. */
     private fun freshBoost(apps: List<AppEntry>): Map<String, Float> {
         val now = System.currentTimeMillis()
         val hub = app.notifications
+        if (!hub.connected.value) return emptyMap()
         return hub.fresh.value.mapNotNull { (pkg, t) ->
             val key = apps.firstOrNull { it.packageName == pkg && !it.isWork }?.key ?: return@mapNotNull null
-            key to (hub.engagementFor(pkg) * (1f - (now - t) / 600_000f)).coerceIn(0f, 1f)
+            key to (hub.predictionEngagementFor(pkg) * (1f - (now - t) / 600_000f)).coerceIn(0f, 1f)
         }.toMap()
     }
 
-    fun whyText(entry: AppEntry): String = usage.explain(entry.key, { k -> repo.apps.value.firstOrNull { it.key == k }?.label ?: "that app" }, snapshot.features, freshBoost(repo.apps.value))
+    fun whyText(entry: AppEntry): String = usage.explain(entry.key, { k -> repo.apps.value.firstOrNull { it.key == k }?.label ?: "that app" })
 
     fun refreshContext() {
         snapshot = app.contextEngine.snapshot(events)
         contextLabel = snapshot.label
         app.wallpapers.onContext(snapshot.label, settings.settings.value.mood)
+        refreshSuggestions()
     }
 
     private fun showContextMenu() {
@@ -363,9 +372,8 @@ class LauncherController(private val activity: ComponentActivity) {
      * notifications, playback if it's the media app) and a round-button row for app info, sharing and
      * uninstalling. Launcher options (dock, Focus, pause, suggestions, hiding) live one level down.
      */
-    fun appMenu(entry: AppEntry, anchor: Rect, dockSlot: Int? = null) {
+    fun appMenu(entry: AppEntry, anchor: Rect) {
         haptics.longPress()
-        val s = settings.settings.value
         val items = mutableListOf<MenuItem>()
         val media = app.notifications.media()
         if (media != null && media.packageName == entry.packageName) {
@@ -382,7 +390,7 @@ class LauncherController(private val activity: ComponentActivity) {
         repo.shortcuts(entry).take(4).forEach { sc ->
             items += MenuItem(sc.shortLabel?.toString() ?: "Shortcut", Glyphs.Shortcut) { repo.startShortcut(sc, anchor.toAndroid()) }
         }
-        items += MenuItem("Atmos options", Glyphs.Sparkle, children = { launcherOptions(entry, dockSlot) })
+        items += MenuItem("Atmos options", Glyphs.Sparkle, children = { launcherOptions(entry) })
         val quick = buildList {
             add(MenuItem("App info", Glyphs.Info) { repo.openAppInfo(entry, anchor.toAndroid()) })
             add(MenuItem("Share", Glyphs.Share) {
@@ -391,23 +399,13 @@ class LauncherController(private val activity: ComponentActivity) {
             })
             if (!entry.isWork) add(MenuItem("Uninstall", Glyphs.Trash, destructive = true) { repo.uninstall(entry) })
         }
-        val pinned = s.pinnedDock.values.contains(entry.key)
         val suggested = dock.any { it?.key == entry.key } || nextUp.any { it.key == entry.key }
-        menu.open(MenuRequest(anchor, entry.label, items, subtitle = if (suggested && !pinned) whyText(entry) else null, quick = quick))
+        menu.open(MenuRequest(anchor, entry.label, items, subtitle = if (suggested) whyText(entry) else null, quick = quick))
     }
 
-    private fun launcherOptions(entry: AppEntry, dockSlot: Int?): List<MenuItem> {
+    private fun launcherOptions(entry: AppEntry): List<MenuItem> {
         val s = settings.settings.value
         val items = mutableListOf<MenuItem>()
-        val pinnedSlot = s.pinnedDock.entries.firstOrNull { it.value == entry.key }?.key
-        if (pinnedSlot != null) {
-            items += MenuItem("Unpin from dock", Glyphs.Pin) { settings.update { it.copy(pinnedDock = it.pinnedDock - pinnedSlot) }; refreshSuggestions(force = true) }
-        } else {
-            val slot = dockSlot ?: (0 until DOCK_SLOTS).firstOrNull { it !in s.pinnedDock.keys }
-            if (slot != null) items += MenuItem("Pin to dock", Glyphs.Pin) {
-                settings.update { it.copy(pinnedDock = it.pinnedDock + (slot to entry.key)) }; refreshSuggestions(force = true)
-            }
-        }
         if (entry.key in s.focusApps) items += MenuItem("Allow during Focus", Glyphs.Sparkle) { settings.update { it.copy(focusApps = it.focusApps - entry.key) } }
         else items += MenuItem("Hide during Focus", Glyphs.Sparkle) { settings.update { it.copy(focusApps = it.focusApps + entry.key) }; refreshSuggestions(force = true) }
         if (entry.key in s.pauseApps) items += MenuItem("Stop pausing before opening", Glyphs.Pause) { settings.update { it.copy(pauseApps = it.pauseApps - entry.key) } }
@@ -415,7 +413,7 @@ class LauncherController(private val activity: ComponentActivity) {
         if (entry.key !in s.neverSuggest) items += MenuItem("Never suggest", Glyphs.Hide) {
             settings.update { it.copy(neverSuggest = it.neverSuggest + entry.key) }; refreshSuggestions(force = true)
         }
-        items += MenuItem("Hide from drawer", Glyphs.Hide) { settings.update { it.copy(hiddenApps = it.hiddenApps + entry.key) } }
+        items += MenuItem("Hide from drawer", Glyphs.Hide) { settings.update { it.copy(hiddenApps = it.hiddenApps + entry.key) }; refreshSuggestions(force = true) }
         return items
     }
 
@@ -556,23 +554,30 @@ class LauncherController(private val activity: ComponentActivity) {
      */
     fun refreshSuggestions(force: Boolean = false) {
         val apps = repo.apps.value
-        if (apps.isEmpty()) return
+        // Give an active press/glide/search a stable target. Deferred updates land on return Home.
+        if (!usage.ready.value || (!force && (dockInteracting || drawerProgress > 0f || stationProgress > 0f || menu.isOpen || sheet != Sheet.None || pause != null || clockEdit != null))) {
+            predictionRefreshPending = true
+            return
+        }
+        predictionRefreshPending = false
         val s = settings.settings.value
         val byKey = apps.associateBy { it.key }
         val focusHidden = if (s.mood == "Focus") s.focusApps else emptySet()
         val candidates = apps.filter { it.key !in s.hiddenApps && it.key !in s.neverSuggest && it.key !in focusHidden }.map { it.key }
-        val ranked = usage.rank(candidates, features = snapshot.features, fresh = freshBoost(apps)).toMutableList()
-        // Before Atmos has learned anything, start from phone, messages, browser, camera, settings.
-        val byPackage = apps.filter { !it.isWork }.groupBy { it.packageName }
-        repo.coldStartPackages().mapNotNull { byPackage[it]?.firstOrNull()?.key }
-            .filter { it in candidates && it !in ranked }.forEach { ranked += it }
-        candidates.filter { it !in ranked }.forEach { ranked += it }
-        val pinned = s.pinnedDock.filterValues { it in byKey }
-        val slots = dockModel.refresh(ranked, pinned, byKey.keys, maxSwaps = if (force) DOCK_SLOTS else 2)
+        val ranked = usage.scores(candidates, System.currentTimeMillis(), snapshot.features, freshBoost(apps), includeNotificationCues = app.notifications.connected.value)
+        val slots = dockModel.refresh(ranked)
         dock = slots.map { k -> k?.let { byKey[it] } }
         val inDock = slots.filterNotNull().toSet()
-        nextUp = ranked.filter { it !in inDock }.take(NEXT_UP).mapNotNull { byKey[it] }
+        nextUp = ranked.asSequence().map { it.key }.filter { it !in inDock }.take(NEXT_UP).mapNotNull { byKey[it] }.toList()
         usage.shown(inDock + nextUp.map { it.key })
+    }
+
+    private var predictionRefreshPending = false
+    var dockInteracting = false
+
+    fun finishDockInteraction() {
+        dockInteracting = false
+        if (predictionRefreshPending) refreshSuggestions()
     }
 
     fun predictedKeys(): List<String> = dock.mapNotNull { it?.key } + nextUp.map { it.key }
@@ -585,6 +590,8 @@ class LauncherController(private val activity: ComponentActivity) {
         if (drawerProgress > 0f) close()
         else if (stationProgress > 0f) closeStation()
     }
+
+    private var historyJob: Job? = null
 
     fun onResume() {
         // A dock launch that bounced straight back is probably a mis-tap: enough of them enlarge the dock targets.
@@ -603,16 +610,23 @@ class LauncherController(private val activity: ComponentActivity) {
         if (wallpaperActive) app.wallpapers.onHomeVisible()
         // Apps you opened from elsewhere (a notification, recents) since you left: read them right away,
         // so "the app you just left" and notification cues are current, then refresh the suggestions.
-        activity.lifecycleScope.launch {
-            val changed = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { usage.importHistory(activity) }.getOrDefault(false) }
-            if (changed) refreshSuggestions()
+        if (historyJob?.isActive != true && UsageAccess.granted(activity)) {
+            historyJob = activity.lifecycleScope.launch {
+                val ready = withTimeoutOrNull(5_000L) {
+                    usage.ready.first { it }
+                    repo.apps.first { it.isNotEmpty() }
+                }
+                if (ready != null) {
+                    val changed = kotlinx.coroutines.withContext(Dispatchers.IO) { runCatching { usage.importHistory(activity) }.getOrDefault(false) }
+                    if (changed) refreshSuggestions()
+                }
+            }
         }
         if (this::uiScope.isInitialized) refreshEvents()
-        refreshSuggestions()
     }
 
     fun openSheet(s: Sheet) { menu.dismiss(); sheet = s }
-    fun closeSheet() { sheet = Sheet.None; previewImage = null }
+    fun closeSheet() { sheet = Sheet.None; previewImage = null; if (predictionRefreshPending) refreshSuggestions() }
 
     /** Double-tap on empty Home: next wallpaper, or the wallpaper sheet when Atmos wallpaper is off. */
     fun onDoubleTap() = runGesture(HomeGesture.DoubleTap)
@@ -676,6 +690,10 @@ class LauncherController(private val activity: ComponentActivity) {
     }
 
     private fun Rect.toAndroid() = AndroidRect(left.toInt(), top.toInt(), right.toInt(), bottom.toInt())
+
+    init {
+        activity.lifecycleScope.launch { usage.ready.collect { if (it) refreshSuggestions() } }
+    }
 
     companion object {
         const val DOCK_SLOTS = 5

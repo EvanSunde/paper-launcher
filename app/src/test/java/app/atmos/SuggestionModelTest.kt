@@ -1,0 +1,114 @@
+package app.atmos
+
+import android.content.Context
+import app.atmos.data.DockModel
+import app.atmos.data.UsageModel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
+import org.junit.After
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+import org.junit.runner.RunWith
+import org.robolectric.RobolectricTestRunner
+import org.robolectric.RuntimeEnvironment
+import org.robolectric.annotation.Config
+
+@RunWith(RobolectricTestRunner::class)
+@Config(sdk = [34])
+class SuggestionModelTest {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val now = 1_800_000_000_000L
+    private lateinit var usage: UsageModel
+
+    @Before fun setup() {
+        val context: Context = RuntimeEnvironment.getApplication()
+        context.filesDir.resolve("usage-model.json").delete()
+        usage = UsageModel(context, scope)
+        runBlocking { withTimeout(5_000) { usage.ready.first { it } } }
+    }
+    @After fun tearDown() { scope.cancel() }
+
+    @Test fun coldStartAndWeakHistoryDoNotPopulateSlots() {
+        val installed = listOf("browser", "camera", "music")
+        assertTrue(usage.rank(installed, now).isEmpty())
+        usage.recordLaunch("music", now - 180L * 86_400_000L - 8L * 3_600_000L)
+        assertTrue(usage.rank(installed, now).isEmpty())
+        usage.recordLaunch("music", now - 30_000L)
+        assertEquals(listOf("music"), usage.rank(installed, now))
+    }
+
+    @Test fun contextCanOutrankGlobalFrequency() {
+        (1..6).forEach { i ->
+            val t = now - (7 - i) * 3_600_000L
+            usage.recordLaunch("browser", t - 2_400_000L)
+            usage.recordLaunch("music", t, setOf("headphones"))
+        }
+        usage.recordLaunch("browser", now - 1_000)
+        val candidates = listOf("browser", "music", "unseen")
+        assertEquals("browser", usage.rank(candidates, now).first())
+        assertEquals("music", usage.rank(candidates, now, setOf("headphones")).first())
+        assertFalse("unseen" in usage.rank(candidates, now, setOf("headphones")))
+    }
+
+    @Test fun irrelevantLaunchDoesNotTrainWeightsButExplicitTapDoes() {
+        val features = setOf("headphones")
+        usage.recordLaunch("music", now - 20_000L, features)
+        usage.recordLaunch("browser", now - 10_000L)
+        val keys = listOf("music", "browser")
+        usage.rank(keys, now, features).let(usage::shown)
+        val before = usage.weightsDescription()
+        usage.recordLaunch("unrelated", now + 1_000L, features)
+        assertEquals(before, usage.weightsDescription())
+        usage.rank(keys, now + 2_000L, features).let(usage::shown)
+        usage.recordLaunch("music", now + 3_000L, features, acceptedPrediction = true)
+        assertNotEquals(before, usage.weightsDescription())
+    }
+
+    @Test fun learnedSequenceExpiresWhenItsPriorAppIsNoLongerRecent() {
+        repeat(4) { i ->
+            val t = now - (5 - i) * 3_600_000L
+            usage.recordLaunch("editor", t)
+            usage.recordLaunch("files", t + 10_000L)
+        }
+        usage.recordLaunch("editor", now - 1_000L)
+        val candidates = listOf("editor", "files")
+        assertTrue(usage.scores(candidates, now, emptySet(), emptyMap()).single { it.key == "files" }.next > 0.5f)
+        assertEquals(0f, usage.scores(candidates, now + 30 * 60_000L, emptySet(), emptyMap()).single { it.key == "files" }.next, 0f)
+    }
+
+    @Test fun learnedNotificationCueIsNotUsedWithoutAccessOrAfterHandling() {
+        usage.keyForPackage = { it }
+        repeat(4) { i ->
+            val t = now - (4 - i) * 600_000L
+            usage.noteNotification("mail", setOf("signin"), t)
+            usage.recordLaunch("mail", t + 1_000L)
+            usage.recordLaunch("authenticator", t + 10_000L)
+        }
+        usage.noteNotification("mail", setOf("signin"), now)
+        val apps = listOf("authenticator", "mail")
+        fun cue(time: Long, allowed: Boolean) =
+            usage.scores(apps, time, emptySet(), emptyMap(), includeNotificationCues = allowed).single { it.key == "authenticator" }.cue
+        assertTrue(cue(now + 500L, true) > 0.5f)
+        assertEquals(0f, cue(now + 500L, false), 0f)
+        usage.recordLaunch("authenticator", now + 20_000L)
+        assertEquals(0f, cue(now + 21_000L, true), 0f)
+    }
+
+    @Test fun dockRightAlignsAndAlwaysPutsStrongestAtRight() {
+        fun score(key: String, total: Float) =
+            UsageModel.Score(key, total, 0f, 0f, 0f, 0f, 0f, null, 0f)
+        val dock = DockModel(5)
+        assertEquals(listOf(null, null, null, null, null), dock.refresh(emptyList()))
+        assertEquals(listOf(null, null, null, "second", "first"), dock.refresh(listOf(score("first", 0.7f), score("second", 0.5f))))
+        assertEquals(listOf(null, null, null, "first", "second"), dock.refresh(listOf(score("second", 0.8f), score("first", 0.5f))))
+    }
+}
