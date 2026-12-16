@@ -385,7 +385,7 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
     val lx = if (light > 0.2f) 1f else if (light < -0.2f) -1f else 0.4f
     val off = max(1.6f, a.size * 0.009f)
     val rim = lerp(Color.White, if (darkInk) ink.accentAlt else ink.accent, glass.chromaticRim)
-    layer(alpha = glass.gleam) {
+    if (glass.gleam > 0f) layer(alpha = glass.gleam) {
         all(a.fill, rim)
         all(a.fill, Color.White, dx = -lx * off, dy = off, blend = BlendMode.DstOut)
     }

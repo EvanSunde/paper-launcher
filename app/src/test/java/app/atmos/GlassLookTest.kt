@@ -17,6 +17,17 @@ class GlassLookTest {
         assertEquals(base.pigment, moreBleed.pigment, 0.0001f)
     }
 
+    @Test fun theOriginalHighlightCanBeTunedWithoutChangingTheGlassFill() {
+        val stock = glassMaterial(GlassLook(), 0.1f, 0f)
+        val quiet = glassMaterial(GlassLook(edgeStrength = 0.4f), 0.1f, 0f)
+        val off = glassMaterial(GlassLook(litEdge = false), 0.1f, 0f)
+        assertEquals(0.79f, stock.gleam, 0.001f)
+        assertEquals(stock.gleam * 0.4f, quiet.gleam, 0.001f)
+        assertEquals(0f, off.gleam, 0.001f)
+        assertEquals(stock.pigment, off.pigment, 0.001f)
+        assertEquals(stock.colorDetail, off.colorDetail, 0.001f)
+    }
+
     @Test fun largeForegroundUsesLessGlareWithoutWeakeningTheDigits() {
         val look = GlassLook(bleed = 1f, fill = 0.4f)
         val detail = glassMaterial(look, 0.1f, 0f)

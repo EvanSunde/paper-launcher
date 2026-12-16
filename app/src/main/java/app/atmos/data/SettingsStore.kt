@@ -10,6 +10,12 @@ enum class GlowSource { Wallpaper, App, Off }
 enum class ClockMode { Subtle, Balanced, Expressive }
 enum class DockAlignment { Centered, Right }
 enum class DrawerTintMode(val label: String) { Wallpaper("Wallpaper"), Neutral("Neutral"), Custom("Custom") }
+const val DEFAULT_ICON_GLASS = 1f
+const val MIN_ICON_GLASS = 0.25f
+const val MAX_ICON_GLASS = 1.25f
+internal fun iconGlassAmount(enabled: Boolean, strength: Float): Float =
+    if (enabled) strength.takeIf { it.isFinite() }?.coerceIn(MIN_ICON_GLASS, MAX_ICON_GLASS) ?: DEFAULT_ICON_GLASS else 0f
+
 const val DEFAULT_DOCK_ICON_DP = 50
 const val DEFAULT_DRAWER_TINT = 0.55f
 const val DEFAULT_DRAWER_COLOR = "#8B86C8"
@@ -82,6 +88,10 @@ data class AtmosSettings(
     val drawerCategorized: Boolean = false,
     /** The glass panel behind the dock icons; off = icons float on the wallpaper. */
     val dockBackground: Boolean = true,
+    val dockIconGlass: Boolean = true,
+    val dockIconGlassStrength: Float = DEFAULT_ICON_GLASS,
+    val drawerIconGlass: Boolean = true,
+    val drawerIconGlassStrength: Float = DEFAULT_ICON_GLASS,
     /** Limit, not a target: if fewer predictions qualify, no generic apps fill the gaps. */
     val dockAppLimit: Int = MAX_PREDICTED_DOCK_APPS,
     val dockAlignment: DockAlignment = DockAlignment.Centered,
@@ -93,7 +103,10 @@ data class AtmosSettings(
     val drawerShowNextUp: Boolean = true,
     val drawerReactiveGlass: Boolean = true,
     val clockInkTint: Float = 1f,
-)
+) {
+    val dockIconMaterial: Float get() = iconGlassAmount(dockIconGlass, dockIconGlassStrength)
+    val drawerIconMaterial: Float get() = iconGlassAmount(drawerIconGlass, drawerIconGlassStrength)
+}
 
 class SettingsStore(context: Context) {
     /** Every preference as JSON, for backup. */
@@ -167,6 +180,10 @@ class SettingsStore(context: Context) {
         depthBlur = prefs.getBoolean("depthBlur", false),
         drawerCategorized = prefs.getBoolean("drawerCategorized", false),
         dockBackground = prefs.getBoolean("dockBackground", true),
+        dockIconGlass = prefs.getBoolean("dockIconGlass", true),
+        dockIconGlassStrength = iconGlassAmount(true, prefs.getFloat("dockIconGlassStrength", DEFAULT_ICON_GLASS)),
+        drawerIconGlass = prefs.getBoolean("drawerIconGlass", true),
+        drawerIconGlassStrength = iconGlassAmount(true, prefs.getFloat("drawerIconGlassStrength", DEFAULT_ICON_GLASS)),
         dockAppLimit = prefs.getInt("dockAppLimit", MAX_PREDICTED_DOCK_APPS).coerceIn(1, MAX_PREDICTED_DOCK_APPS),
         dockAlignment = enumOr(prefs.getString("dockAlignment", null), DockAlignment.Centered),
         dockIconDp = prefs.getInt("dockIconDp", DEFAULT_DOCK_ICON_DP).coerceIn(38, 62),
@@ -218,6 +235,10 @@ class SettingsStore(context: Context) {
             .putBoolean("depthBlur", s.depthBlur)
             .putBoolean("drawerCategorized", s.drawerCategorized)
             .putBoolean("dockBackground", s.dockBackground)
+            .putBoolean("dockIconGlass", s.dockIconGlass)
+            .putFloat("dockIconGlassStrength", iconGlassAmount(true, s.dockIconGlassStrength))
+            .putBoolean("drawerIconGlass", s.drawerIconGlass)
+            .putFloat("drawerIconGlassStrength", iconGlassAmount(true, s.drawerIconGlassStrength))
             .putInt("dockAppLimit", s.dockAppLimit.coerceIn(1, MAX_PREDICTED_DOCK_APPS))
             .putString("dockAlignment", s.dockAlignment.name)
             .putInt("dockIconDp", s.dockIconDp.coerceIn(38, 62))

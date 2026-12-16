@@ -7,7 +7,18 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.runtime.key
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.selection.toggleable
@@ -19,6 +30,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.systemBarsPadding
@@ -122,71 +134,157 @@ class SettingsActivity : ComponentActivity() {
         Privacy("Privacy and data", "What Atmos knows, backup"),
     }
 
+    private data class SettingMatch(val title: String, val page: Page, val section: String?, val terms: String)
+
+    private val targets = listOf(
+        SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged lane style"),
+        SettingMatch("Clock color", Page.Clock, "Clock color", "ink tint neutral pigment"),
+        SettingMatch("Liquid Glass clock", Page.Clock, "Liquid Glass style", "reflection sheen lit edge bleed fill frosted occlusion"),
+        SettingMatch("Spatial wallpaper depth", Page.Clock, "Spatial (experimental)", "depth anything parallax foreground model layers"),
+        SettingMatch("Blur behind the subject", Page.Clock, "Depth", "background fog blur portrait foreground subject wallpaper"),
+        SettingMatch("Split hours and minutes", Page.Clock, "Split", "split clock two parts digits placement"),
+        SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
+        SettingMatch("Wallpaper location", Page.Wallpaper, "Show Atmos wallpapers on", "Home only lock screen wallpaper"),
+        SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous"),
+        SettingMatch("Glass and motion", Page.Look, "Glass and motion", "animation speed reduced motion blur accessibility"),
+        SettingMatch("Dock position and size", Page.Home, "Dock", "alignment center right maximum apps adaptive dock icon mis tap suggestions"),
+        SettingMatch("Dock icon glass", Page.Home, "Dock icon glass", "frosted dock icons glass tint sheen reflection opacity strength"),
+        SettingMatch("Status chips", Page.Home, "Under the clock", "battery headphones sound notification widgets"),
+        SettingMatch("Home gestures", Page.Home, "Gestures", "double tap swipe pinch shortcuts"),
+        SettingMatch("Drawer tint and glass", Page.Drawer, "Appearance", "transparent solid custom color background hex"),
+        SettingMatch("Drawer icon glass", Page.Drawer, "Drawer icon glass", "frosted drawer icons sheen reflection strength"),
+        SettingMatch("Drawer layout and suggestions", Page.Drawer, "Layout", "grid list number categories sort next up labels"),
+        SettingMatch("Drawer keyboard and clipboard", Page.Drawer, "Search", "auto keyboard open typing paste clipboard"),
+        SettingMatch("Hidden apps", Page.Drawer, "Apps", "hide unhide never suggest exclude"),
+        SettingMatch("Notification priority", Page.Notifications, "Needs you", "notification VIP important apps alerts"),
+        SettingMatch("AI and providers", Page.Ai, null, "assistant on device local claude key"),
+        SettingMatch("Privacy and backups", Page.Privacy, null, "export import erase reset learning privacy data backup restore"),
+    )
+
+    private val sectionTarget = compositionLocalOf<String?> { null }
+
+    private fun matches(query: String): List<SettingMatch> {
+        val words = query.lowercase().trim().split(Regex("\\s+")).filter { it.isNotBlank() }
+        if (words.isEmpty()) return emptyList()
+        return targets.filter { target ->
+            val text = "${target.title} ${target.page.title} ${target.terms}".lowercase()
+            words.all { it in text }
+        }.sortedByDescending { target -> words.count { it in target.title.lowercase() } }
+    }
+
     @Composable
     private fun SettingsScreen() {
         var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
-        androidx.activity.compose.BackHandler(enabled = page != null) { page = null }
-        androidx.compose.animation.AnimatedContent(
-            targetState = page,
-            transitionSpec = {
-                val forward = targetState != null
-                (androidx.compose.animation.slideInHorizontally { if (forward) it / 4 else -it / 4 } + androidx.compose.animation.fadeIn()) togetherWith
-                    (androidx.compose.animation.slideOutHorizontally { if (forward) -it / 4 else it / 4 } + androidx.compose.animation.fadeOut())
-            },
-            label = "settingsPage",
-        ) { current ->
-            Column(
-                Modifier.fillMaxSize().systemBarsPadding().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                val pg = current?.let { n -> Page.entries.firstOrNull { it.name == n } }
-                if (pg == null) Overview { page = it.name } else {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        TextButton(onClick = { page = null }) { Text("\u2039  Settings") }
+        var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
+        var anchor by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+        val pg = Page.entries.firstOrNull { it.name == page }
+        val focus = LocalFocusManager.current
+        fun go(destination: Page, section: String? = null) {
+            focus.clearFocus()
+            query = ""
+            anchor = section
+            page = destination.name
+        }
+        androidx.activity.compose.BackHandler(enabled = pg != null || query.isNotEmpty()) {
+            focus.clearFocus()
+            if (query.isNotEmpty()) query = "" else { page = null; anchor = null }
+        }
+        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
+                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        if (pg != null) {
+                            TextButton(onClick = { focus.clearFocus(); page = null; query = ""; anchor = null }) { Text("‹  Settings") }
+                        } else {
+                            Text("Settings", Modifier.weight(1f).padding(vertical = 8.dp),
+                                style = MaterialTheme.typography.headlineSmall)
+                            Text("Paper Preview", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                        }
                     }
-                    Text(pg.title, style = TextStyle(fontFamily = Flex.family(650, 100f, 48f), fontSize = 30.sp, color = MaterialTheme.colorScheme.onSurface))
-                    Spacer(Modifier.height(6.dp))
-                    when (pg) {
-                        Page.Clock -> ClockPage()
-                        Page.Wallpaper -> WallpaperPage()
-                        Page.Look -> LookPage()
-                        Page.Home -> HomePage()
-                        Page.Drawer -> DrawerPage()
-                        Page.Notifications -> NotificationsPage()
-                        Page.Ai -> AiSettings()
-                        Page.Privacy -> WhatItKnows()
+                    OutlinedTextField(
+                        value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("Find a setting") }, singleLine = true, shape = RoundedCornerShape(18.dp),
+                        trailingIcon = if (query.isNotEmpty()) ({ TextButton(onClick = { query = "" }) { Text("Clear") } }) else null,
+                    )
+                    if (pg != null && query.isBlank()) {
+                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Page.entries.forEach { destination ->
+                                FilterChip(selected = destination == pg, onClick = { go(destination) },
+                                    label = { Text(destination.title) })
+                            }
+                        }
                     }
                 }
-                Spacer(Modifier.height(40.dp))
+            }
+            HorizontalDivider()
+            key(page, anchor, query.isNotBlank()) {
+                Column(
+                    Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(7.dp),
+                ) {
+                    if (query.isNotBlank()) {
+                        val found = remember(query) { matches(query) }
+                        Text(if (found.isEmpty()) "No matching settings" else "Search results", style = MaterialTheme.typography.titleLarge)
+                        if (found.isEmpty()) Hint("Try a short term such as dock, gestures, spatial, or wallpaper.")
+                        found.forEach { result ->
+                            NavigationRow(result.title, result.page.title) { go(result.page, result.section) }
+                        }
+                    } else if (pg == null) {
+                        Overview { go(it) }
+                    } else {
+                        Text(pg.title, style = MaterialTheme.typography.headlineMedium)
+                        Text(pg.blurb, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
+                        CompositionLocalProvider(sectionTarget provides anchor) {
+                            when (pg) {
+                                Page.Clock -> ClockPage()
+                                Page.Wallpaper -> WallpaperPage()
+                                Page.Look -> LookPage()
+                                Page.Home -> HomePage()
+                                Page.Drawer -> DrawerPage()
+                                Page.Notifications -> NotificationsPage()
+                                Page.Ai -> AiSettings()
+                                Page.Privacy -> WhatItKnows()
+                            }
+                        }
+                    }
+                    Spacer(Modifier.height(28.dp))
+                }
+            }
+        }
+    }
+
+    @Composable
+    private fun NavigationRow(title: String, subtitle: String, open: () -> Unit) {
+        Surface(onClick = open, shape = RoundedCornerShape(16.dp),
+            color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    Text(title, style = MaterialTheme.typography.titleMedium)
+                    Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
+                }
+                Text("›", Modifier.padding(start = 12.dp), color = MaterialTheme.colorScheme.primary, fontSize = 22.sp)
             }
         }
     }
 
     @Composable
     private fun Overview(open: (Page) -> Unit) {
-        Text("Paper Preview", style = TextStyle(fontFamily = Flex.family(700, 100f, 72f), fontSize = 40.sp, color = MaterialTheme.colorScheme.primary))
-        Text(runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull().orEmpty(), color = MaterialTheme.colorScheme.onSurfaceVariant)
         message?.let { Text(it, color = MaterialTheme.colorScheme.tertiary) }
-        Spacer(Modifier.height(8.dp))
         if (!isDefault) {
-            Button(onClick = { requestRole.launch(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_HOME)) }, modifier = Modifier.fillMaxWidth()) { Text("Make Paper Preview your home app") }
+            Button(onClick = { requestRole.launch(getSystemService(RoleManager::class.java).createRequestRoleIntent(RoleManager.ROLE_HOME)) },
+                modifier = Modifier.fillMaxWidth()) { Text("Make Paper Preview your home app") }
         }
         if (!atmos.wallpapers.isActive()) OutlinedButton(onClick = { open(Page.Wallpaper) }, modifier = Modifier.fillMaxWidth()) { Text("Turn on Atmos wallpapers") }
-        Spacer(Modifier.height(8.dp))
-        Page.entries.forEach { p ->
-            Surface(
-                onClick = { open(p) }, shape = androidx.compose.foundation.shape.RoundedCornerShape(20.dp),
-                color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(Modifier.padding(horizontal = 18.dp, vertical = 15.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(p.title, color = MaterialTheme.colorScheme.onSurface, fontSize = 17.sp)
-                        Text(p.blurb, color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 13.sp)
-                    }
-                    Text("\u203A", color = MaterialTheme.colorScheme.onSurfaceVariant, fontSize = 22.sp)
-                }
-            }
+        listOf(
+            "Personalize" to listOf(Page.Clock, Page.Wallpaper, Page.Look),
+            "Use Paper" to listOf(Page.Home, Page.Drawer, Page.Notifications),
+            "Intelligence and data" to listOf(Page.Ai, Page.Privacy),
+        ).forEach { (group, entries) ->
+            Section(group)
+            entries.forEach { p -> NavigationRow(p.title, p.blurb) { open(p) } }
         }
+        val version = remember { runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() }
+        version?.let { Hint("Paper Preview · $it") }
     }
 
     @Composable
@@ -210,6 +308,7 @@ class SettingsActivity : ComponentActivity() {
         Toggle("Keep glass quieter over large subjects", glassLook.respectSubject) { v ->
             glassStore.update { it.copy(respectSubject = v) }
         }
+        ClockSheenSettings(glassLook, glassStore)
         Hint("Applies when you choose Liquid glass, or Auto chooses it. Increase fill for stronger digits or bleed for more local wallpaper color.")
         TextButton(onClick = { glassStore.update { app.atmos.ui.clock.GlassLook() } }) { Text("Reset Liquid Glass style") }
         Section("Depth")
@@ -356,6 +455,8 @@ class SettingsActivity : ComponentActivity() {
         TextButton(onClick = { store.update { it.copy(dockIconDp = DEFAULT_DOCK_ICON_DP, dockBoost = 0, mistapScore = 0f) } }) {
             Text("Reset dock icon size")
         }
+        Section("Dock icon glass")
+        DockIconGlassSettings(s, store)
         Section("Under the clock")
         Toggle("Status chips (battery, headphones, sound)", s.showStatusChips) { v -> store.update { it.copy(showStatusChips = v) } }
         Section("Gestures")
@@ -399,6 +500,8 @@ class SettingsActivity : ComponentActivity() {
             drawerTintMode = DrawerTintMode.Wallpaper, drawerTintStrength = DEFAULT_DRAWER_TINT, drawerTintColor = DEFAULT_DRAWER_COLOR,
         ) } }) { Text("Reset drawer tint") }
 
+        Section("Drawer icon glass")
+        DrawerIconGlassSettings(s, store)
         Section("Layout")
         Choice("View", listOf(false, true), s.drawerList, { if (it) "List" else "Grid" }) { v -> store.update { it.copy(drawerList = v) } }
         Choice("Sort", listOf("az", "used", "new"), s.drawerSort, { when (it) { "used" -> "Most used"; "new" -> "Recently installed"; else -> "A–Z" } }) { v ->
@@ -491,7 +594,7 @@ class SettingsActivity : ComponentActivity() {
         app.atmos.data.HomeGesture.entries.forEach { g ->
             val (action, key) = app.atmos.data.GestureAction.parse(s.gestures[g])
             val label = if (action == app.atmos.data.GestureAction.App) apps.firstOrNull { it.key == key }?.label ?: "An app" else action.label
-            Row(Modifier.fillMaxWidth().padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
                 Text(g.label, color = MaterialTheme.colorScheme.onSurface, modifier = Modifier.weight(1f))
                 TextButton(onClick = { picking = g }) { Text(label) }
             }
@@ -547,10 +650,18 @@ class SettingsActivity : ComponentActivity() {
         ai.SettingsContent(onChanged = { tick++ })
     }
 
+    @OptIn(ExperimentalFoundationApi::class)
     @Composable
     private fun Section(title: String) {
-        Spacer(Modifier.height(18.dp))
-        Text(title, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 14.sp, color = MaterialTheme.colorScheme.primary))
+        val targeted = sectionTarget.current == title
+        val request = remember { BringIntoViewRequester() }
+        LaunchedEffect(targeted) {
+            if (targeted) { withFrameNanos { }; request.bringIntoView() }
+        }
+        Spacer(Modifier.height(13.dp))
+        Text(title, modifier = Modifier.bringIntoViewRequester(request).padding(vertical = 5.dp),
+            style = MaterialTheme.typography.titleSmall,
+            color = MaterialTheme.colorScheme.primary)
     }
 
     @Composable

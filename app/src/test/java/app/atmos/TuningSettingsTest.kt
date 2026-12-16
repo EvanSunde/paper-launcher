@@ -37,6 +37,19 @@ class TuningSettingsTest {
         assertEquals(0.45f, restored.clockInkTint, 0.0001f)
     }
 
+    @Test fun frostedIconControlsPreserveDefaultsAndRememberEachStrengthIndependently() {
+        val ctx = RuntimeEnvironment.getApplication()
+        val s = SettingsStore(ctx)
+        assertEquals(1f, s.settings.value.dockIconMaterial, 0.001f)
+        assertEquals(1f, s.settings.value.drawerIconMaterial, 0.001f)
+        s.update { it.copy(dockIconGlass = false, dockIconGlassStrength = 0.65f, drawerIconGlassStrength = 0.85f) }
+        val restored = SettingsStore(ctx)
+        assertEquals(0f, restored.settings.value.dockIconMaterial, 0.001f)
+        assertEquals(0.85f, restored.settings.value.drawerIconMaterial, 0.001f)
+        restored.update { it.copy(dockIconGlass = true) }
+        assertEquals(0.65f, restored.settings.value.dockIconMaterial, 0.001f)
+    }
+
     @Test fun hexInputRejectsInvalidOrTransparentColors() {
         assertEquals("#AABBCC", parseDrawerTintHex(" #aabbcc "))
         assertNull(parseDrawerTintHex("#88AABBCC"))

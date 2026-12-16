@@ -5,6 +5,14 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.12.3
+
+Restores the pre-redesign icon glass and clock faces, while keeping Spatial and manual clock layers.
+The new Settings overview groups related controls and lets you search for a setting by name.
+Under Home and dock and Drawer and search you can independently adjust the original frosted
+buttons used by line icons. The dock panel, drawer background, and icon glow remain independent.
+Liquid Glass retains its original finish and lets you tune or disable the existing lit edge.
+
 ## Paper Preview 0.12.1
 
 Long-press the Home clock and choose its actual **Clock layer**: Auto, Front, Behind subject,

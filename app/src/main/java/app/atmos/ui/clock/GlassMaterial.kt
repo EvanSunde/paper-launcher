@@ -9,6 +9,8 @@ data class GlassLook(
     val bleed: Float = 0.72f,
     val fill: Float = 0.48f,
     val respectSubject: Boolean = true,
+    val litEdge: Boolean = true,
+    val edgeStrength: Float = 1f,
 )
 
 class GlassClockSettings private constructor(context: Context) {
@@ -17,6 +19,8 @@ class GlassClockSettings private constructor(context: Context) {
         disk.getFloat("bleed", 0.72f).coerceIn(0f, 1f),
         disk.getFloat("fill", 0.48f).coerceIn(0f, 1f),
         disk.getBoolean("respectSubject", true),
+        disk.getBoolean("litEdge", true),
+        disk.getFloat("edgeStrength", 1f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
     ))
     val look = current.asStateFlow()
 
@@ -24,7 +28,9 @@ class GlassClockSettings private constructor(context: Context) {
         val next = change(current.value)
         current.value = next
         disk.edit().putFloat("bleed", next.bleed).putFloat("fill", next.fill)
-            .putBoolean("respectSubject", next.respectSubject).apply()
+            .putBoolean("respectSubject", next.respectSubject)
+            .putBoolean("litEdge", next.litEdge)
+            .putFloat("edgeStrength", next.edgeStrength.coerceIn(0f, 1f)).apply()
     }
 
     companion object {
@@ -53,6 +59,6 @@ internal fun glassMaterial(look: GlassLook, subject: Float, legibility: Float): 
         pigment = (0.11f + 0.64f * fill + 0.13f * contrast + 0.10f * crowding).coerceAtMost(0.88f),
         colorDetail = 0.62f * bleed * (1f - 0.65f * crowding) * (1f - 0.50f * contrast),
         chromaticRim = 0.27f * bleed * (1f - 0.62f * crowding),
-        gleam = 0.79f - 0.37f * crowding,
+        gleam = if (look.litEdge) (0.79f - 0.37f * crowding) * look.edgeStrength.coerceIn(0f, 1f) else 0f,
     )
 }

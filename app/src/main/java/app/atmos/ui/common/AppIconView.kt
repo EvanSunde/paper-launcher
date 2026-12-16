@@ -55,6 +55,7 @@ fun AppIconView(
     modifier: Modifier = Modifier,
     press: Float = 0f,
     onGlass: Boolean = false,
+    glassAmount: Float = 1f,
 ) {
     val cache = LocalIconCache.current
     val palette = LocalPalette.current
@@ -72,6 +73,9 @@ fun AppIconView(
     // The glow lives *inside* the icon's disc, like light coming from behind the glyph: a soft halo
     // shaped like the glyph itself, and a faint radial light in the disc. Nothing is drawn outside the
     // icon's bounds, so a parent clip can never cut it into a rectangle.
+    // Reuse the existing frosted icon surface, not another highlight or a second wallpaper sample.
+    val frost = if (glassAmount > 0f) Modifier.glass(CircleShape,
+        emphasis = glassAmount * if (onGlass) 0.8f else 1f) else Modifier
     val glow = Modifier.drawWithCache {
         val r = this.size.minDimension / 2f
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
@@ -99,7 +103,7 @@ fun AppIconView(
         val line = i.line
         when {
             settings.iconStyle == IconStyle.Line && line != null -> Box(
-                Modifier.size(size).glass(CircleShape, emphasis = if (onGlass) 0.8f else 1f).then(glow),
+                Modifier.size(size).then(frost).then(glow),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(
@@ -112,7 +116,7 @@ fun AppIconView(
             }
             settings.iconStyle == IconStyle.Line -> Box(
                 // No line source: the original icon sits inside the same glass disc so the set still reads as one family.
-                Modifier.size(size).glass(CircleShape, emphasis = if (onGlass) 0.8f else 1f).then(glow),
+                Modifier.size(size).then(frost).then(glow),
                 contentAlignment = Alignment.Center,
             ) {
                 Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * 0.70f), filterQuality = FilterQuality.Medium)
@@ -133,9 +137,10 @@ fun AppTile(
     modifier: Modifier = Modifier,
     press: Float = 0f,
     onGlass: Boolean = false,
+    glassAmount: Float = 1f,
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        AppIconView(app, iconSize, press = press, onGlass = onGlass)
+        AppIconView(app, iconSize, press = press, onGlass = onGlass, glassAmount = glassAmount)
         if (showLabel) {
             Spacer(Modifier.height(6.dp))
             Text(
