@@ -5,6 +5,10 @@ import androidx.compose.runtime.Immutable
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 
+enum class DrawerSpacing(val label: String, val tilePadding: Int, val sideRoom: Int) {
+    Compact("Compact", 7, 13), Balanced("Balanced", 10, 22), Comfortable("Comfortable", 14, 42)
+}
+enum class SurfaceTone(val label: String) { Wallpaper("Match wallpaper"), Light("Always light"), Dark("Always dark") }
 enum class IconStyle { Line, Original }
 enum class GlowSource { Wallpaper, App, Off }
 enum class ClockMode { Subtle, Balanced, Expressive }
@@ -31,6 +35,7 @@ data class AtmosSettings(
     val glowSource: GlowSource = GlowSource.Wallpaper,
     val glowIntensity: Float = 0.6f,
     val clockMode: ClockMode = ClockMode.Balanced,
+    val animateAppTransitions: Boolean = true,
     val drawerLabels: Boolean = true,
     /** Motion personality: 0.6 calm ... 1.4 lively. Scales spring stiffness. */
     val motionScale: Float = 1f,
@@ -101,7 +106,15 @@ data class AtmosSettings(
     val drawerTintStrength: Float = DEFAULT_DRAWER_TINT,
     val drawerTintColor: String = DEFAULT_DRAWER_COLOR,
     val drawerShowNextUp: Boolean = true,
+    val drawerIconDp: Int = 53,
+    val drawerSpacing: DrawerSpacing = DrawerSpacing.Balanced,
+    val stationSingleColumn: Boolean = false,
+    val drawerFrost: Boolean = true,
     val drawerReactiveGlass: Boolean = true,
+    val stationSurfaceTone: SurfaceTone = SurfaceTone.Wallpaper,
+    val stationGlassDensity: Float = 0.36f,
+    val menuSurfaceTone: SurfaceTone = SurfaceTone.Wallpaper,
+    val menuGlassDensity: Float = 0.54f,
     val clockInkTint: Float = 1f,
     val clockPerspectiveStrength: Float = 0.70f,
 ) {
@@ -117,7 +130,7 @@ class SettingsStore(context: Context) {
 
     fun importJson(o: org.json.JSONObject) {
         val e = prefs.edit().clear()
-        val intKeys = setOf("dockBoost", "dockAppLimit", "dockIconDp")
+        val intKeys = setOf("dockBoost", "dockAppLimit", "dockIconDp", "drawerIconDp")
         o.keys().forEach { k ->
             when (val v = o.get(k)) {
                 is Boolean -> e.putBoolean(k, v)
@@ -146,6 +159,7 @@ class SettingsStore(context: Context) {
         glowSource = enumOr(prefs.getString("glowSource", null), GlowSource.Wallpaper),
         glowIntensity = prefs.getFloat("glowIntensity", 0.6f),
         clockMode = enumOr(prefs.getString("clockMode", null), ClockMode.Balanced),
+        animateAppTransitions = prefs.getBoolean("animateAppTransitions", true),
         drawerLabels = prefs.getBoolean("drawerLabels", true),
         motionScale = prefs.getFloat("motionScale", 1f),
         autoKeyboard = prefs.getBoolean("autoKeyboard", true),
@@ -193,9 +207,17 @@ class SettingsStore(context: Context) {
         drawerTintStrength = prefs.getFloat("drawerTintStrength", DEFAULT_DRAWER_TINT).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_DRAWER_TINT,
         drawerTintColor = parseDrawerTintHex(prefs.getString("drawerTintColor", null).orEmpty()) ?: DEFAULT_DRAWER_COLOR,
         drawerShowNextUp = prefs.getBoolean("drawerShowNextUp", true),
+        drawerIconDp = prefs.getInt("drawerIconDp", 53).coerceIn(36, 84),
+        drawerSpacing = enumOr(prefs.getString("drawerSpacing", null), DrawerSpacing.Balanced),
+        stationSingleColumn = prefs.getBoolean("stationSingleColumn", false),
+        drawerFrost = prefs.getBoolean("drawerFrost", true),
         drawerReactiveGlass = prefs.getBoolean("drawerReactiveGlass", true),
         clockPerspectiveStrength = prefs.getFloat("clockPerspectiveStrength", 0.70f)
             .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.70f,
+        stationSurfaceTone = enumOr(prefs.getString("stationSurfaceTone", null), SurfaceTone.Wallpaper),
+        stationGlassDensity = prefs.getFloat("stationGlassDensity", 0.36f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.36f,
+        menuSurfaceTone = enumOr(prefs.getString("menuSurfaceTone", null), SurfaceTone.Wallpaper),
+        menuGlassDensity = prefs.getFloat("menuGlassDensity", 0.54f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.54f,
         clockInkTint = prefs.getFloat("clockInkTint", 1f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
     )
 
@@ -205,6 +227,7 @@ class SettingsStore(context: Context) {
             .putString("glowSource", s.glowSource.name)
             .putFloat("glowIntensity", s.glowIntensity)
             .putString("clockMode", s.clockMode.name)
+            .putBoolean("animateAppTransitions", s.animateAppTransitions)
             .putBoolean("drawerLabels", s.drawerLabels)
             .putFloat("motionScale", s.motionScale)
             .putBoolean("autoKeyboard", s.autoKeyboard)
@@ -250,8 +273,16 @@ class SettingsStore(context: Context) {
             .putFloat("drawerTintStrength", s.drawerTintStrength.coerceIn(0f, 1f))
             .putString("drawerTintColor", parseDrawerTintHex(s.drawerTintColor) ?: DEFAULT_DRAWER_COLOR)
             .putBoolean("drawerShowNextUp", s.drawerShowNextUp)
+            .putInt("drawerIconDp", s.drawerIconDp.coerceIn(36, 84))
+            .putString("drawerSpacing", s.drawerSpacing.name)
+            .putBoolean("stationSingleColumn", s.stationSingleColumn)
+            .putBoolean("drawerFrost", s.drawerFrost)
             .putBoolean("drawerReactiveGlass", s.drawerReactiveGlass)
             .putFloat("clockPerspectiveStrength", s.clockPerspectiveStrength.coerceIn(0f, 1f))
+            .putString("stationSurfaceTone", s.stationSurfaceTone.name)
+            .putFloat("stationGlassDensity", s.stationGlassDensity)
+            .putString("menuSurfaceTone", s.menuSurfaceTone.name)
+            .putFloat("menuGlassDensity", s.menuGlassDensity)
             .putFloat("clockInkTint", s.clockInkTint.coerceIn(0f, 1f))
             .apply()
     }

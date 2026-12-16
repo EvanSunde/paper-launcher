@@ -100,9 +100,10 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
     }
 
     /** Launches with the system "grow from the icon" animation, starting at [bounds] (window pixels). */
-    fun launch(app: AppEntry, view: View, bounds: Rect?): Boolean {
+    fun launch(app: AppEntry, view: View, bounds: Rect?, revealFromDrawer: Boolean = false): Boolean {
         val opts = bounds?.let {
-            ActivityOptions.makeScaleUpAnimation(view, it.left, it.top, it.width(), it.height()).toBundle()
+            (if (revealFromDrawer) ActivityOptions.makeClipRevealAnimation(view, it.left, it.top, it.width(), it.height())
+            else ActivityOptions.makeScaleUpAnimation(view, it.left, it.top, it.width(), it.height())).toBundle()
         }
         return runCatching { launcherApps.startMainActivity(app.component, app.user, bounds, opts) }.isSuccess
     }

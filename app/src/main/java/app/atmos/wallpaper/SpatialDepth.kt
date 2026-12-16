@@ -65,6 +65,7 @@ enum class SpatialClockMask(val label: String) {
 data class SpatialPreferences(
     val strength: SpatialStrength = SpatialStrength.Balanced,
     val drawerFocus: Boolean = true,
+    val adaptiveClock: Boolean = true,
     val clockMask: SpatialClockMask = SpatialClockMask.Subject,
 )
 class SpatialScene(
@@ -91,15 +92,16 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
     val enabled = _enabled.asStateFlow()
     private val _preferences = MutableStateFlow(SpatialPreferences(
         SpatialStrength.entries.firstOrNull { it.name == settings.getString("strength", null) } ?: SpatialStrength.Balanced,
-        settings.getBoolean("drawerFocus", true),
-        SpatialClockMask.entries.firstOrNull { it.name == settings.getString("clockMask", null) } ?: SpatialClockMask.Subject,
+        drawerFocus = settings.getBoolean("drawerFocus", true),
+        adaptiveClock = settings.getBoolean("adaptiveClock", true),
+        clockMask = SpatialClockMask.entries.firstOrNull { it.name == settings.getString("clockMask", null) } ?: SpatialClockMask.Subject,
     ))
     val preferences = _preferences.asStateFlow()
 
     fun tune(change: (SpatialPreferences) -> SpatialPreferences) {
         val next = change(_preferences.value)
         settings.edit().putString("strength", next.strength.name).putBoolean("drawerFocus", next.drawerFocus)
-            .putString("clockMask", next.clockMask.name).apply()
+            .putBoolean("adaptiveClock", next.adaptiveClock).putString("clockMask", next.clockMask.name).apply()
         _preferences.value = next
     }
 

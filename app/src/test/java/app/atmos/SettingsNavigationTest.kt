@@ -24,7 +24,7 @@ class SettingsNavigationTest {
     @Test fun searchOpensDrawerGlassAndItsSwitchDoesNotChangeDock() {
         compose.onNodeWithText("Find a setting").performTextInput("frosted drawer")
         compose.onNodeWithText("Drawer icon glass").performClick()
-        val drawer = compose.onNodeWithText("Frosted drawer icons")
+        val drawer = compose.onNodeWithText("Wallpaper glass icons")
         drawer.performScrollTo().assertIsOn()
         drawer.performClick()
         drawer.assertIsOff()

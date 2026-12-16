@@ -11,6 +11,7 @@ import app.atmos.ui.clock.DigitAtlas
 import app.atmos.ui.clock.SceneRead
 import app.atmos.wallpaper.SceneProfile
 import app.atmos.wallpaper.SpatialMap
+import app.atmos.data.ClockPositionPrior
 import java.util.WeakHashMap
 import kotlin.math.abs
 import kotlin.math.max
@@ -97,6 +98,7 @@ object ClockPlanner {
         val splitAnywhere: Boolean = true,
         val safeTopPx: Float = 0f,
         val spatial: SpatialMap? = null,
+        val positionPrior: ClockPositionPrior? = null,
     )
 
     private const val C = SceneMaps.C
@@ -109,7 +111,18 @@ object ClockPlanner {
      * road, a dark scene with bright coloured lights, a calm open sky, a big subject) and from the
      * image labels second.
      */
-    fun autoFace(p: SceneProfile, mode: ClockMode, read: SceneRead?, maps: SceneMaps): ClockFace {
+    fun autoFace(p: SceneProfile, mode: ClockMode, read: SceneRead?, maps: SceneMaps, spatial: SpatialMap? = null): ClockFace {
+        if (spatial != null) {
+            val g = ClockDepthGeometry(spatial::near)
+            val sky = g.region(0.12f, 0.08f, 0.76f, 0.24f)
+            val lower = g.region(0.12f, 0.46f, 0.76f, 0.27f)
+            val upperLuma = maps.luma.take(C * R / 3).average()
+            if (mode != ClockMode.Subtle && sky.depth < 0.34f && sky.residual < 0.037f &&
+                lower.depth > sky.depth + 0.23f && upperLuma > 0.22) return ClockFace.Cloud
+            if (mode != ClockMode.Subtle && lower.surface.confidence > 0.55f &&
+                maxOf(kotlin.math.abs(lower.surface.down), kotlin.math.abs(lower.surface.across)) > 0.18f) return ClockFace.Lane
+            return if (mode == ClockMode.Subtle) ClockFace.Glass else ClockFace.Poster
+        }
         val labels = p.labels.map { it.first.lowercase() }
         fun any(vararg k: String) = labels.any { l -> k.any { l.contains(it) } }
         val meanL = maps.luma.average().toFloat()
@@ -280,18 +293,6 @@ object ClockPlanner {
             InkPlan(lightWorst <= darkWorst, (contrastCost * 1.25f).coerceIn(0f, 1f)))
     }
 
-    /** Prefer a consistent depth plane behind the time. This cannot override legibility. */
-    private fun planeCost(inp: Input, x: Float, y: Float, w: Float, h: Float): Float {
-        val map = inp.spatial ?: return 0f
-        var lo = 1f; var hi = 0f; var sum = 0f
-        for (i in 0..2) for (j in 0..2) {
-            val d = map.near((x + w * (i + 0.5f) / 3f) / inp.screenW,
-                (y + h * (j + 0.5f) / 3f) / inp.screenH)
-            lo = min(lo, d); hi = max(hi, d); sum += d
-        }
-        return (hi - lo) * 0.12f + (sum / 9f) * 0.045f
-    }
-
     internal fun allowsOcclusion(loss: Float, upper: Float, lower: Float): Boolean =
         loss <= 0.31f && max(upper, lower) <= 0.59f
 
@@ -303,6 +304,7 @@ object ClockPlanner {
 
     fun plan(inp: Input): ClockPlacement {
         val W = inp.screenW; val H = inp.screenH
+        val geometry = inp.spatial?.let { ClockDepthGeometry(it::near) }
         val margin = 26f * inp.dp
         val top = max(inp.safeTopPx, H * 0.05f)
         val glanceRoom = H * 0.085f
@@ -325,11 +327,25 @@ object ClockPlanner {
         fun consider(x: Float, y: Float, s: Float, depth: Boolean) {
             val w = size.w * s * fitScale; val h = size.h * s * fitScale
             val st = stats(inp, x, y, w, h, ignoreSubject = !depth)
-            var cost = st.legib
+            var cost = st.legib + (geometry?.region(x / W, y / H, w / W, h / H)?.openCost ?: 0f) * (if (depth) 0.45f else 1f)
             cost += if (depth) depthCost(st) else st.subj * 0.9f
-            if (fixedY == null) cost += abs(y / H - 0.1f) * (if (inp.mode == ClockMode.Expressive) 0.18f else 0.3f)
+            if (fixedY == null) {
+                // The waterline can favor a position, but shares the same legibility and bounds checks.
+                val waterline = inp.read?.horizon?.takeIf { face == ClockFace.Water && it in 0.16f..0.67f }
+                if (waterline != null) {
+                    // Aim to put the bulk of the digits in the water, not just touch the horizon.
+                    // At the same time, let a cluttered shore win on legibility when it has to.
+                    val crossing = (waterline * H - y) / h.coerceAtLeast(1f)
+                    cost += (abs(crossing - 0.27f) * 0.78f).coerceAtMost(0.88f)
+                } else {
+                    val target = if (face == ClockFace.Water) 0.53f - 0.28f * h / H else 0.1f
+                    cost += abs(y / H - target) * (if (inp.mode == ClockMode.Expressive) 0.18f else 0.3f)
+                }
+            }
             val bias = if (W - 2 * margin - w < 1f) 0.5f else ((x - margin) / (W - 2 * margin - w)).coerceIn(0f, 1f)
             if (fixedX == null) cost += when { bias < 0.02f -> 0f; abs(bias - 0.5f) < 0.02f -> 0.015f; bias > 0.98f -> 0.03f; else -> 0.05f }
+            if (fixedX == null) inp.positionPrior?.x?.let { cost += abs(bias - it) * 0.035f }
+            if (fixedY == null) inp.positionPrior?.y?.let { cost += abs(y / H - it) * 0.055f }
             if (userScale == null) cost += (1f - s) * 0.45f
             val candidates = shortlist[if (depth) 1 else 0]
             if (candidates.size == 16 && cost >= candidates.last().cost) return
@@ -352,27 +368,28 @@ object ClockPlanner {
         val finalists = shortlist.flatMap { it }.mapNotNull { c ->
             val read = glyphRead(inp, glyphs, c.x, c.y, size.w * c.s * fitScale,
                 size.h * c.s * fitScale, c.depth, face.stacked(inp.mode), face == ClockFace.Board)
-            if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f) + planeCost(inp, c.x, c.y, size.w * c.s * fitScale, size.h * c.s * fitScale), read?.ink)
+            if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f), read?.ink)
         }
         val best = finalists.minByOrNull { it.second }
         val b = best?.first ?: shortlist[0].first()
         val w = size.w * b.s * fitScale; val h = size.h * b.s * fitScale
 
         // Split composition uses independent occlusion and ink for each half.
-        val splitFace = face in setOf(ClockFace.Poster, ClockFace.Monolith, ClockFace.Glass, ClockFace.Outline, ClockFace.Neon, ClockFace.Cloud, ClockFace.Window)
-        val split = if (splitFace && hasSubject && inp.mode != ClockMode.Subtle && fixedX == null && fixedY == null &&
+        val splitFace = face.supportsSplit
+        val split = if (splitFace && (inp.tweak.split == true || ((hasSubject || geometry != null) && inp.mode != ClockMode.Subtle)) && fixedX == null && fixedY == null &&
             inp.tweak.split != false && (inp.splitAuto || inp.tweak.split == true))
-            planSplit(inp, face, glyphs, canDepth, best?.second ?: b.cost, force = inp.tweak.split == true)
+            planSplit(inp, face, glyphs, geometry, canDepth, best?.second ?: b.cost, force = inp.tweak.split == true)
         else null
         val ink = localInk(inp, best?.third ?: inkFor(inp, b.x, b.y, w, h, b.depth), b.x, b.y, w, h, b.depth)
         val bias = if (W - 2 * margin - w < 1f) 0.5f else ((b.x - margin) / (W - 2 * margin - w)).coerceIn(0f, 1f)
         return ClockPlacement(
             y = b.y / H, x = fixedX ?: bias, depth = b.depth && split == null, scale = b.s * fitScale,
             backdropLuma = null, split = split, ink = ink,
+            surface = geometry?.region(b.x / W, b.y / H, w / W, h / H)?.surface?.takeIf { split == null },
         )
     }
 
-    private fun planSplit(inp: Input, face: ClockFace, glyphs: List<FloatArray>, canDepth: Boolean, wholeCost: Float, force: Boolean): SplitPlan? {
+    private fun planSplit(inp: Input, face: ClockFace, glyphs: List<FloatArray>, geometry: ClockDepthGeometry?, canDepth: Boolean, wholeCost: Float, force: Boolean): SplitPlan? {
         val W = inp.screenW; val H = inp.screenH
         val margin = 22f * inp.dp
         val top = max(inp.safeTopPx, H * 0.05f); val bottom = H * 0.80f - H * 0.085f
@@ -385,7 +402,7 @@ object ClockPlanner {
             for (ix in 0..16) for (iy in 0..36) {
                 val x = margin + ix / 16f * (W - 2 * margin - w); val y = top + iy / 36f * (bottom - top - h)
                 val st = stats(inp, x, y, w, h, ignoreSubject = false)
-                val cost = st.legib + st.subj * 0.8f + (1.15f - s) * 0.25f
+                val cost = st.legib + (geometry?.region(x / W, y / H, w / W, h / H)?.openCost ?: 0f) + st.subj * 0.8f + (1.15f - s) * 0.25f
                 cands += P(x, y, s, w, h, cost, cost + depthCost(st) - st.subj * 0.8f)
             }
         }
@@ -399,12 +416,15 @@ object ClockPlanner {
                     val behind = if (canDepth) glyphRead(inp, glyphs, p.x, p.y, p.w, p.h, true, null) else null
                     val useBehind = behind != null && behind.cost < front.cost - 0.035f
                     val winner = if (useBehind) behind!! else front
-                    p.copy(cost = p.cost * 0.28f + winner.cost * 0.62f + planeCost(inp, p.x, p.y, p.w, p.h), behind = useBehind, ink = winner.ink)
+                    p.copy(cost = p.cost * 0.28f + winner.cost * 0.62f, behind = useBehind, ink = winner.ink)
                 }.sortedBy { it.cost }.take(6)
             }
         val sub = inp.profile.subjectFine
         /** How surely the subject stands between two parts: the strongest subject cell the line between them crosses. */
         fun between(a: P, b: P): Float {
+            if (geometry != null) return geometry.divider((a.x + a.w / 2) / W, (a.y + a.h / 2) / H,
+                (b.x + b.w / 2) / W, (b.y + b.h / 2) / H)
+            if (sub.size != C * R) return 0f
             var t = 0f
             for (i in 1..15) {
                 val f = i / 16f

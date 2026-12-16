@@ -5,8 +5,8 @@ import app.atmos.wallpaper.SceneProfile
 
 /**
  * How the clock is made, as if it were part of the photo. "Auto" picks one from what the scene shows:
- * water turns the digits into something seen through the surface, a road or track gets them painted on
- * the ground, mountains and buildings get carved 3D blocks, an open sky gets soft floating digits.
+ * water bends the wallpaper through the digits, inclined surfaces can receive a perspective wrap,
+ * and an open sky can get soft floating digits.
  *
  * The mode (Subtle / Balanced / Expressive) still sets the size and the line layout.
  */
@@ -21,6 +21,8 @@ enum class ClockFace(val label: String, val blurb: String) {
     Neon("Neon", "Glowing tubes for night scenes"),
     Outline("Outline", "Fine lines the subject cuts through"),
     Window("Cutout", "The wallpaper dims; the digits show it at full brightness");
+
+    internal val supportsSplit: Boolean get() = this != Water && this != Lane && this != Board
 
     /** Font for this face in [mode]. */
     fun font(mode: ClockMode): FontSpec = when (this) {

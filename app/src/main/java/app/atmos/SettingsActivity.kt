@@ -47,7 +47,19 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.dynamicDarkColorScheme
+import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.ui.text.font.FontWeight
+import app.atmos.core.color.AtmosPalette
+import app.atmos.core.color.surfaceColors
+import app.atmos.data.SurfaceTone
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -65,6 +77,7 @@ import androidx.lifecycle.lifecycleScope
 import app.atmos.data.ClockMode
 import app.atmos.data.DockAlignment
 import app.atmos.data.DrawerTintMode
+import app.atmos.data.DrawerSpacing
 import app.atmos.data.DEFAULT_DOCK_ICON_DP
 import app.atmos.data.DEFAULT_DRAWER_COLOR
 import app.atmos.data.DEFAULT_DRAWER_TINT
@@ -110,9 +123,23 @@ class SettingsActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         refreshDefault()
         setContent {
-            MaterialTheme(colorScheme = dynamicDarkColorScheme(this)) {
-                Surface(Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.surface) { SettingsScreen() }
-            }
+            val palette by atmos.palette.palette.collectAsStateWithLifecycle()
+            val photo by atmos.wallpapers.scene.collectAsStateWithLifecycle()
+            val wallpaper = photo?.takeIf { atmos.wallpapers.isActive() }?.let { AtmosPalette.from(it.colors) } ?: palette
+            val material = remember(wallpaper) { surfaceColors(wallpaper, SurfaceTone.Wallpaper, 1f) }
+            val ink = material.palette
+            val base = material.veil.copy(alpha = 1f)
+            val card = lerp(base, ink.onGlass, if (ink.isLight) 0.045f else 0.07f)
+            val scheme = if (ink.isLight) lightColorScheme() else darkColorScheme()
+            MaterialTheme(colorScheme = scheme.copy(
+                background = base, onBackground = ink.onGlass, surface = base,
+                surfaceContainer = card, surfaceContainerHigh = lerp(base, ink.onGlass, 0.10f),
+                surfaceVariant = card, primary = ink.accent, onPrimary = base,
+                onSurface = ink.onGlass, onSurfaceVariant = ink.onGlassMuted,
+                primaryContainer = lerp(card, ink.accent, 0.13f), onPrimaryContainer = ink.onGlass,
+                secondaryContainer = lerp(card, ink.accentAlt, 0.12f), onSecondaryContainer = ink.onGlass,
+                tertiary = ink.accentAlt, outline = ink.onGlassMuted, outlineVariant = lerp(card, ink.onGlass, 0.18f),
+            )) { Surface(Modifier.fillMaxSize()) { SettingsScreen(wallpaper) } }
         }
     }
 
@@ -123,15 +150,17 @@ class SettingsActivity : ComponentActivity() {
     }
 
     /** Settings, grouped: a short list of categories, each opening its own page. */
-    private enum class Page(val title: String, val blurb: String) {
-        Clock("Clock", "Style, face, depth and where it sits"),
-        Wallpaper("Wallpaper", "Playlists, how often it changes, Home only"),
-        Look("Look and feel", "Mood, icons, glow, motion"),
-        Home("Home and dock", "Dock size, position and gestures"),
-        Drawer("Drawer and search", "Tint, layout, keyboard and hidden apps"),
-        Notifications("Notifications", "Needs you, VIPs"),
-        Ai("AI", "On the phone, or Claude with your key"),
-        Privacy("Privacy and data", "What Atmos knows, backup"),
+    private enum class Page(val title: String, val blurb: String, val mark: String) {
+        Clock("Clock", "Faces, glass, size and placement", "◷"),
+        Wallpaper("Wallpaper", "Photos, playlists and theme colors", "▧"),
+        Spatial("Spatial depth", "3D motion, layers and depth-guided clock", "◈"),
+        Look("Appearance and motion", "Icons, glow, moods and animations", "✦"),
+        Home("Home and dock", "Suggestions, dock and gestures", "⌂"),
+        Drawer("Drawer and search", "Frost, icon lenses, tint and layout", "▦"),
+        Surfaces("Station and menus", "Backdrop tone and contrast", "◫"),
+        Notifications("Notifications", "Needs you and VIPs", "♢"),
+        Ai("AI", "On-device or your own provider", "◇"),
+        Privacy("Privacy and data", "Learning, export and restore", "◉"),
     }
 
     private data class SettingMatch(val title: String, val page: Page, val section: String?, val terms: String)
@@ -141,7 +170,8 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Perspective wrap", Page.Clock, "Perspective face", "scene wrapping curvature tilt depth angle lane road flat"),
         SettingMatch("Clock color", Page.Clock, "Clock color", "ink tint neutral pigment"),
         SettingMatch("Liquid Glass clock", Page.Clock, "Liquid Glass style", "reflection refraction lens bend wallpaper sheen lit edge bleed fill frosted occlusion"),
-        SettingMatch("Spatial wallpaper depth", Page.Clock, "Spatial (experimental)", "depth anything parallax foreground model layers"),
+        SettingMatch("Submerged clock", Page.Clock, "Submerged style", "water dye density lens refraction aquarium"),
+        SettingMatch("Spatial wallpaper depth", Page.Spatial, null, "depth anything parallax foreground model layers geometry"),
         SettingMatch("Blur behind the subject", Page.Clock, "Depth", "background fog blur portrait foreground subject wallpaper"),
         SettingMatch("Split hours and minutes", Page.Clock, "Split", "split clock two parts digits placement"),
         SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
@@ -154,8 +184,12 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Home gestures", Page.Home, "Gestures", "double tap swipe pinch shortcuts"),
         SettingMatch("Drawer tint and glass", Page.Drawer, "Appearance", "transparent solid custom color background hex"),
         SettingMatch("Drawer icon glass", Page.Drawer, "Drawer icon glass", "frosted drawer icons sheen reflection strength"),
+        SettingMatch("Drawer icon size and spacing", Page.Drawer, "Layout", "larger bigger comfortable compact grid size icon labels rows density"),
         SettingMatch("Drawer layout and suggestions", Page.Drawer, "Layout", "grid list number categories sort next up labels"),
         SettingMatch("Drawer keyboard and clipboard", Page.Drawer, "Search", "auto keyboard open typing paste clipboard"),
+        SettingMatch("Station appearance", Page.Surfaces, "Station", "color contrast wallpaper tint readable panel frosted"),
+        SettingMatch("Long-press menu appearance", Page.Surfaces, "Press and hold", "color contrast popup wallpaper tint shortcuts context menu"),
+        SettingMatch("App and drawer animations", Page.Look, "Glass and motion", "opening closing gesture speed scale reduce motion reduce animations"),
         SettingMatch("Hidden apps", Page.Drawer, "Apps", "hide unhide never suggest exclude"),
         SettingMatch("Notification priority", Page.Notifications, "Needs you", "notification VIP important apps alerts"),
         SettingMatch("AI and providers", Page.Ai, null, "assistant on device local claude key"),
@@ -174,10 +208,11 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SettingsScreen() {
-        var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+    private fun SettingsScreen(wallpaper: AtmosPalette) {
+        val gesturesShortcut = intent.getStringExtra("section") == "gestures"
+        var page by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(if (gesturesShortcut) Page.Home.name else null) }
         var query by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf("") }
-        var anchor by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(null) }
+        var anchor by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<String?>(if (gesturesShortcut) "Gestures" else null) }
         val pg = Page.entries.firstOrNull { it.name == page }
         val focus = LocalFocusManager.current
         fun go(destination: Page, section: String? = null) {
@@ -191,33 +226,29 @@ class SettingsActivity : ComponentActivity() {
             if (query.isNotEmpty()) query = "" else { page = null; anchor = null }
         }
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
-            Surface(color = MaterialTheme.colorScheme.surfaceContainer) {
-                Column(Modifier.padding(horizontal = 16.dp, vertical = 8.dp)) {
-                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                        if (pg != null) {
-                            TextButton(onClick = { focus.clearFocus(); page = null; query = ""; anchor = null }) { Text("‹  Settings") }
-                        } else {
-                            Text("Settings", Modifier.weight(1f).padding(vertical = 8.dp),
-                                style = MaterialTheme.typography.headlineSmall)
-                            Text("Paper Preview", color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            Surface(color = MaterialTheme.colorScheme.surface) {
+                Column(Modifier.padding(horizontal = 20.dp, vertical = 10.dp)) {
+                    if (pg != null) {
+                        TextButton(onClick = { focus.clearFocus(); page = null; query = ""; anchor = null }) { Text("‹  Settings") }
+                        if (query.isBlank()) {
+                            Text(pg.title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.SemiBold)
+                            Text(pg.blurb, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         }
+                    } else {
+                        Text("Paper / Preferences", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelLarge)
+                        Text("Settings", Modifier.padding(top = 2.dp, bottom = 12.dp),
+                            style = MaterialTheme.typography.displaySmall, fontWeight = FontWeight.SemiBold)
                     }
                     OutlinedTextField(
-                        value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text("Find a setting") }, singleLine = true, shape = RoundedCornerShape(18.dp),
+                        value = query, onValueChange = { query = it }, modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
+                        label = { Text("Find a setting") }, singleLine = true, shape = RoundedCornerShape(22.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = { focus.clearFocus() }),
                         trailingIcon = if (query.isNotEmpty()) ({ TextButton(onClick = { query = "" }) { Text("Clear") } }) else null,
                     )
-                    if (pg != null && query.isBlank()) {
-                        Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(7.dp)) {
-                            Page.entries.forEach { destination ->
-                                FilterChip(selected = destination == pg, onClick = { go(destination) },
-                                    label = { Text(destination.title) })
-                            }
-                        }
-                    }
                 }
             }
-            HorizontalDivider()
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             key(page, anchor, query.isNotBlank()) {
                 Column(
                     Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 20.dp, vertical = 16.dp),
@@ -233,12 +264,12 @@ class SettingsActivity : ComponentActivity() {
                     } else if (pg == null) {
                         Overview { go(it) }
                     } else {
-                        Text(pg.title, style = MaterialTheme.typography.headlineMedium)
-                        Text(pg.blurb, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
                         CompositionLocalProvider(sectionTarget provides anchor) {
                             when (pg) {
                                 Page.Clock -> ClockPage()
                                 Page.Wallpaper -> WallpaperPage()
+                                Page.Spatial -> SpatialPage()
+                                Page.Surfaces -> SurfacesPage(wallpaper)
                                 Page.Look -> LookPage()
                                 Page.Home -> HomePage()
                                 Page.Drawer -> DrawerPage()
@@ -255,10 +286,15 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun NavigationRow(title: String, subtitle: String, open: () -> Unit) {
+    private fun NavigationRow(title: String, subtitle: String, mark: String = "·", open: () -> Unit) {
         Surface(onClick = open, shape = RoundedCornerShape(16.dp),
-            color = MaterialTheme.colorScheme.surfaceContainerHigh, modifier = Modifier.fillMaxWidth()) {
-            Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            color = MaterialTheme.colorScheme.surfaceContainer, modifier = Modifier.fillMaxWidth()) {
+            Row(Modifier.heightIn(min = 66.dp).padding(horizontal = 13.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(38.dp).background(MaterialTheme.colorScheme.primaryContainer, RoundedCornerShape(12.dp)),
+                    contentAlignment = Alignment.Center) {
+                    Text(mark, color = MaterialTheme.colorScheme.primary, fontSize = 20.sp)
+                }
+                Spacer(Modifier.size(13.dp))
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                     Text(title, style = MaterialTheme.typography.titleMedium)
                     Text(subtitle, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.bodySmall)
@@ -277,12 +313,12 @@ class SettingsActivity : ComponentActivity() {
         }
         if (!atmos.wallpapers.isActive()) OutlinedButton(onClick = { open(Page.Wallpaper) }, modifier = Modifier.fillMaxWidth()) { Text("Turn on Atmos wallpapers") }
         listOf(
-            "Personalize" to listOf(Page.Clock, Page.Wallpaper, Page.Look),
-            "Use Paper" to listOf(Page.Home, Page.Drawer, Page.Notifications),
-            "Intelligence and data" to listOf(Page.Ai, Page.Privacy),
+            "Customize" to listOf(Page.Clock, Page.Wallpaper, Page.Spatial, Page.Look),
+            "Launcher" to listOf(Page.Home, Page.Drawer, Page.Surfaces),
+            "Notifications and data" to listOf(Page.Notifications, Page.Ai, Page.Privacy),
         ).forEach { (group, entries) ->
             Section(group)
-            entries.forEach { p -> NavigationRow(p.title, p.blurb) { open(p) } }
+            entries.forEach { p -> NavigationRow(p.title, p.blurb, p.mark) { open(p) } }
         }
         val version = remember { runCatching { packageManager.getPackageInfo(packageName, 0).versionName }.getOrNull() }
         version?.let { Hint("Paper Preview · $it") }
@@ -314,25 +350,43 @@ class SettingsActivity : ComponentActivity() {
             glassStore.update { it.copy(respectSubject = v) }
         }
         ClockSheenSettings(glassLook, glassStore)
-        Hint("Applies when you choose Liquid glass, or Auto chooses it. Increase fill for stronger digits or bleed for more local wallpaper color.")
-        TextButton(onClick = { glassStore.update { app.atmos.ui.clock.GlassLook() } }) { Text("Reset Liquid Glass style") }
+        Hint("Increase fill for stronger digits or bleed for more color from the photo. For a true wallpaper lens, use a Paper wallpaper.")
+        TextButton(onClick = { glassStore.update { app.atmos.ui.clock.GlassLook(waterLens = it.waterLens, waterDye = it.waterDye) } }) { Text("Reset Liquid Glass style") }
+        Section("Submerged style")
+        TuningSlider("Water lens strength", glassLook.waterLens, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) { value ->
+            glassStore.update { it.copy(waterLens = value) }
+        }
+        TuningSlider("Color in the water", glassLook.waterDye, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) { value ->
+            glassStore.update { it.copy(waterDye = value) }
+        }
         Section("Depth")
         Toggle("Subject steps in front of the clock", s.depthEffect) { v -> store.update { it.copy(depthEffect = v) } }
         Toggle("Blur the background behind the subject", s.depthBlur, enabled = s.depthEffect) { v -> store.update { it.copy(depthBlur = v) } }
         Toggle("Clock floats as you tilt the phone", s.tiltParallax) { v -> store.update { it.copy(tiltParallax = v) } }
+        Section("Split")
+        Toggle("Split hours and minutes around the subject", s.splitClock) { v -> store.update { it.copy(splitClock = v) } }
+        Toggle("Allow diagonal placement", s.splitAnywhere, enabled = s.splitClock) { v -> store.update { it.copy(splitAnywhere = v) } }
+        Hint("Long-press the home clock for a per-wallpaper override.")
+    }
+
+    @Composable
+    private fun SpatialPage() {
         val spatial = atmos.wallpapers.spatial
         val spatialInstalled by spatial.installed.collectAsStateWithLifecycle()
         val spatialEnabled by spatial.enabled.collectAsStateWithLifecycle()
         val spatialStatus by spatial.status.collectAsStateWithLifecycle()
         val spatialPrefs by spatial.preferences.collectAsStateWithLifecycle()
         val spatialResult by spatial.result.collectAsStateWithLifecycle()
-        Section("Spatial (experimental)")
+        Section("Depth Anything")
         Hint("Optional 27.73 MB model. Paper estimates relative depth on your phone, once per photo and crop. Photos are never uploaded.")
         if (spatialInstalled) {
             Toggle("Spatial wallpaper depth", spatialEnabled) { spatial.enable(it) }
             if (spatialEnabled) {
                 Choice("Spatial movement", app.atmos.wallpaper.SpatialStrength.entries, spatialPrefs.strength, { it.label }) {
                     value -> spatial.tune { it.copy(strength = value) }
+                }
+                Toggle("Use depth to place and shape the clock", spatialPrefs.adaptiveClock) {
+                    value -> spatial.tune { it.copy(adaptiveClock = value) }
                 }
                 Toggle("Soften distant scenery in the drawer", spatialPrefs.drawerFocus) {
                     value -> spatial.tune { it.copy(drawerFocus = value) }
@@ -352,11 +406,50 @@ class SettingsActivity : ComponentActivity() {
             }
         }
         Hint(spatialStatus.label)
-        Section("Split")
-        Toggle("Hours and minutes may part around the subject", s.splitClock) { v -> store.update { it.copy(splitClock = v) } }
-        Toggle("Anywhere on the picture (diagonally too), not only straight above, below or level", s.splitAnywhere, enabled = s.splitClock) { v -> store.update { it.copy(splitAnywhere = v) } }
-        Hint("Per wallpaper, the clock editor's Split button can also force it on or off.")
-        Hint("Depth, faces and colours that read the picture need Atmos wallpapers (see Wallpaper).")
+        Hint("With Auto clock placement, cached depth helps Paper find open surfaces and edges. Manual position still wins. Relative depth is not a 3D reconstruction or object recognition.")
+    }
+
+    @Composable
+    private fun SurfacesPage(wallpaper: AtmosPalette) {
+        val store = atmos.settings
+        val s by store.settings.collectAsStateWithLifecycle()
+        Section("Station")
+        val station = remember(wallpaper, s.stationSurfaceTone, s.stationGlassDensity) {
+            surfaceColors(wallpaper, s.stationSurfaceTone, s.stationGlassDensity)
+        }
+        SurfacePreview("Station", "Your tools and suggestions", station)
+        Choice("Station tone", SurfaceTone.entries, s.stationSurfaceTone, { it.label }) { v -> store.update { it.copy(stationSurfaceTone = v) } }
+        TuningSlider("Station backdrop density", s.stationGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
+            value -> store.update { it.copy(stationGlassDensity = value) }
+        }
+        Toggle("One column for Station cards", s.stationSingleColumn) { v -> store.update { it.copy(stationSingleColumn = v) } }
+        Section("Press and hold")
+        val menu = remember(wallpaper, s.menuSurfaceTone, s.menuGlassDensity) {
+            surfaceColors(wallpaper, s.menuSurfaceTone, s.menuGlassDensity)
+        }
+        SurfacePreview("App shortcuts", "Remove from suggestions", menu)
+        Choice("Menu tone", SurfaceTone.entries, s.menuSurfaceTone, { it.label }) { v -> store.update { it.copy(menuSurfaceTone = v) } }
+        TuningSlider("Menu backdrop density", s.menuGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
+            value -> store.update { it.copy(menuGlassDensity = value) }
+        }
+        Hint("Paper pairs wallpaper tint with readable text. Increase density for less visible wallpaper.")
+        TextButton(onClick = { store.update { it.copy(
+            stationSurfaceTone = SurfaceTone.Wallpaper, stationGlassDensity = 0.36f,
+            menuSurfaceTone = SurfaceTone.Wallpaper, menuGlassDensity = 0.54f,
+        ) } }) { Text("Reset Station and menus") }
+    }
+
+    @Composable
+    private fun SurfacePreview(title: String, body: String, material: app.atmos.core.color.SurfaceColors) {
+        val colors = material.palette
+        Surface(shape = RoundedCornerShape(20.dp), border = BorderStroke(1.dp, colors.glassEdge),
+            color = material.veil.copy(alpha = 1f), contentColor = colors.onGlass, modifier = Modifier.fillMaxWidth()) {
+            Column(Modifier.padding(16.dp)) {
+                Text("Preview", color = colors.accent, style = MaterialTheme.typography.labelMedium)
+                Text(title, style = MaterialTheme.typography.titleLarge)
+                Text(body, color = colors.onGlassMuted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
     }
 
     @Composable
@@ -433,7 +526,11 @@ class SettingsActivity : ComponentActivity() {
         Section("Glass and motion")
         Toggle("Thicker glass in bright sunlight", s.outdoorGlass) { v -> store.update { it.copy(outdoorGlass = v) } }
         Toggle(if (blurSupported) "System blur behind the drawer" else "System blur (not supported on this phone)", s.systemBlur && blurSupported, enabled = blurSupported) { v -> store.update { it.copy(systemBlur = v) } }
-        SliderRow("Personality: calm to lively", s.motionScale, 0.6f..1.4f) { v -> store.update { it.copy(motionScale = v) } }
+        Toggle("App launch and Home return motion", s.animateAppTransitions, enabled = s.motionScale > 0f) { v -> store.update { it.copy(animateAppTransitions = v) } }
+        Choice("Animation speed", listOf(0f, 0.65f, 1f, 1.4f), s.motionScale,
+            { when (it) { 0f -> "Off"; 0.65f -> "Gentle"; 1.4f -> "Quick"; else -> "Balanced" } }) { v ->
+            store.update { it.copy(motionScale = v) }
+        }
     }
 
     @Composable
@@ -473,10 +570,11 @@ class SettingsActivity : ComponentActivity() {
         val store = atmos.settings
         val s by store.settings.collectAsStateWithLifecycle()
         val apps by atmos.apps.apps.collectAsStateWithLifecycle()
-        val labels = apps.associate { it.key to it.label }
+        val labels = remember(apps) { apps.associate { it.key to it.label } }
         Section("Appearance")
-        Toggle("Wallpaper-reactive glass", s.drawerReactiveGlass) { v -> store.update { it.copy(drawerReactiveGlass = v) } }
-        Hint("Turn off for a solid drawer with the same tint.")
+        Toggle("Frosted wallpaper backdrop", s.drawerFrost) { v -> store.update { it.copy(drawerFrost = v) } }
+        Toggle("Light follows drawer motion", s.drawerReactiveGlass, enabled = s.drawerFrost) { v -> store.update { it.copy(drawerReactiveGlass = v) } }
+        Hint("Frost uses the Paper wallpaper. Other wallpapers provide their colors but Android may not expose their pixels.")
         Choice("Tint source", DrawerTintMode.entries, s.drawerTintMode, { it.label }) { v ->
             store.update { it.copy(drawerTintMode = v) }
         }
@@ -508,6 +606,11 @@ class SettingsActivity : ComponentActivity() {
         Section("Drawer icon glass")
         DrawerIconGlassSettings(s, store)
         Section("Layout")
+        TuningSlider("App icon size", s.drawerIconDp.toFloat(), 36f..84f, 23, { "${it.roundToInt()} dp" }) { v ->
+            store.update { it.copy(drawerIconDp = v.roundToInt()) }
+        }
+        Choice("Spacing", DrawerSpacing.entries, s.drawerSpacing, { it.label }) { v -> store.update { it.copy(drawerSpacing = v) } }
+        Hint("Comfortable leaves more room between icons. The grid uses fewer columns when larger icons need space.")
         Choice("View", listOf(false, true), s.drawerList, { if (it) "List" else "Grid" }) { v -> store.update { it.copy(drawerList = v) } }
         Choice("Sort", listOf("az", "used", "new"), s.drawerSort, { when (it) { "used" -> "Most used"; "new" -> "Recently installed"; else -> "A–Z" } }) { v ->
             store.update { it.copy(drawerSort = v) }
@@ -671,19 +774,33 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun <T> Choice(label: String, options: List<T>, selected: T, name: (T) -> String, onPick: (T) -> Unit) {
-        Column(Modifier.padding(vertical = 4.dp)) {
-            Text(label, color = MaterialTheme.colorScheme.onSurface)
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                options.forEach { o -> FilterChip(selected = o == selected, onClick = { onPick(o) }, label = { Text(name(o)) }) }
+        var expanded by remember { mutableStateOf(false) }
+        Box(Modifier.fillMaxWidth()) {
+            Surface(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceContainer, shape = RoundedCornerShape(14.dp)) {
+                Row(Modifier.heightIn(min = 54.dp).padding(horizontal = 14.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text(label, style = MaterialTheme.typography.bodyLarge)
+                        Text(name(selected).ifBlank { "Default" }, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text("⌄", color = MaterialTheme.colorScheme.primary)
+                }
+            }
+            DropdownMenu(expanded, onDismissRequest = { expanded = false }) {
+                options.forEach { o ->
+                    DropdownMenuItem(text = { Text((if (o == selected) "✓  " else "     ") + name(o)) },
+                        onClick = { expanded = false; onPick(o) })
+                }
             }
         }
     }
 
     @Composable
     private fun Toggle(label: String, value: Boolean, enabled: Boolean = true, onChange: (Boolean) -> Unit) {
-        Row(Modifier.fillMaxWidth().toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+        Row(Modifier.fillMaxWidth().heightIn(min = 54.dp).toggleable(value, enabled = enabled, role = Role.Switch, onValueChange = onChange)
             .padding(vertical = 2.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text(label, Modifier.weight(1f), color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+            Text(label, Modifier.weight(1f).padding(end = 12.dp), color = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
             Switch(checked = value, onCheckedChange = null, enabled = enabled)
         }
     }
@@ -702,7 +819,7 @@ class SettingsActivity : ComponentActivity() {
         var pending by remember(value) { mutableStateOf(value.coerceIn(range)) }
         Column {
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(label, color = MaterialTheme.colorScheme.onSurface)
+                Text(label, modifier = Modifier.weight(1f).padding(end = 10.dp), color = MaterialTheme.colorScheme.onSurface)
                 Text(display(pending), color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
             Slider(pending, { pending = it }, valueRange = range, steps = steps, onValueChangeFinished = { onFinished(pending) })

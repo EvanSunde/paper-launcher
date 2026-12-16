@@ -26,6 +26,7 @@ data class ClockPlacement(
     val split: SplitPlan? = null,
     /** Ink read from the pixels behind the digits; null = from [backdropLuma]. */
     val ink: InkPlan? = null,
+    val surface: SpatialClockSurface? = null,
 ) {
     val hasOcclusion: Boolean get() = depth || split?.let { it.hours.behind || it.minutes.behind } == true
 

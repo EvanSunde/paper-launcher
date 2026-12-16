@@ -168,7 +168,7 @@ class GlideMenuState {
 }
 
 @Composable
-fun GlideMenuOverlay(state: GlideMenuState) {
+fun GlideMenuOverlay(state: GlideMenuState, veil: Color = Color.Transparent, danger: Color = Color(0xFFFF7A7A)) {
     // The menu grows out of the point it was opened from and, when it closes, shrinks back into it
     // (the last request is kept on screen until that finishes).
     val live = state.request
@@ -177,7 +177,8 @@ fun GlideMenuOverlay(state: GlideMenuState) {
     val appear = remember { Animatable(0f) }
     val motion = LocalMotionScale.current
     LaunchedEffect(live) {
-        if (live != null) { appear.snapTo(0f); appear.animateTo(1f, spring(0.78f, 520f / motion.coerceAtLeast(0.3f))) }
+        if (motion <= 0f) { appear.snapTo(if (live != null) 1f else 0f); if (live == null) shownReq = null }
+        else if (live != null) { appear.snapTo(0f); appear.animateTo(1f, spring(0.78f, 520f / motion.coerceAtLeast(0.3f))) }
         else if (shownReq != null) { appear.animateTo(0f, spring(1f, 900f)); shownReq = null }
     }
     val req = shownReq ?: return
@@ -226,11 +227,12 @@ fun GlideMenuOverlay(state: GlideMenuState) {
                         }
                         .onGloballyPositioned { state.panel = it.boundsInRoot() }
                         .glass(RoundedCornerShape(26.dp), emphasis = 1.7f)
+                        .background(veil)
                         .padding(vertical = 8.dp),
                 ) {
                     if (req.quick.isNotEmpty() && state.pageTitle == req.title) {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp, vertical = 4.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
-                            req.quick.forEachIndexed { i, item -> QuickButton(state, QUICK + i, item) }
+                            req.quick.forEachIndexed { i, item -> QuickButton(state, QUICK + i, item, danger) }
                         }
                         Box(Modifier.fillMaxWidth().padding(horizontal = 14.dp, vertical = 6.dp).height(0.7.dp).background(palette.glassEdge))
                     }
@@ -252,7 +254,7 @@ fun GlideMenuOverlay(state: GlideMenuState) {
                                     }
                                 }
                             }
-                            items.forEachIndexed { i, item -> MenuRow(state, i, item) }
+                            items.forEachIndexed { i, item -> MenuRow(state, i, item, danger) }
                         }
                     }
                 }
@@ -274,16 +276,16 @@ fun GlideMenuOverlay(state: GlideMenuState) {
 }
 
 @Composable
-private fun MenuRow(state: GlideMenuState, i: Int, item: MenuItem) {
+private fun MenuRow(state: GlideMenuState, i: Int, item: MenuItem, danger: Color) {
     val palette = LocalPalette.current
     val hi = state.highlighted == i
-    val tint = if (item.destructive) Color(0xFFFF7A7A) else palette.onGlass
+    val tint = if (item.destructive) danger else palette.onGlass
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(androidx.compose.animation.animateColorAsState(if (hi) palette.accent.copy(alpha = 0.24f) else palette.accent.copy(alpha = 0f), spring(1f, 1400f), label = "hi").value)
+            .background(androidx.compose.animation.animateColorAsState(if (hi) palette.accent.copy(alpha = 0.12f) else palette.accent.copy(alpha = 0f), spring(1f, 1400f), label = "hi").value)
             .onGloballyPositioned { state.bounds[i] = it.boundsInRoot() }
             .padding(horizontal = 12.dp, vertical = if (item.subtitle != null) 8.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
@@ -301,16 +303,16 @@ private fun MenuRow(state: GlideMenuState, i: Int, item: MenuItem) {
 }
 
 @Composable
-private fun QuickButton(state: GlideMenuState, key: Int, item: MenuItem) {
+private fun QuickButton(state: GlideMenuState, key: Int, item: MenuItem, danger: Color) {
     val palette = LocalPalette.current
     val hi = state.highlighted == key
-    val tint = if (item.destructive) Color(0xFFFF7A7A) else palette.onGlass
+    val tint = if (item.destructive) danger else palette.onGlass
     Column(
         Modifier.width(58.dp).onGloballyPositioned { state.bounds[key] = it.boundsInRoot() }.padding(vertical = 4.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.size(42.dp).clip(CircleShape).background(if (hi) palette.accent.copy(alpha = 0.32f) else palette.glassTint),
+            Modifier.size(42.dp).clip(CircleShape).background(if (hi) palette.accent.copy(alpha = 0.16f) else palette.glassTint),
             contentAlignment = Alignment.Center,
         ) { item.icon?.let { Image(it, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(tint)) } }
         Spacer(Modifier.height(4.dp))

@@ -76,7 +76,7 @@ fun Tile(
         modifier
             .graphicsLayer { val s = 1f - 0.022f * press.value; scaleX = s; scaleY = s }
             .glass(shape, emphasis = 1.3f)
-            .then(if (tint != null) Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(tint.copy(alpha = 0.30f), tint.copy(alpha = 0.08f)))) else Modifier)
+            .then(if (tint != null) Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(tint.copy(alpha = 0.14f), tint.copy(alpha = 0.08f)))) else Modifier)
             .then(
                 if (onTap != null) Modifier.pointerInput(Unit) {
                     detectTapGestures(
@@ -90,7 +90,7 @@ fun Tile(
     ) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             icon?.let {
-                Box(Modifier.size(26.dp).clip(CircleShape).background((accent ?: tint ?: palette.accent).copy(alpha = 0.20f)), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(26.dp).clip(CircleShape).background((accent ?: tint ?: palette.accent).copy(alpha = 0.12f)), contentAlignment = Alignment.Center) {
                     Image(it, null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(accent ?: tint ?: palette.accent))
                 }
                 Spacer(Modifier.width(9.dp))
@@ -143,7 +143,7 @@ fun ActionChip(label: String, icon: ImageVector? = null, strong: Boolean = false
     Row(
         Modifier
             .clip(RoundedCornerShape(50))
-            .background(if (strong) p.accent.copy(alpha = 0.26f) else p.glassTint)
+            .background(if (strong) p.accent.copy(alpha = 0.15f) else p.glassTint)
             .pressable(onTap)
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,

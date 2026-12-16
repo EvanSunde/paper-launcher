@@ -42,9 +42,8 @@ internal fun DockIconGlassSettings(s: AtmosSettings, store: SettingsStore) {
 
 @Composable
 internal fun DrawerIconGlassSettings(s: AtmosSettings, store: SettingsStore) {
-    FinishControl("Frosted drawer icons", "Line icons only. Separate from the drawer background.",
+    FinishControl("Wallpaper glass icons", "Curved wallpaper glass around app icons. Separate from the drawer frost.",
         "Drawer icon glass strength", s.drawerIconGlass, s.drawerIconGlassStrength, MIN_ICON_GLASS..MAX_ICON_GLASS,
-        allowed = s.iconStyle == IconStyle.Line,
         onToggle = { v -> store.update { it.copy(drawerIconGlass = v) } },
         onStrength = { v -> store.update { it.copy(drawerIconGlassStrength = v) } })
 }
@@ -55,7 +54,7 @@ internal fun ClockSheenSettings(look: GlassLook, store: GlassClockSettings) {
         "Refraction strength", look.refractWallpaper, look.refractionStrength, 0f..1f,
         onToggle = { v -> store.update { it.copy(refractWallpaper = v) } },
         onStrength = { v -> store.update { it.copy(refractionStrength = v) } })
-    FinishControl("Lit edge", "The original glint along the Liquid Glass digits.",
+    FinishControl("Lit edge", "Highlights the beveled edges of the Liquid Glass digits.",
         "Lit edge strength", look.litEdge, look.edgeStrength, 0f..1f,
         onToggle = { v -> store.update { it.copy(litEdge = v) } },
         onStrength = { v -> store.update { it.copy(edgeStrength = v) } })

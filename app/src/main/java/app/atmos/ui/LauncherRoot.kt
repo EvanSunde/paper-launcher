@@ -4,6 +4,7 @@ import androidx.compose.ui.unit.dp
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.gestures.Orientation
 import androidx.compose.foundation.gestures.draggable
 import androidx.compose.foundation.gestures.rememberDraggableState
@@ -18,11 +19,13 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.atmos.atmos
 import app.atmos.core.color.AtmosPalette
+import app.atmos.core.color.surfaceColors
 import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.ui.common.GlideMenuOverlay
@@ -110,8 +113,16 @@ fun LauncherRoot(controller: LauncherController) {
     val night = settings.nightDim && isLateNight(now)
     val palette = animatedPalette(if (night) warmed(sourcePalette) else sourcePalette, settings.motionScale)
     val outdoor by rememberOutdoor(settings.outdoorGlass)
+    val homeReturn = remember { Animatable(1f) }
+    val returnEpoch = controller.appReturnEpoch
+    LaunchedEffect(returnEpoch) {
+        if (returnEpoch > 0 && settings.animateAppTransitions && settings.motionScale > 0f && !controller.lowPower) {
+            homeReturn.snapTo(0.977f)
+            homeReturn.animateTo(1f, Springs.Fluid.spec(settings.motionScale, 0.001f))
+        } else homeReturn.snapTo(1f)
+    }
     val backdrop = scene?.takeIf { active }?.let { s ->
-        s.blur?.let { b -> remember(s.profile.id) { Backdrop(b, s.bitmap.width, s.bitmap.height, s.profile.lightSide) } }
+        s.blur?.let { b -> remember(s.bitmap, b) { Backdrop(b, s.bitmap.width, s.bitmap.height, s.profile.lightSide, s.bitmap.asImageBitmap()) } }
     }
 
     // First load, and whenever the app list changes (install, uninstall), refill the dock.
@@ -203,7 +214,7 @@ fun LauncherRoot(controller: LauncherController) {
             val homeFade = Modifier.graphicsLayer {
                 val p = controller.drawerProgress
                 val q = controller.stationProgress
-                val sc = 1f - 0.07f * p - 0.05f * q
+                val sc = (1f - 0.07f * p - 0.05f * q) * homeReturn.value
                 scaleX = sc; scaleY = sc
                 alpha = (1f - p * 1.6f - q * 1.4f).coerceIn(0f, 1f)
                 translationY = -p * 48f
@@ -217,32 +228,45 @@ fun LauncherRoot(controller: LauncherController) {
                     // Home recedes as the drawer arrives: a little smaller, a little higher, then gone.
                     val p = controller.drawerProgress
                     val q = controller.stationProgress
-                    val s = 1f - 0.07f * p - 0.05f * q
+                    val s = (1f - 0.07f * p - 0.05f * q) * homeReturn.value
                     scaleX = s; scaleY = s
                     alpha = (1f - p * 1.6f - q * 1.4f).coerceIn(0f, 1f)
                     translationY = -p * 48f
                     translationX = -q * size.width * 0.22f
                 },
             )
-            // The Station: frosted glass over the wallpaper, sliding in from the right.
-            Box(
-                Modifier
-                    .fillMaxSize()
-                    .offset { if (controller.stationProgress == 0f) IntOffset(100_000, 0) else IntOffset.Zero }
-                    .graphicsLayer {
-                        val q = controller.stationProgress
-                        translationX = (1f - q) * size.width * 0.45f
-                        alpha = (q * 1.3f).coerceIn(0f, 1f)
-                    }
-                    .glass(RectangleShape, emphasis = 1.3f)
-                    .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
-            ) { StationScreen(controller) }
+            // Inner cards use the resolved Station surface instead of resampling unprotected wallpaper.
+            val station = remember(sourcePalette, settings.stationSurfaceTone, settings.stationGlassDensity) {
+                surfaceColors(sourcePalette, settings.stationSurfaceTone, settings.stationGlassDensity)
+            }
+            CompositionLocalProvider(LocalPalette provides station.palette) {
+                Box(
+                    Modifier
+                        .fillMaxSize()
+                        .offset { if (controller.stationProgress == 0f) IntOffset(100_000, 0) else IntOffset.Zero }
+                        .graphicsLayer {
+                            val q = controller.stationProgress
+                            translationX = (1f - q) * size.width * 0.45f
+                            alpha = (q * 1.3f).coerceIn(0f, 1f)
+                        }
+                        .glass(RectangleShape, emphasis = 1.3f)
+                        .background(station.veil)
+                        .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
+                ) {
+                    CompositionLocalProvider(LocalBackdrop provides null) { StationScreen(controller) }
+                }
+            }
             Drawer(controller, apps)
             if (controller.sheet == Sheet.Wallpaper) WallpaperSheet(controller)
             if (controller.sheet == Sheet.Widgets) WidgetPicker(controller)
             controller.pause?.let { MindfulPause(it, onResolve = controller::resolvePause) }
             ClockEditor(controller, liveSetup, homeLayout)
-            GlideMenuOverlay(controller.menu)
+            val menuMaterial = remember(sourcePalette, settings.menuSurfaceTone, settings.menuGlassDensity) {
+                surfaceColors(sourcePalette, settings.menuSurfaceTone, settings.menuGlassDensity)
+            }
+            CompositionLocalProvider(LocalPalette provides menuMaterial.palette) {
+                GlideMenuOverlay(controller.menu, menuMaterial.veil, menuMaterial.danger)
+            }
         }
     }
 }

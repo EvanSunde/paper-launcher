@@ -8,6 +8,13 @@ import kotlinx.coroutines.flow.StateFlow
 import org.json.JSONObject
 import java.io.File
 
+const val AUTOMATIC_CLOCK_FACE = "Auto"
+
+/** null = inherit; explicit "Auto" = follow wallpaper even if the global face is fixed. */
+fun effectiveClockFace(own: String?, global: String): String = own ?: global
+
+data class ClockPositionPrior(val x: Float?, val y: Float?)
+
 enum class ClockAnchor { Top, Middle, Bottom }
 
 enum class ClockLayer(val label: String, val threshold: Float? = null) {
@@ -68,16 +75,22 @@ class ClockCorrections(context: Context) {
     fun tweakFor(p: SceneProfile?): ClockTweak {
         val own = perWallpaper[p?.id ?: NO_SCENE]
         if (own != null) return own.copy(layer = own.layer ?: if (own.depth == false) ClockLayer.Front else globalLayer)
-        if (p == null) return ClockTweak(layer = globalLayer)
-        val ls = lessons[bucket(p)].orEmpty()
-        if (ls.isEmpty()) return ClockTweak(layer = globalLayer)
-        fun <T> vote(sel: (ClockTweak) -> T?): T? = ls.mapNotNull(sel).groupingBy { it }.eachCount().maxByOrNull { it.value }?.key
-        return ClockTweak(
-            anchor = vote { it.anchor }, centered = vote { it.centered },
-            scale = ls.map { it.scale }.average().toFloat(), depth = vote { it.depth },
-            y = ls.mapNotNull { it.y }.takeIf { it.isNotEmpty() }?.average()?.toFloat(),
-            x = ls.mapNotNull { it.x }.takeIf { it.isNotEmpty() }?.average()?.toFloat(),
-            layer = globalLayer,
+        return ClockTweak(layer = globalLayer)
+    }
+
+    @Synchronized
+    fun globalLayer(): ClockLayer = globalLayer
+
+    /** Learned coordinates are a small planner preference, never a manual pin. */
+    @Synchronized
+    fun positionPrior(p: SceneProfile?): ClockPositionPrior? {
+        if (p == null) return null
+        val samples = lessons[bucket(p)].orEmpty()
+        val xs = samples.mapNotNull { it.xBias }
+        val ys = samples.mapNotNull { it.y }
+        return if (xs.isEmpty() && ys.isEmpty()) null else ClockPositionPrior(
+            xs.takeIf { it.isNotEmpty() }?.average()?.toFloat(),
+            ys.takeIf { it.isNotEmpty() }?.average()?.toFloat(),
         )
     }
 
@@ -97,10 +110,12 @@ class ClockCorrections(context: Context) {
     @Synchronized
     fun apply(p: SceneProfile?, change: (ClockTweak) -> ClockTweak) {
         if (p == null) { perWallpaper[NO_SCENE] = change(tweakFor(null)); save(); _version.value++; return }
-        val next = change(perWallpaper[p.id] ?: tweakFor(p))
+        val previous = perWallpaper[p.id] ?: ClockTweak()
+        val next = change(previous)
+        if (next == previous) return
         perWallpaper[p.id] = next
         val list = lessons.getOrPut(bucket(p)) { mutableListOf() }
-        list += next
+        if ((next.xBias != previous.xBias || next.y != previous.y) && (next.xBias != null || next.y != null)) list += next
         while (list.size > 12) list.removeAt(0)
         save(); _version.value++
     }

@@ -1,6 +1,7 @@
 package app.atmos.core.motion
 
-import androidx.compose.animation.core.SpringSpec
+import androidx.compose.animation.core.FiniteAnimationSpec
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.runtime.compositionLocalOf
 import kotlin.math.abs
@@ -18,8 +19,8 @@ enum class Springs(val stiffness: Float, val dampingRatio: Float) {
     /** Color, clock, wallpaper: things that should feel like they drift. */
     Gentle(180f, 0.95f);
 
-    fun <T> spec(motionScale: Float = 1f, visibilityThreshold: T? = null): SpringSpec<T> =
-        spring(dampingRatio = dampingRatio, stiffness = stiffness * motionScale, visibilityThreshold = visibilityThreshold)
+    fun <T> spec(motionScale: Float = 1f, visibilityThreshold: T? = null): FiniteAnimationSpec<T> =
+        if (motionScale <= 0f) snap() else spring(dampingRatio = dampingRatio, stiffness = stiffness * motionScale, visibilityThreshold = visibilityThreshold)
 }
 
 /** Motion personality, provided at the root from settings. */

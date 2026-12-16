@@ -96,6 +96,7 @@ import app.atmos.ui.common.Glyphs
 import app.atmos.ui.common.MenuItem
 import app.atmos.ui.common.MenuRequest
 import app.atmos.ui.glass.LocalPalette
+import app.atmos.ui.common.LocalSettings
 import app.atmos.ui.glass.glass
 import app.atmos.ui.home.rememberMinute
 import app.atmos.ui.theme.Flex
@@ -230,11 +231,12 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
             }
         }
     }
+    val singleColumn = LocalSettings.current.stationSingleColumn
     // Pair consecutive small cards into rows.
     val rows = buildList<List<Card>> {
         var pending: Card? = null
         cards.forEach { c ->
-            if (c.small) { if (pending == null) pending = c else { add(listOf(pending!!, c)); pending = null } }
+            if (c.small && !singleColumn) { if (pending == null) pending = c else { add(listOf(pending!!, c)); pending = null } }
             else { pending?.let { add(listOf(it)); pending = null }; add(listOf(c)) }
         }
         pending?.let { add(listOf(it)) }

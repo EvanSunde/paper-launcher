@@ -17,6 +17,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.animate
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.geometry.Rect
@@ -28,6 +29,7 @@ import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
 import app.atmos.data.ClockAnchor
 import app.atmos.data.ClockMode
+import app.atmos.data.AUTOMATIC_CLOCK_FACE
 import app.atmos.data.ClockLayer
 import app.atmos.data.ChipKind
 import app.atmos.data.ContextSnapshot
@@ -75,22 +77,11 @@ class LauncherController(private val activity: ComponentActivity) {
         private set
     var query by mutableStateOf("")
 
-    private val searchPrefs = activity.getSharedPreferences("atmos_search", android.content.Context.MODE_PRIVATE)
-    /** What you searched for and then used, newest first: offered when you tap the search field. */
-    var recentSearches by mutableStateOf(searchPrefs.getString("recent", "").orEmpty().split('\n').filter { it.isNotBlank() })
+    // Only resuming after a real app launch requests the short launcher-side return motion.
+    var appReturnEpoch by mutableIntStateOf(0)
         private set
+    private var appLaunchPending = false
 
-    fun recordSearch() {
-        val q = query.trim()
-        if (q.length < 2) return
-        recentSearches = (listOf(q) + recentSearches.filter { !it.equals(q, ignoreCase = true) }).take(8)
-        searchPrefs.edit().putString("recent", recentSearches.joinToString("\n")).apply()
-    }
-
-    @androidx.annotation.VisibleForTesting
-    fun recordSearchForTest(q: String) { query = q; recordSearch(); query = "" }
-
-    fun clearRecentSearches() { recentSearches = emptyList(); searchPrefs.edit().remove("recent").apply() }
     var dock by mutableStateOf<List<AppEntry?>>(List(DOCK_SLOTS) { null })
         private set
     var nextUp by mutableStateOf<List<AppEntry>>(emptyList())
@@ -135,6 +126,10 @@ class LauncherController(private val activity: ComponentActivity) {
     private var crossedHalf = false
 
     init {
+        // This field is no longer surfaced or recorded. Remove the obsolete query history on upgrade.
+        activity.getSharedPreferences("atmos_search", android.content.Context.MODE_PRIVATE).let { old ->
+            if (old.contains("recent")) old.edit().remove("recent").apply()
+        }
         menu.onTick = { haptics.tick() }
         menu.onCommit = { haptics.confirm() }
     }
@@ -294,9 +289,10 @@ class LauncherController(private val activity: ComponentActivity) {
             pause = Pause(entry, bounds, fromDock, fromPrediction, opensToday[entry.key] ?: 0)
             return
         }
-        if (!repo.launch(entry, view, bounds?.toAndroid())) return
+        val animateApp = settings.settings.value.let { it.animateAppTransitions && it.motionScale > 0f }
+        if (!repo.launch(entry, view, bounds?.toAndroid()?.takeIf { animateApp }, revealFromDrawer = drawerProgress >= 0.99f && !fromDock)) return
+        appLaunchPending = animateApp
         opensToday[entry.key] = (opensToday[entry.key] ?: 0) + 1
-        if (query.isNotBlank()) recordSearch()
         haptics.confirm()
         usage.recordLaunch(entry.key, features = snapshot.features, acceptedPrediction = fromDock || fromPrediction)
         if (fromDock) {
@@ -427,20 +423,19 @@ class LauncherController(private val activity: ComponentActivity) {
         haptics.longPress()
         val t = app.clockTweaks.tweakFor(setup.profile)
         clockEdit = ClockEdit(
-            face = ClockFace.parse(t.face) ?: ClockFace.parse(settings.settings.value.clockFace),
+            face = ClockFace.parse(t.face),
             mode = settings.settings.value.clockMode, y = t.y, x = t.xBias, scale = t.scale, depth = t.depth, split = t.split,
             layer = t.layer ?: ClockLayer.Auto,
-        )
+        ).also { it.inheritFace = t.face == null }
     }
 
-    fun resetClockEdit(setup: ClockSetup) {
+    fun resetClockEdit() {
         haptics.tick()
         clockEdit?.let { e ->
             e.face = null; e.y = null; e.x = null; e.scale = 1f; e.depth = null; e.split = null
-            e.layer = ClockLayer.Auto; e.layerChanged = true
+            e.inheritFace = true; e.resetRequested = true; e.allWallpapers = false
+            e.layer = app.clockTweaks.globalLayer(); e.layerChanged = false
         }
-        app.clockTweaks.reset(setup.profile)
-        settings.update { it.copy(clockFace = "Auto") }
         DepthReveal.trigger()
     }
 
@@ -451,15 +446,17 @@ class LauncherController(private val activity: ComponentActivity) {
         clockEdit = null
         if (!save) return
         haptics.confirm()
-        settings.update { it.copy(clockMode = e.mode, clockFace = if (e.allWallpapers) e.face?.name ?: "Auto" else it.clockFace) }
+        val face = if (e.inheritFace) null else e.face?.name ?: AUTOMATIC_CLOCK_FACE
+        settings.update { it.copy(clockMode = e.mode, clockFace = if (e.allWallpapers && face != null) face else it.clockFace) }
+        if (e.resetRequested) app.clockTweaks.reset(setup.profile)
         val ownLayer = app.clockTweaks.ownLayer(setup.profile)
-        if (e.allWallpapers) app.clockTweaks.setGlobalLayer(e.layer)
+        if (e.allWallpapers && e.layerChanged) app.clockTweaks.setGlobalLayer(e.layer)
         app.clockTweaks.apply(setup.profile) {
             it.copy(
                 y = e.y, x = e.x, centered = null, scale = e.scale,
                 depth = if (e.allWallpapers || e.layerChanged) null else e.depth,
-                split = e.split, face = if (e.allWallpapers) null else e.face?.name,
-                layer = if (e.allWallpapers) null else if (e.layerChanged) e.layer else ownLayer,
+                split = e.split, face = if (e.allWallpapers) null else face,
+                layer = if (e.layerChanged) e.layer.takeUnless { e.allWallpapers } else ownLayer,
             )
         }
         DepthReveal.trigger()
@@ -607,6 +604,10 @@ class LauncherController(private val activity: ComponentActivity) {
     private var historyJob: Job? = null
 
     fun onResume() {
+        if (appLaunchPending) {
+            appLaunchPending = false
+            if (settings.settings.value.animateAppTransitions) appReturnEpoch++
+        }
         // A dock launch that bounced straight back is probably a mis-tap: enough of them enlarge the dock targets.
         if (settings.settings.value.adaptiveDockSize && lastDockLaunch > 0 && System.currentTimeMillis() - lastDockLaunch < 2_000) {
             settings.update { s ->

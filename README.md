@@ -5,6 +5,21 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.13.0
+
+- Wallpaper optics: a frosted drawer uses one cached wallpaper blur; its line-icon glass uses two
+  small samples for a curved reflective rim. Liquid Glass bends and reflects the actual wallpaper
+  at digit edges. Submerged independently controls its wallpaper lens and tinted water.
+- New Settings uses the launcher palette, searchable sections, regular dropdowns, and Station and
+  menu contrast previews. Drawer icon size and spacing are independent; Station can use wider
+  single-column cards. Drawer focus and app motion controls do not change system theme colors.
+- Cached Depth Anything now guides Auto clock placement around smooth planes and sustained ridges,
+  and Perspective uses the estimated slope where reliable. Manual clock position and layer still
+  take precedence. No model ships in the APK.
+- Search no longer shows a recent-app list. Opening or closing the drawer keeps its scroll position.
+  App launch uses Android's icon-origin reveal where available; return transitions are OS-controlled.
+  Full photo optics require an active Paper wallpaper; other wallpapers can still supply palette colors.
+
 ## Paper Preview 0.12.4
 
 Liquid Glass bends and magnifies the wallpaper inside the digits. Adjust the refraction or

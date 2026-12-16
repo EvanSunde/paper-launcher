@@ -482,6 +482,44 @@ class ScreensTest {
         org.junit.Assert.assertEquals(ClockLayer.Front, saved)
     }
 
+    @Test fun explicitAutoFaceAndCanceledResetPreserveGlobalFace() {
+        val c = setUp(lighthouseDusk(), ClockMode.Expressive, subject = ::lighthouse, face = "Glass")
+        val app = compose.activity.atmos
+        val sc = app.wallpapers.scene.value!!
+        val setup = ClockSetup(sc, sc.profile, ClockFace.Glass, ClockFace.Poster, ClockMode.Expressive,
+            ClockPlacement(0.1f, 0f, false, 1f, null), app.palette.palette.value, null, app.wallpapers.depthStatus.value)
+        compose.runOnUiThread { c.editClock(setup) }
+        compose.onNodeWithText("Use default").assertExists()
+        compose.onNodeWithText("Auto ·", substring = true).performClick()
+        compose.onNodeWithText("Done", substring = false).performClick()
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals("Auto", app.clockTweaks.tweakFor(sc.profile).face)
+            org.junit.Assert.assertEquals("Glass", app.settings.settings.value.clockFace)
+        }
+        compose.runOnUiThread {
+            c.editClock(setup)
+            c.resetClockEdit()
+            c.cancelClockEdit()
+        }
+        compose.runOnIdle {
+            org.junit.Assert.assertEquals("Auto", app.clockTweaks.tweakFor(sc.profile).face)
+            org.junit.Assert.assertEquals("Glass", app.settings.settings.value.clockFace)
+        }
+    }
+
+    @Test fun learnedClockCoordinatesAreNotManualPins() {
+        setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        val app = compose.activity.atmos
+        val source = app.wallpapers.scene.value!!.profile
+        val other = source.copy(id = source.id + "-another-photo")
+        compose.runOnIdle {
+            app.clockTweaks.apply(source) { it.copy(x = 0.74f, y = 0.36f) }
+            org.junit.Assert.assertNull(app.clockTweaks.tweakFor(other).xBias)
+            org.junit.Assert.assertNull(app.clockTweaks.tweakFor(other).y)
+            org.junit.Assert.assertEquals(0.74f, app.clockTweaks.positionPrior(other)!!.x!!, 0.0001f)
+        }
+    }
+
     @Test fun faceCutout() { setUp(lighthouseDusk(), ClockMode.Expressive, scene = true, face = "Window"); shot("35_face_cutout") }
 
     @Test fun splitAroundSubject() {
@@ -526,12 +564,13 @@ class ScreensTest {
 
     @Test fun searchSuggestions() {
         val c = setUp(dusk(), ClockMode.Balanced)
-        compose.runOnUiThread { c.recordSearchForTest("timer 10m"); c.recordSearchForTest("weather"); c.open() }
+        compose.runOnUiThread { c.open() }
         compose.mainClock.advanceTimeBy(1500)
         compose.waitForIdle()
         compose.onNode(androidx.compose.ui.test.hasSetTextAction() and androidx.compose.ui.test.hasImeAction(androidx.compose.ui.text.input.ImeAction.Go)).performClick()
         compose.mainClock.advanceTimeBy(800)
         compose.waitForIdle()
+        compose.onNodeWithText("Recent searches").assertDoesNotExist()
         shot("33_search_suggestions")
     }
 
