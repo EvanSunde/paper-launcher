@@ -1,6 +1,10 @@
 package app.atmos
 
 import app.atmos.data.ClockLayer
+import app.atmos.data.ClockMode
+import app.atmos.data.ClockTweak
+import app.atmos.ui.clock.ClockFace
+import app.atmos.ui.home.ClockLayout
 import app.atmos.ui.home.ClockPlacement
 import app.atmos.ui.home.PartAt
 import app.atmos.ui.home.SplitPlan
@@ -13,6 +17,14 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ClockPlaneTest {
+    @Test fun perspectiveIsNotForcedOntoTheBottomAndStillHonorsManualPosition() {
+        val automatic = ClockLayout.place(null, ClockMode.Balanced, ClockTweak(), false, ClockFace.Lane)
+        assertTrue(automatic.y < 0.25f)
+        val manual = ClockLayout.place(null, ClockMode.Balanced, ClockTweak(y = 0.52f, x = 0.77f), false, ClockFace.Lane)
+        assertEquals(0.52f, manual.y, 0.001f)
+        assertEquals(0.77f, manual.x, 0.001f)
+    }
+
     @Test fun theSameDepthPixelProgressivelyCoversADeeperClock() {
         val sample = 0.63f
         assertEquals(0f, depthPlaneAlpha(sample, ClockLayer.Near.threshold!!), 0.001f)

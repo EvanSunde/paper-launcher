@@ -44,7 +44,7 @@ data class ClockPlacement(
 /**
  * Scores candidate clock positions on the scene profile's 6 x 12 grid. Busy areas cost. With depth on,
  * a partial overlap with the subject is *wanted* in every mode — that is the depth look — as long as no
- * digit loses more than about a third of itself. Faces have homes: Lane on the ground, Cloud in the sky.
+ * digit loses more than about a third of itself. Cloud favors the sky; Perspective can sit anywhere.
  * A position the user dragged the clock to wins outright.
  */
 object ClockLayout {
@@ -53,7 +53,7 @@ object ClockLayout {
 
     /** Clock footprint on the 6 x 12 grid at scale 1 (columns can be fractional). */
     private fun footprint(mode: ClockMode, face: ClockFace): Pair<Float, Int> = when (face) {
-        ClockFace.Lane -> 5.2f to 2
+        ClockFace.Lane -> when (mode) { ClockMode.Subtle -> 2.2f to 1; ClockMode.Balanced -> 3.5f to 2; ClockMode.Expressive -> 5.1f to 3 }
         ClockFace.Board -> when (mode) { ClockMode.Subtle -> 2.8f to 1; ClockMode.Balanced -> 4.2f to 2; ClockMode.Expressive -> 3.2f to 3 }
         else -> when (mode) { ClockMode.Subtle -> 2.2f to 1; ClockMode.Balanced -> 3.4f to 2; ClockMode.Expressive -> 2.6f to 4 }
     }
@@ -61,37 +61,24 @@ object ClockLayout {
     fun place(p: SceneProfile?, mode: ClockMode, tweak: ClockTweak, depthAllowed: Boolean, face: ClockFace = ClockFace.Poster, read: SceneRead? = null): ClockPlacement {
         val (w0, h) = footprint(mode, face)
         val w = (w0 * tweak.scale).coerceAtMost(C - 0.8f)
-        // The scene decides where these faces live: water digits straddle the waterline (the top third
-        // above it), road paint sits where the road is about as wide as the clock, on its middle.
+        // Water digits can straddle an actual waterline. Perspective uses the ordinary
+        // legibility search; road cues steer its optical shape, not its screen position.
         val hFrac = h * tweak.scale / R
-        var sceneY: Float? = null; var sceneX: Float? = null
+        var sceneY: Float? = null
         // Room must stay for the glance line and chips above the dock.
-        val maxY = (0.74f - hFrac * (if (face == ClockFace.Lane) 1.25f else 1f)).coerceAtLeast(0.08f)
+        val maxY = (0.74f - hFrac).coerceAtLeast(0.08f)
         if (face == ClockFace.Water) read?.horizon?.let { hz ->
             val bottom = read.waterBottom ?: 1f
             sceneY = (hz - 0.3f * hFrac).coerceAtMost(bottom - hFrac).coerceAtLeast(hz - 0.75f * hFrac).coerceIn(0.05f, maxY)
         }
-        if (face == ClockFace.Lane) read?.road?.let { road ->
-            val target = w / C * 1.25f
-            val lo = (road.vanishY + 0.06f).coerceAtLeast(0.3f)
-            var bestY = -1f; var bestD = Float.MAX_VALUE
-            var yy = lo; while (yy <= 0.86f) { val d = abs(road.widthAt(yy) - target); if (d < bestD) { bestD = d; bestY = yy }; yy += 0.01f }
-            if (bestY > 0f) {
-                sceneY = (bestY - hFrac * 0.7f).coerceIn(minOf(0.2f, maxY), maxY)
-                val left = 0.4f; val right = (C - 0.4f - w).coerceAtLeast(left)
-                val col = road.centerAt(bestY) * C - w / 2f
-                sceneX = if (right - left < 0.01f) 0.5f else ((col - left) / (right - left)).coerceIn(0f, 1f)
-            }
-        }
-        val tweak = tweak.copy(y = tweak.y ?: sceneY, x = tweak.xBias ?: sceneX)
+        val tweak = tweak.copy(y = tweak.y ?: sceneY)
         val preferredRow = when {
             tweak.anchor == ClockAnchor.Middle -> 3.6f
             tweak.anchor == ClockAnchor.Bottom -> 6.4f
-            face == ClockFace.Lane -> 6.6f
             face == ClockFace.Water -> 6.0f
             else -> 0.6f
         }
-        val (minRow, maxRow) = when (face) { ClockFace.Lane -> 5 to 8; ClockFace.Cloud -> 0 to 4; ClockFace.Water -> 3 to 8; else -> 0 to 7 }
+        val (minRow, maxRow) = when (face) { ClockFace.Cloud -> 0 to 4; ClockFace.Water -> 3 to 8; else -> 0 to 7 }
         val left = 0.4f // the 26 dp side padding, in columns
         val right = (C - 0.4f - w).coerceAtLeast(left)
         fun colOf(bias: Float) = left + bias.coerceIn(0f, 1f) * (right - left)
@@ -128,7 +115,7 @@ object ClockLayout {
                 subj < 0.02f -> 0.14f          // depth possible but the clock sits in the open: a mild cost
                 else -> -0.32f - subj * 0.4f   // tucked partly behind the subject: the look we want
             }
-            val distance = abs(row + 0.5f - preferredRow) * (if (tweak.anchor != null || face == ClockFace.Lane || face == ClockFace.Water) 0.35f else 0.06f)
+            val distance = abs(row + 0.5f - preferredRow) * (if (tweak.anchor != null || face == ClockFace.Water) 0.35f else 0.06f)
             // Resting spots are a little preferred over in-between ones: left, then centered, then right
             // (or centered first for the wide faces), so a calm wallpaper gets a calm, familiar layout.
             val b = biasOf(x)

@@ -251,7 +251,7 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     if (face == ClockFace.Window && scene == null) face = ClockFace.Poster // the cutout needs the picture
     val density = LocalDensity.current
     val win = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
-    val planned = face != ClockFace.Water && face != ClockFace.Lane && profile != null && mapsNow != null && win.width > 0 && win.height > 0
+    val planned = face != ClockFace.Water && profile != null && mapsNow != null && win.width > 0 && win.height > 0
     val safeTop = WindowInsets.statusBars.getTop(density) + with(density) { 20.dp.toPx() }
     val canOcclude = settings.depthEffect &&
         (if (onlyModel) foreground != null else scene?.cutout != null)
@@ -264,7 +264,7 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop, spatial = placementMap,
     )
     val fallback = remember(profile, mode, tweak, canOcclude, face, read, foreground, onlyModel) {
-        ClockLayout.place(profile, mode, tweak, canOcclude, face, read)
+        ClockLayout.place(profile, mode, tweak, canOcclude && face != ClockFace.Lane, face, read)
     }
     // The finger's position previews immediately. Only the settled editor pose runs the glyph search.
     val key = listOf(profile, mode, tweak, canOcclude, face, mapsNow, win, read, safeTop, placementMap, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
@@ -563,7 +563,7 @@ fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMo
         } else Modifier
         val clockY = maxOf(topInset + with(density) { 20.dp.roundToPx() }, (ay * height).toInt())
         var clockH by remember { mutableIntStateOf(0) }
-        val clockBottom = clockY + clockH + if (setup.face == ClockFace.Lane) (clockH * 0.22f).toInt() else 0
+        val clockBottom = clockY + clockH
         androidx.compose.runtime.SideEffect {
             layout.clockBottom = clockBottom
             layout.glanceAlign = when { ax < 0.3f -> 0f; ax > 0.7f -> 1f; else -> 0.5f }
