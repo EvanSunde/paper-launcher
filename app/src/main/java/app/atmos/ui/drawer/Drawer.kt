@@ -370,11 +370,9 @@ private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boo
     val motion = LocalMotionScale.current
     val press = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val settings = LocalSettings.current
     Box(Modifier.fillMaxWidth()) {
         AppTile(
             app = app, iconSize = 53.dp, showLabel = labels, labelColor = palette.onGlass, onGlass = false,
-            reflection = if (settings.drawerReflectiveIcons) settings.drawerIconReflection else 0f,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -431,8 +429,7 @@ private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Bool
             .padding(horizontal = 8.dp, vertical = 7.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        val settings = LocalSettings.current
-        AppIconView(app, 42.dp, reflection = if (settings.drawerReflectiveIcons) settings.drawerIconReflection else 0f)
+        AppIconView(app, 42.dp)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(app.label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 15.5.sp, color = palette.onGlass), maxLines = 1, overflow = TextOverflow.Ellipsis)

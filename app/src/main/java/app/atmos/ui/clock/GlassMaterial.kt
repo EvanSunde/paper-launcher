@@ -9,13 +9,7 @@ data class GlassLook(
     val bleed: Float = 0.72f,
     val fill: Float = 0.48f,
     val respectSubject: Boolean = true,
-    val reflection: Float = DEFAULT_CLOCK_REFLECTION,
-    val reflective: Boolean = true,
-) {
-    val reflectionAmount: Float get() = if (reflective) reflection else 0f
-}
-
-const val DEFAULT_CLOCK_REFLECTION = 0.55f
+)
 
 class GlassClockSettings private constructor(context: Context) {
     private val disk = context.getSharedPreferences("clock_glass", Context.MODE_PRIVATE)
@@ -23,9 +17,6 @@ class GlassClockSettings private constructor(context: Context) {
         disk.getFloat("bleed", 0.72f).coerceIn(0f, 1f),
         disk.getFloat("fill", 0.48f).coerceIn(0f, 1f),
         disk.getBoolean("respectSubject", true),
-        disk.getFloat("reflection", DEFAULT_CLOCK_REFLECTION).takeIf { it.isFinite() }
-            ?.coerceIn(0f, 1f) ?: DEFAULT_CLOCK_REFLECTION,
-        disk.getBoolean("reflective", true),
     ))
     val look = current.asStateFlow()
 
@@ -33,9 +24,7 @@ class GlassClockSettings private constructor(context: Context) {
         val next = change(current.value)
         current.value = next
         disk.edit().putFloat("bleed", next.bleed).putFloat("fill", next.fill)
-            .putBoolean("respectSubject", next.respectSubject)
-            .putFloat("reflection", next.reflection.coerceIn(0f, 1f))
-            .putBoolean("reflective", next.reflective).apply()
+            .putBoolean("respectSubject", next.respectSubject).apply()
     }
 
     companion object {

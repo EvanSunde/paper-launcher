@@ -37,32 +37,6 @@ class TuningSettingsTest {
         assertEquals(0.45f, restored.clockInkTint, 0.0001f)
     }
 
-    @Test fun iconReflectionSettingsAreIndependentAndPersist() {
-        val ctx = RuntimeEnvironment.getApplication()
-        val store = SettingsStore(ctx)
-        store.update { it.copy(dockReflectiveIcons = false, dockIconReflection = 0.7f,
-            drawerReflectiveIcons = true, drawerIconReflection = 0.3f) }
-        val saved = SettingsStore(ctx).settings.value
-        assertFalse(saved.dockReflectiveIcons)
-        assertTrue(saved.drawerReflectiveIcons)
-        assertEquals(0.7f, saved.dockIconReflection, 0.001f)
-        assertEquals(0.3f, saved.drawerIconReflection, 0.001f)
-        store.importJson(JSONObject(store.exportJson().toString()))
-        assertEquals(saved, store.settings.value)
-    }
-
-    @Test fun clockReflectionToggleKeepsIntensityAndIsWrittenToPrefs() {
-        val ctx = RuntimeEnvironment.getApplication()
-        val glass = app.atmos.ui.clock.GlassClockSettings.of(ctx)
-        glass.update { it.copy(reflection = 0.8f, reflective = false) }
-        assertEquals(0f, glass.look.value.reflectionAmount, 0.001f)
-        val disk = ctx.getSharedPreferences("clock_glass", android.content.Context.MODE_PRIVATE)
-        assertFalse(disk.getBoolean("reflective", true))
-        assertEquals(0.8f, disk.getFloat("reflection", 0f), 0.001f)
-        glass.update { it.copy(reflective = true) }
-        assertEquals(0.8f, glass.look.value.reflectionAmount, 0.001f)
-    }
-
     @Test fun hexInputRejectsInvalidOrTransparentColors() {
         assertEquals("#AABBCC", parseDrawerTintHex(" #aabbcc "))
         assertNull(parseDrawerTintHex("#88AABBCC"))

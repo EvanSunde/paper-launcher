@@ -207,11 +207,6 @@ class SettingsActivity : ComponentActivity() {
             display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(bleed = v) } }
         TuningSlider("Ink fill", glassLook.fill, 0f..1f, steps = 19,
             display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(fill = v) } }
-        Toggle("Water reflections", glassLook.reflective) { v -> glassStore.update { it.copy(reflective = v) } }
-        if (glassLook.reflective) {
-            TuningSlider("Reflection strength", glassLook.reflection, 0f..1f, steps = 19,
-                display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(reflection = v) } }
-        }
         Toggle("Keep glass quieter over large subjects", glassLook.respectSubject) { v ->
             glassStore.update { it.copy(respectSubject = v) }
         }
@@ -354,11 +349,6 @@ class SettingsActivity : ComponentActivity() {
             display = { "${it.roundToInt()} dp" }) { v -> store.update { it.copy(dockIconDp = v.roundToInt()) } }
         Toggle("Grow icons after likely mis-taps", s.adaptiveDockSize) { v -> store.update { it.copy(adaptiveDockSize = v) } }
         Toggle("Glass panel behind the dock", s.dockBackground) { v -> store.update { it.copy(dockBackground = v) } }
-        Toggle("Reflective dock icons", s.dockReflectiveIcons) { v -> store.update { it.copy(dockReflectiveIcons = v) } }
-        if (s.dockReflectiveIcons) {
-            TuningSlider("Icon reflection strength", s.dockIconReflection, 0f..1f, steps = 19,
-                display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(dockIconReflection = v) } }
-        }
         if (s.adaptiveDockSize && s.dockBoost > 0) Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Dock icons enlarged by ${s.dockBoost} dp after likely mis-taps", Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
             TextButton(onClick = { store.update { it.copy(dockBoost = 0, mistapScore = 0f) } }) { Text("Reset") }
@@ -381,11 +371,6 @@ class SettingsActivity : ComponentActivity() {
         Section("Appearance")
         Toggle("Wallpaper-reactive glass", s.drawerReactiveGlass) { v -> store.update { it.copy(drawerReactiveGlass = v) } }
         Hint("Turn off for a solid drawer with the same tint.")
-        Toggle("Reflective app icons", s.drawerReflectiveIcons) { v -> store.update { it.copy(drawerReflectiveIcons = v) } }
-        if (s.drawerReflectiveIcons) {
-            TuningSlider("Icon reflection strength", s.drawerIconReflection, 0f..1f, steps = 19,
-                display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(drawerIconReflection = v) } }
-        }
         Choice("Tint source", DrawerTintMode.entries, s.drawerTintMode, { it.label }) { v ->
             store.update { it.copy(drawerTintMode = v) }
         }

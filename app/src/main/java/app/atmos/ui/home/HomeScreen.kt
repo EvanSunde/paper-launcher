@@ -331,9 +331,7 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
     val lift = with(LocalDensity.current) { 14.dp.toPx() }
     val cancelAbove = with(LocalDensity.current) { 64.dp.toPx() }
     var dockSize by remember { mutableStateOf(androidx.compose.ui.unit.IntSize.Zero) }
-    val settings = LocalSettings.current
-    val showPanel = settings.dockBackground
-    val iconReflection = if (settings.dockReflectiveIcons) settings.dockIconReflection else 0f
+    val showPanel = LocalSettings.current.dockBackground
 
     fun indexAt(x: Float): Int {
         var best = -1; var bestD = Float.MAX_VALUE
@@ -447,7 +445,7 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
                 contentAlignment = Alignment.Center,
             ) {
                 val iconSize = iconDp.dp
-                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f, reflection = iconReflection)
+                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f)
                 else Spacer(Modifier.size(iconSize))
             }
         }

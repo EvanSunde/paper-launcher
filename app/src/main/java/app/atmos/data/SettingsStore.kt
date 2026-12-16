@@ -10,7 +10,6 @@ enum class GlowSource { Wallpaper, App, Off }
 enum class ClockMode { Subtle, Balanced, Expressive }
 enum class DockAlignment { Centered, Right }
 enum class DrawerTintMode(val label: String) { Wallpaper("Wallpaper"), Neutral("Neutral"), Custom("Custom") }
-const val DEFAULT_ICON_REFLECTION = 0.55f
 const val DEFAULT_DOCK_ICON_DP = 50
 const val DEFAULT_DRAWER_TINT = 0.55f
 const val DEFAULT_DRAWER_COLOR = "#8B86C8"
@@ -83,10 +82,6 @@ data class AtmosSettings(
     val drawerCategorized: Boolean = false,
     /** The glass panel behind the dock icons; off = icons float on the wallpaper. */
     val dockBackground: Boolean = true,
-    val dockReflectiveIcons: Boolean = true,
-    val dockIconReflection: Float = DEFAULT_ICON_REFLECTION,
-    val drawerReflectiveIcons: Boolean = true,
-    val drawerIconReflection: Float = DEFAULT_ICON_REFLECTION,
     /** Limit, not a target: if fewer predictions qualify, no generic apps fill the gaps. */
     val dockAppLimit: Int = MAX_PREDICTED_DOCK_APPS,
     val dockAlignment: DockAlignment = DockAlignment.Centered,
@@ -172,10 +167,6 @@ class SettingsStore(context: Context) {
         depthBlur = prefs.getBoolean("depthBlur", false),
         drawerCategorized = prefs.getBoolean("drawerCategorized", false),
         dockBackground = prefs.getBoolean("dockBackground", true),
-        dockReflectiveIcons = prefs.getBoolean("dockReflectiveIcons", true),
-        dockIconReflection = iconReflectionPreference("dockIconReflection"),
-        drawerReflectiveIcons = prefs.getBoolean("drawerReflectiveIcons", true),
-        drawerIconReflection = iconReflectionPreference("drawerIconReflection"),
         dockAppLimit = prefs.getInt("dockAppLimit", MAX_PREDICTED_DOCK_APPS).coerceIn(1, MAX_PREDICTED_DOCK_APPS),
         dockAlignment = enumOr(prefs.getString("dockAlignment", null), DockAlignment.Centered),
         dockIconDp = prefs.getInt("dockIconDp", DEFAULT_DOCK_ICON_DP).coerceIn(38, 62),
@@ -187,9 +178,6 @@ class SettingsStore(context: Context) {
         drawerReactiveGlass = prefs.getBoolean("drawerReactiveGlass", true),
         clockInkTint = prefs.getFloat("clockInkTint", 1f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
     )
-
-    private fun iconReflectionPreference(key: String): Float =
-        prefs.getFloat(key, DEFAULT_ICON_REFLECTION).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: DEFAULT_ICON_REFLECTION
 
     private fun write(s: AtmosSettings) {
         prefs.edit()
@@ -230,10 +218,6 @@ class SettingsStore(context: Context) {
             .putBoolean("depthBlur", s.depthBlur)
             .putBoolean("drawerCategorized", s.drawerCategorized)
             .putBoolean("dockBackground", s.dockBackground)
-            .putBoolean("dockReflectiveIcons", s.dockReflectiveIcons)
-            .putFloat("dockIconReflection", s.dockIconReflection.coerceIn(0f, 1f))
-            .putBoolean("drawerReflectiveIcons", s.drawerReflectiveIcons)
-            .putFloat("drawerIconReflection", s.drawerIconReflection.coerceIn(0f, 1f))
             .putInt("dockAppLimit", s.dockAppLimit.coerceIn(1, MAX_PREDICTED_DOCK_APPS))
             .putString("dockAlignment", s.dockAlignment.name)
             .putInt("dockIconDp", s.dockIconDp.coerceIn(38, 62))

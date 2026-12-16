@@ -450,7 +450,7 @@ class ScreensTest {
 
     @Test fun faceMonolith() { setUp(rockDusk(), ClockMode.Expressive, subject = ::rock, sceneLabels = listOf("Rock", "Mountain")); shot("20_face_monolith_auto") }
     @Test fun faceGlass() { setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse, face = "Glass"); shot("21_face_glass") }
-    @Test fun faceWater() { setUp(shore(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Sea", "Beach"), face = "Water"); shot("22_face_water") }
+    @Test fun faceWater() { setUp(shore(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Sea", "Beach")); shot("22_face_water_auto") }
     @Test fun faceLane() { setUp(road(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Road", "Asphalt")); shot("23_face_lane_auto") }
     @Test fun faceBoard() { setUp(dusk(), ClockMode.Balanced, scene = true, face = "Board"); shot("24_face_board") }
     @Test fun faceNeon() { setUp(night(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Night", "City")); shot("25_face_neon_auto") }

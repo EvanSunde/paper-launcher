@@ -5,19 +5,6 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
-## Paper Preview 0.12.2
-
-- **Settings → Home and dock** and **Drawer and search** each have a reflective-icon toggle and
-  strength. A curved highlight sits inside the individual app button without changing the frosted
-  dock or drawer panel, app order, or touch targets.
-- **Settings → Clock → Liquid Glass style** has Water reflections and a strength slider. The
-  wallpaper-colored reflection stays inside the digits and is subdued when the scene calls for dark ink.
-- **Submerged** uses subtle refraction and a narrow waterline instead of dot-like sparkle.
-  **Lane** keeps the scene’s angle and road-marking color, without decorative bars or a sideways wipe.
-- Source builds target `app.atmos.launcher.preview` by default. Use
-  `./gradlew :app:assembleRelease -PpaperGlassTest=true` for the separate **Paper Glass Test**
-  package. Release APKs must be signed before installation. Glass Test does not replace Preview.
-
 ## Paper Preview 0.12.1
 
 Long-press the Home clock and choose its actual **Clock layer**: Auto, Front, Behind subject,

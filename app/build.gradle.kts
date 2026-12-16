@@ -4,20 +4,16 @@ plugins {
     id("org.jetbrains.kotlin.plugin.compose")
 }
 
-val glassTest = providers.gradleProperty("paperGlassTest").map { it == "true" }.getOrElse(false)
-
 android {
     namespace = "app.atmos"
     compileSdk = 36
 
     defaultConfig {
-        applicationId = if (glassTest) "app.atmos.launcher.glasstest" else "app.atmos.launcher.preview"
-        manifestPlaceholders["paperAppLabel"] = if (glassTest) "Paper Glass Test" else "@string/app_name"
-        manifestPlaceholders["paperSettingsLabel"] = if (glassTest) "Paper Glass Test Settings" else "@string/settings_title"
+        applicationId = "app.atmos.launcher.preview"
         minSdk = 31
         targetSdk = 35
-        versionCode = 14
-        versionName = "0.12.2-preview"
+        versionCode = 13
+        versionName = "0.12.1-preview"
         // Use the ARM package for the Realme preview without packaging emulator ABIs.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
