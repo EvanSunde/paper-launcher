@@ -28,6 +28,14 @@ class GlassLookTest {
         assertEquals(stock.colorDetail, off.colorDetail, 0.001f)
     }
 
+    @Test fun refractionCanBeDisabledWithoutLosingItsTuning() {
+        val look = GlassLook(refractionStrength = 0.45f)
+        assertEquals(0.45f, look.refractionAmount, 0.001f)
+        val off = look.copy(refractWallpaper = false)
+        assertEquals(0f, off.refractionAmount, 0.001f)
+        assertEquals(0.45f, off.copy(refractWallpaper = true).refractionAmount, 0.001f)
+    }
+
     @Test fun largeForegroundUsesLessGlareWithoutWeakeningTheDigits() {
         val look = GlassLook(bleed = 1f, fill = 0.4f)
         val detail = glassMaterial(look, 0.1f, 0f)

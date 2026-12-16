@@ -51,6 +51,10 @@ internal fun DrawerIconGlassSettings(s: AtmosSettings, store: SettingsStore) {
 
 @Composable
 internal fun ClockSheenSettings(look: GlassLook, store: GlassClockSettings) {
+    FinishControl("Bend wallpaper through the digits", "Uses the Paper wallpaper. Turn off for the original frosted finish.",
+        "Refraction strength", look.refractWallpaper, look.refractionStrength, 0f..1f,
+        onToggle = { v -> store.update { it.copy(refractWallpaper = v) } },
+        onStrength = { v -> store.update { it.copy(refractionStrength = v) } })
     FinishControl("Lit edge", "The original glint along the Liquid Glass digits.",
         "Lit edge strength", look.litEdge, look.edgeStrength, 0f..1f,
         onToggle = { v -> store.update { it.copy(litEdge = v) } },

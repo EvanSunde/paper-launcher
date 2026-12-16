@@ -579,6 +579,7 @@ fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMo
                 now = now, mode = setup.mode, face = setup.face, scale = asc, ink = ink, stage = setup.stage,
                 tilt = { motion.tilt.value }, reveal = { motion.reveal.floatValue }, revealKey = motion.revealKey.value,
                 lowPower = controller.lowPower, align = ax, maxWidth = clockMaxW, halo = halo, glassLook = setup.glassLook,
+                perspectiveStrength = LocalSettings.current.clockPerspectiveStrength,
                 modifier = Modifier
                     .onSizeChanged { clockH = it.height }
                     .onGloballyPositioned { c -> val b = c.boundsInWindow(); layout.clockRect.set(b.left, b.top, b.right, b.bottom) }
@@ -646,6 +647,7 @@ private fun SplitHomeClock(
                                 revealKey = motion.revealKey.value, lowPower = controller.lowPower,
                                 part = if (index == 0) ClockPart.Hours else ClockPart.Minutes,
                                 halo = at.ink?.halo ?: 0f, maxWidth = maxWidth, glassLook = setup.glassLook,
+                                perspectiveStrength = LocalSettings.current.clockPerspectiveStrength,
                                 modifier = Modifier.offset { IntOffset(x, y) }
                                     .testTag(if (index == 0) "clock-hours" else "clock-minutes")
                                     .onSizeChanged { if (index == 0) hourH = it.height else minuteH = it.height }

@@ -5,6 +5,13 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.12.4
+
+Liquid Glass bends and magnifies the wallpaper inside the digits. Adjust the refraction or
+turn it off in Clock → Liquid Glass style to keep the original frost. Submerged keeps reflections
+soft and close to the waterline. Perspective (formerly Lane) uses scene cues and bounded glyph
+warping to fit a scene, without requiring a road. The original icon finish stays unchanged.
+
 ## Paper Preview 0.12.3
 
 Restores the pre-redesign icon glass and clock faces, while keeping Spatial and manual clock layers.

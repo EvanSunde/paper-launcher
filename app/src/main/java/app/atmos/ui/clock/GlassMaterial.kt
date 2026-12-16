@@ -11,7 +11,12 @@ data class GlassLook(
     val respectSubject: Boolean = true,
     val litEdge: Boolean = true,
     val edgeStrength: Float = 1f,
-)
+    val refractWallpaper: Boolean = true,
+    val refractionStrength: Float = 0.60f,
+) {
+    val refractionAmount: Float
+        get() = if (refractWallpaper) refractionStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.60f else 0f
+}
 
 class GlassClockSettings private constructor(context: Context) {
     private val disk = context.getSharedPreferences("clock_glass", Context.MODE_PRIVATE)
@@ -21,6 +26,8 @@ class GlassClockSettings private constructor(context: Context) {
         disk.getBoolean("respectSubject", true),
         disk.getBoolean("litEdge", true),
         disk.getFloat("edgeStrength", 1f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
+        disk.getBoolean("refractWallpaper", true),
+        disk.getFloat("refractionStrength", 0.60f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.60f,
     ))
     val look = current.asStateFlow()
 
@@ -30,7 +37,9 @@ class GlassClockSettings private constructor(context: Context) {
         disk.edit().putFloat("bleed", next.bleed).putFloat("fill", next.fill)
             .putBoolean("respectSubject", next.respectSubject)
             .putBoolean("litEdge", next.litEdge)
-            .putFloat("edgeStrength", next.edgeStrength.coerceIn(0f, 1f)).apply()
+            .putFloat("edgeStrength", next.edgeStrength.coerceIn(0f, 1f))
+            .putBoolean("refractWallpaper", next.refractWallpaper)
+            .putFloat("refractionStrength", next.refractionStrength.coerceIn(0f, 1f)).apply()
     }
 
     companion object {

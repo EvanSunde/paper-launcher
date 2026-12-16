@@ -137,9 +137,10 @@ class SettingsActivity : ComponentActivity() {
     private data class SettingMatch(val title: String, val page: Page, val section: String?, val terms: String)
 
     private val targets = listOf(
-        SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged lane style"),
+        SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged style"),
+        SettingMatch("Perspective wrap", Page.Clock, "Perspective face", "scene wrapping curvature tilt depth angle lane road flat"),
         SettingMatch("Clock color", Page.Clock, "Clock color", "ink tint neutral pigment"),
-        SettingMatch("Liquid Glass clock", Page.Clock, "Liquid Glass style", "reflection sheen lit edge bleed fill frosted occlusion"),
+        SettingMatch("Liquid Glass clock", Page.Clock, "Liquid Glass style", "reflection refraction lens bend wallpaper sheen lit edge bleed fill frosted occlusion"),
         SettingMatch("Spatial wallpaper depth", Page.Clock, "Spatial (experimental)", "depth anything parallax foreground model layers"),
         SettingMatch("Blur behind the subject", Page.Clock, "Depth", "background fog blur portrait foreground subject wallpaper"),
         SettingMatch("Split hours and minutes", Page.Clock, "Split", "split clock two parts digits placement"),
@@ -294,6 +295,10 @@ class SettingsActivity : ComponentActivity() {
         Hint("Long-press the clock on Home (or pinch) to move it, resize it, split it around the subject and preview faces.")
         Choice("Size", ClockMode.entries, s.clockMode, { it.name }) { v -> store.update { it.copy(clockMode = v) } }
         Choice("Face", listOf("Auto") + app.atmos.ui.clock.ClockFace.entries.map { it.name }, s.clockFace, { n -> app.atmos.ui.clock.ClockFace.parse(n)?.label ?: "Auto (fits the wallpaper)" }) { v -> store.update { it.copy(clockFace = v) } }
+        Section("Perspective face")
+        TuningSlider("Wrap strength", s.clockPerspectiveStrength, 0f..1f, steps = 19,
+            display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(clockPerspectiveStrength = v) } }
+        Hint("Controls how much Perspective bends and tilts. Leave it low for a gentler fit.")
         Section("Clock color")
         TuningSlider("Wallpaper tint in the digits", s.clockInkTint, 0f..1f, steps = 19,
             display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(clockInkTint = v) } }

@@ -33,12 +33,10 @@ import androidx.compose.ui.graphics.ImageShader
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
-import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -110,10 +108,10 @@ fun SceneClock(
     /** 0..1: a soft contrasting glow behind the digits, for when the background alone isn't enough. */
     halo: Float = 0f,
     glassLook: GlassLook = GlassLook(),
+    perspectiveStrength: Float = 0.70f,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
-    val rootView = androidx.compose.ui.platform.LocalView.current.rootView
     val partBoost = if (part != ClockPart.Both && mode == ClockMode.Balanced) 1.25f else 1f
     val sizePx = with(density) { (face.sizeSp(mode) * scale * partBoost).sp.toPx() }
     val spec = face.font(mode)
@@ -150,11 +148,11 @@ fun SceneClock(
         }
     }
 
-    // A short-lived clock for faces that move by themselves (water ripples, a floating cloud): it runs for
+    // A short-lived clock for the floating cloud: it runs for
     // a few seconds after each reveal and then stops, so a resting Home costs nothing.
     var time by remember { mutableFloatStateOf(0f) }
     LaunchedEffect(revealKey, face, lowPower) {
-        if (lowPower || (face != ClockFace.Water && face != ClockFace.Cloud)) return@LaunchedEffect
+        if (lowPower || face != ClockFace.Cloud) return@LaunchedEffect
         val start = withFrameNanos { it }
         while (true) {
             val t = withFrameNanos { (it - start) / 1e9f }
@@ -166,8 +164,15 @@ fun SceneClock(
     val geo = remember(atlas, shown, face, align) { geometry(atlas, shown, face, align) }
     val k = kSize * (maxWidth / (geo.width * kSize).coerceAtLeast(1f)).coerceAtMost(1f)
     val pos = remember { WindowPos() }
-    val water = remember(face, stage?.scene) { if (face == ClockFace.Water) waterShader(stage?.scene) else null }
-    val grain = remember { grainTile() }
+    val glassRefraction = glassLook.refractionAmount.coerceIn(0f, 1f)
+    val lens = remember(face, stage?.scene, glassRefraction > 0f) {
+        when {
+            face == ClockFace.Water -> lensShader(stage?.scene, WATER_AGSL)
+            face == ClockFace.Glass && glassRefraction > 0f -> lensShader(stage?.scene, GLASS_AGSL)
+            else -> null
+        }
+    }
+    val grain = remember(face) { if (face == ClockFace.Lane) grainTile() else null }
     val glass = remember(glassLook, stage?.subjectCoverage, halo) {
         glassMaterial(glassLook, stage?.subjectCoverage ?: 0f, halo)
     }
@@ -177,21 +182,6 @@ fun SceneClock(
     Canvas(
         modifier
             .size(w, h)
-            .then(
-                if (face == ClockFace.Lane) Modifier.graphicsLayer {
-                    // Lay the digits on the ground, the way the road in the picture lies: tipped back as far
-                    // as the road narrows into the distance, and turned the way the road leans.
-                    val road = stage?.read?.road
-                    val sh = rootView.height.coerceAtLeast(1); val sw = rootView.width.coerceAtLeast(1)
-                    val y = ((pos.y + size.height) / sh.coerceAtLeast(1)).coerceIn(0.2f, 1f)
-                    val taper = road?.let { (0.25f / it.widthAt(y).coerceAtLeast(0.08f)).coerceIn(0f, 2.2f) } ?: 1f
-                    rotationX = (44f + 10f * taper).coerceIn(44f, 66f)
-                    val aspect = sh.toFloat() / sw.coerceAtLeast(1)
-                    rotationZ = road?.let { (-Math.toDegrees(kotlin.math.atan((it.lean * aspect).toDouble())).toFloat() * 0.45f).coerceIn(-14f, 14f) } ?: 0f
-                    cameraDistance = 7f * this.density
-                    transformOrigin = TransformOrigin(0.5f, 1f)
-                } else Modifier,
-            )
             .onGloballyPositioned { val p = it.positionInWindow(); pos.x = p.x; pos.y = p.y },
     ) {
         val r = reveal()
@@ -214,10 +204,10 @@ fun SceneClock(
         when (face) {
             ClockFace.Poster -> drawPoster(d, ink, mode)
             ClockFace.Monolith -> drawMonolith(d, ink, tilt(), r, stage?.lightSide ?: 0f, lowPower)
-            ClockFace.Glass -> drawGlass(d, ink, stage, pos, stage?.lightSide ?: 0f, k, glass)
+            ClockFace.Glass -> drawGlass(d, ink, stage, pos, stage?.lightSide ?: 0f, k, glass, lens, glassRefraction)
             ClockFace.Cloud -> drawCloud(d, ink, r, time)
-            ClockFace.Water -> drawWater(d, ink, stage, pos, water, r, time, k, density.density, rootView.height.toFloat())
-            ClockFace.Lane -> drawLane(d, ink, r, grain, stage?.read?.road)
+            ClockFace.Water -> drawWater(d, ink, stage, pos, lens, k, density.density)
+            ClockFace.Lane -> grain?.let { drawPerspective(d, ink, stage, pos, k, it, perspectiveStrength.coerceIn(0f, 1f)) }
             ClockFace.Board -> drawBoard(d, ink, r)
             ClockFace.Neon -> drawNeon(d, ink, r)
             ClockFace.Outline -> drawOutline(d, ink)
@@ -352,7 +342,7 @@ private fun drawMonolith(d: DrawCtx, ink: AtmosPalette, tilt: Offset, r: Float, 
 }
 
 /** Frosted digits filled with the blurred wallpaper behind them, with a lit rim and a shaded rim. */
-private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial) = with(d) {
+private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float) = with(d) {
     val darkInk = ink.isLight
     val opposite = if (darkInk) Color.White else Color.Black
     all(a.soft, opposite, alpha = if (darkInk) 0.18f else 0.25f, dy = a.size * 0.028f)
@@ -364,7 +354,17 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
             // Bleed lets the sharper local colour through while the ink glaze governs readability.
             drawPatch(s, blurredBackground, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcIn, 1f, k = k)
             val scene = stage.sceneImage
-            if (scene != null && stage.blur != null && glass.colorDetail > 0.015f) {
+            if (Build.VERSION.SDK_INT >= 33 && lens != null && scene != null) {
+                lens.alignScene(stage, pos, k)
+                lens.setFloatUniform("lensCenter", g.width * 0.5f, g.height * 0.5f)
+                lens.setFloatUniform("radius", max(g.width * 0.5f, 1f), max(g.height * 0.52f, 1f))
+                lens.setFloatUniform("amplitude", (a.size * k * 0.095f).coerceIn(2f, 16f) * refraction)
+                s.drawRect(ShaderBrush(lens), bounds.topLeft, bounds.size,
+                    alpha = (glass.colorDetail + refraction * 0.62f).coerceIn(0f, 0.85f), blendMode = BlendMode.SrcAtop)
+            } else if (scene != null && refraction > 0f) {
+                drawRefractedPatch(s, scene, stage.screenWidth, stage.screenHeight, Offset(pos.x, pos.y), bounds, k,
+                    refraction, (glass.colorDetail + refraction * 0.62f).coerceIn(0f, 0.85f))
+            } else if (scene != null && stage.blur != null && glass.colorDetail > 0.015f) {
                 drawPatch(s, scene, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcAtop,
                     glass.colorDetail, k = k)
             }
@@ -411,94 +411,96 @@ private fun drawCloud(d: DrawCtx, ink: AtmosPalette, r: Float, time: Float) = wi
     all(a.soft, Color.White, alpha = 0.35f * r, dy = dy - a.size * 0.02f)
 }
 
-/**
- * Digits in the water of *this* picture. Where the picture has a waterline, the digits stand in it: dry
- * and solid above the surface, and below it seen through the water — the picture refracted inside them,
- * broken slightly sideways at the surface, and absorbed toward the water's own deep colour with depth,
- * with a thin bright meniscus where each digit meets the surface. With no waterline (an underwater
- * photo) the whole clock is submerged. On reveal the water rises up the digits.
- */
-private fun drawWater(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, shader: RuntimeShader?, r: Float, time: Float, k: Float, dens: Float, windowH: Float) = with(d) {
+/** Wet depth grades across each digit without a moving fill or detached highlights. */
+private fun drawWater(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, shader: RuntimeShader?, k: Float, dens: Float) = with(d) {
     val read = stage?.read
-    val waterC = read?.water ?: lerp(ink.accent, Color(0xFF2F7F9E), 0.6f)
-    val deep = darker(waterC, 0.3f)
-    val shallow = lighter(waterC, 0.2f)
-    val surface = read?.horizon?.let { hz -> (hz * windowH - pos.y) / k }
-    val level = if (surface == null) bounds.top - 1f else surface + (1f - r) * g.height * 0.6f
-    val top = level.coerceIn(bounds.top, bounds.bottom)
-    val shift = a.size * 0.016f
-
-    if (top > bounds.top) s.clipRect(bounds.left, bounds.top, bounds.right, top) {
-        all(a.soft, Color.Black, alpha = 0.22f, dy = a.size * 0.02f)
-        layer {
-            all(a.fill, Color.White)
-            val dry = ink.onWallpaper
-            s.drawRect(Brush.verticalGradient(listOf(dry, lerp(dry, read?.above ?: dry, 0.18f)), 0f, g.height), bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
-        }
-    }
-    if (top < bounds.bottom) s.clipRect(bounds.left, top, bounds.right, bounds.bottom) {
-        layer {
-            all(a.fill, Color.White, dx = shift)
-            val scene = stage?.scene
-            if (shader != null && scene != null) {
-                shader.setFloatUniform("origin", pos.x, pos.y)
-                shader.setFloatUniform("t", time)
-                shader.setFloatUniform("amp", a.size * 0.016f * (0.6f + (1f - r)))
-                shader.setFloatUniform("tint", waterC.red, waterC.green, waterC.blue)
-                shader.setFloatUniform("level", level)
-                shader.setFloatUniform("span", g.height.coerceAtLeast(1f))
-                s.drawRect(ShaderBrush(shader), bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
-            } else if (stage?.blur != null) {
-                drawPatch(s, stage.blur, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcIn, 1f, shift = Offset(shift * 2f, a.size * 0.02f))
-            } else {
-                s.drawRect(Brush.verticalGradient(listOf(shallow, deep), 0f, g.height), bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
+    val water = read?.water ?: lerp(ink.accent, Color(0xFF367D99), 0.48f)
+    val base = lerp(ink.onWallpaper, water, 0.26f)
+    val contrast = if (ink.isLight) Color.White else Color.Black
+    // An absent/distant horizon should not flatten the face into all-dry or unreadably dark.
+    val position = read?.horizon?.let { (it * (stage?.screenHeight ?: 1) - pos.y) / (k * g.height.coerceAtLeast(1f)) }
+    val fraction = position?.takeIf { it in 0.04f..0.94f }
+    val level = (fraction ?: 0.04f) * g.height
+    val shallow = lerp(base, water, 0.07f)
+    val deep = lerp(base, water, 0.37f)
+    all(a.soft, contrast, alpha = 0.18f, dy = a.size * 0.018f)
+    layer {
+        all(a.fill, Color.White)
+        val fill = Brush.verticalGradient(
+            0f to base, (fraction ?: 0.04f) to shallow, 1f to deep,
+            startY = 0f, endY = g.height.coerceAtLeast(1f),
+        )
+        s.drawRect(fill, bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
+        if (Build.VERSION.SDK_INT >= 33 && shader != null && stage?.scene != null) {
+            shader.alignScene(stage, pos, k)
+            shader.setFloatUniform("level", level)
+            shader.setFloatUniform("span", g.height.coerceAtLeast(1f))
+            shader.setFloatUniform("amplitude", (a.size * k * 0.04f).coerceIn(1.5f, 7f))
+            s.clipRect(bounds.left, if (fraction != null) level else bounds.top, bounds.right, bounds.bottom) {
+                s.drawRect(ShaderBrush(shader), bounds.topLeft, bounds.size, alpha = 0.28f, blendMode = BlendMode.SrcAtop)
             }
-            // Absorption: clear near the surface, the water's deep colour further down.
-            s.drawRect(
-                Brush.verticalGradient(0f to deep.copy(alpha = 0.22f), 1f to deep.copy(alpha = 0.58f), startY = top, endY = bounds.bottom),
-                Offset(bounds.left, top), Size(bounds.width, bounds.bottom - top), blendMode = BlendMode.SrcAtop,
+        } else if (stage != null) {
+            val wetBounds = Rect(bounds.left, if (fraction != null) level else bounds.top, bounds.right, bounds.bottom)
+            stage.sceneImage?.let { photo ->
+                drawRefractedPatch(s, photo, stage.screenWidth, stage.screenHeight, Offset(pos.x, pos.y),
+                    wetBounds, k, 0.44f, 0.28f)
+            }
+        }
+        if (fraction != null) {
+            val thickness = 1.35f * dens / k
+            val ridge = Brush.verticalGradient(
+                listOf(Color.Transparent, lighter(water, 0.68f).copy(alpha = 0.42f), Color.Transparent),
+                level - thickness, level + thickness,
             )
-        }
-        all(a.line, darker(waterC, 0.45f), alpha = 0.3f, dx = shift)
-    }
-    // The meniscus: a thin light line on each digit, right at the surface.
-    if (surface != null && level > bounds.top && level < bounds.bottom) {
-        val band = 2.5f * dens / k
-        s.clipRect(bounds.left, level - band, bounds.right, level + band) {
-            layer(alpha = 0.8f * r) {
-                all(a.fill, Color.White)
-                all(a.fill, Color.White, dx = shift)
-                s.drawRect(lighter(waterC, 0.7f), Offset(bounds.left, level - band), Size(bounds.width, band * 2), blendMode = BlendMode.SrcIn)
-            }
+            s.drawRect(ridge, Offset(bounds.left, level - thickness), Size(bounds.width, thickness * 2f),
+                blendMode = BlendMode.SrcAtop)
         }
     }
+    all(a.line, contrast, alpha = 0.24f)
 }
 
 /**
- * Road paint that belongs to this road: white, or yellow where the road's own lines are yellow, dark on
- * a pale surface; tinted a little by the road's colour and worn by a grain, with lane bars across it.
- * The tilt and turn come from the road itself (see the graphicsLayer above).
+ * A restrained curved projection: the photo's guide sets the direction of recession, but even
+ * without a road the silhouette wraps. Digits shrink inward from the original layout footprint.
  */
-private fun drawLane(d: DrawCtx, ink: AtmosPalette, r: Float, grain: ImageBitmap, road: SceneRead.Road?) = with(d) {
-    val surface = road?.color
-    val pale = surface != null && surface.luminance() > 0.6f
-    val base = when {
-        pale -> Color(0xFF26282C)
-        road?.yellowPaint == true -> Color(0xFFF2C94C)
-        else -> Color(0xFFF5F2EA)
-    }
-    val paint = if (surface != null) lerp(base, surface, 0.12f) else lerp(base, ink.accent, 0.10f)
-    val wipe = (r * 1.15f).coerceIn(0f, 1f)
-    s.clipRect(left = -a.size, top = -a.size * 2, right = -a.size + (g.width + a.size * 2) * wipe, bottom = g.height + a.size) {
-        layer(alpha = 0.9f) {
-            val bar = a.capHeight * 0.045f
-            s.drawRect(Color.White, Offset(-g.width * 0.35f, -a.capHeight * 0.16f), Size(g.width * 1.7f, bar))
-            s.drawRect(Color.White, Offset(-g.width * 0.35f, g.height + a.capHeight * 0.11f), Size(g.width * 1.7f, bar))
-            all(a.fill, Color.White)
-            s.drawRect(paint, bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
-            s.drawRect(ShaderBrush(ImageShader(grain, TileMode.Repeated, TileMode.Repeated)), bounds.topLeft, bounds.size, blendMode = BlendMode.DstIn)
+private fun drawPerspective(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, k: Float, grain: ImageBitmap, strength: Float) = with(d) {
+    val read = stage?.read
+    val road = read?.road
+    val light = stage?.lightSide ?: 0f
+    val lean = (road?.lean?.times(2.2f) ?: (light * 0.46f + 0.25f)).coerceIn(-0.7f, 0.7f)
+    val anchor = read?.horizon ?: 0.47f
+    val y = stage?.let { (pos.y + g.height * k * 0.5f) / it.screenHeight.coerceAtLeast(1) } ?: 0.5f
+    val turn = (y - anchor).coerceIn(-0.55f, 0.55f)
+    val curve = 0.048f + (kotlin.math.abs(turn) * 0.065f)
+    val width = g.width.coerceAtLeast(1f)
+    val height = a.capHeight
+    val sceneTone = road?.color ?: read?.above ?: ink.accent
+    val paint = lerp(ink.onWallpaper, sceneTone, 0.12f)
+    val shadow = if (ink.isLight) Color.White else Color.Black
+    fun projected(draw: (Char, Float, Float, Float, Float, Float) -> Unit) {
+        each { c, x, baseline, alpha, dy, _ ->
+            val cx = x + a.advance(c) * 0.5f
+            val u = (2f * cx / width - 1f).coerceIn(-1f, 1f)
+            val towards = u * lean
+            val foreshorten = (0.96f - 0.092f * kotlin.math.abs(u) + 0.095f * towards).coerceIn(0.80f, 0.98f)
+            val arc = (u * u * curve + towards * (0.055f + 0.035f * kotlin.math.abs(turn))) * height
+            val pivot = Offset(cx, baseline - height * 0.43f)
+            s.withTransform({
+                translate(top = (arc - height * 0.045f) * strength)
+                rotate((4.8f * u + lean * 3f) * strength * (if (turn < -0.16f) -1f else 1f), pivot)
+                scale(1f - (0.02f + 0.075f * kotlin.math.abs(u)) * strength, 1f + (foreshorten - 1f) * strength, pivot)
+            }) { draw(c, x, baseline, alpha, dy, towards) }
         }
     }
+    layer {
+        projected { c, x, base, alpha, dy, towards ->
+            glyph(a.fill, c, x, base, lerp(paint, sceneTone, (0.08f - towards * 0.06f).coerceIn(0f, 0.14f)),
+                alpha = alpha, dy = dy)
+        }
+        s.drawRect(ShaderBrush(ImageShader(grain, TileMode.Repeated, TileMode.Repeated)),
+            bounds.topLeft, bounds.size, blendMode = BlendMode.SrcAtop)
+    }
+    projected { c, x, base, alpha, dy, _ -> glyph(a.line, c, x, base, shadow, alpha = alpha * 0.20f, dy = dy) }
 }
 
 /**
@@ -599,39 +601,95 @@ private fun drawPatch(s: DrawScope, img: ImageBitmap, screenW: Int, screenH: Int
     )
 }
 
-private const val WATER_AGSL = """
+/**
+ * Hardware-independent lens. Seven clipped bands sample one wallpaper texture inside the existing
+ * digit mask. Variable magnification keeps the optical effect if runtime shaders are unavailable.
+ */
+internal fun drawRefractedPatch(
+    scope: DrawScope, image: ImageBitmap, screenW: Int, screenH: Int, origin: Offset, area: Rect,
+    pixelScale: Float, amount: Float, alpha: Float,
+) = with(scope) {
+    if (area.width <= 0f || area.height <= 0f || amount <= 0f || alpha <= 0f || pixelScale <= 0f) return@with
+    val dstOffset = IntOffset((-origin.x / pixelScale).roundToInt(), (-origin.y / pixelScale).roundToInt())
+    val dstSize = IntSize((screenW / pixelScale).roundToInt().coerceAtLeast(1), (screenH / pixelScale).roundToInt().coerceAtLeast(1))
+    val bandCount = 7
+    val strength = amount.coerceIn(0f, 1f)
+    for (row in 0 until bandCount) {
+        val t = 2f * (row + 0.5f) / bandCount - 1f
+        val top = area.top + area.height * row / bandCount
+        val bottom = area.top + area.height * (row + 1) / bandCount
+        val bend = 1f - t * t * 0.68f
+        clipRect(area.left, top, area.right, bottom) {
+            withTransform({
+                scale(1f + 0.16f * strength * bend, 1f + 0.09f * strength, pivot = area.center)
+                translate(left = t * t * strength * area.height * 0.023f)
+            }) {
+                drawImage(image, IntOffset.Zero, IntSize(image.width, image.height), dstOffset, dstSize,
+                    alpha = alpha, filterQuality = FilterQuality.Low, blendMode = BlendMode.SrcAtop)
+            }
+        }
+    }
+}
+
+// All input coordinates are in the cropped Paper scene; the base sample is exactly under the digit.
+private const val LENS_COORDINATES = """
 uniform shader wall;
 uniform float2 origin;
-uniform float t;
-uniform float amp;
-uniform float3 tint;
-uniform float level;
-uniform float span;
+uniform float2 textureScale;
+uniform float pixelScale;
+uniform float amplitude;
+"""
+
+private const val GLASS_AGSL = LENS_COORDINATES + """
+uniform float2 lensCenter;
+uniform float2 radius;
 half4 main(float2 p) {
-    float2 q = p + origin;
-    float depth = clamp((p.y - level) / span, 0.0, 1.0);
-    // Gentle, slow refraction that grows with depth; caustics only near the surface.
-    float2 d = float2(sin(q.y * 0.045 + t * 1.5) + 0.5 * sin(q.x * 0.031 - t * 1.1),
-                      0.6 * cos(q.x * 0.038 + t * 1.2)) * amp * (0.5 + depth);
-    half4 c = wall.eval(q + d);
-    float k = sin((q.x + q.y) * 0.05 + t * 1.6) * sin((q.x - q.y) * 0.043 - t * 1.2) + 0.3 * sin(q.x * 0.11 + t * 2.1);
-    float caustic = pow(max(k, 0.0), 6.0) * (1.0 - depth) * 0.22;
-    half3 col = mix(c.rgb, c.rgb * half3(tint) * 1.7, 0.4 + 0.3 * depth);
-    return half4(col + half3(caustic), 1.0);
+    float2 relative = clamp((p - lensCenter) / radius, float2(-1.0), float2(1.0));
+    // Reverse radial field: pulls neighboring features toward center, stronger toward the bevel.
+    float bend = 0.25 + 0.75 * min(dot(relative, relative) * 0.67, 1.0);
+    float2 q = origin + p * pixelScale - relative * (bend * amplitude);
+    return wall.eval(q * textureScale);
 }
 """
 
-private fun waterShader(scene: android.graphics.Bitmap?): RuntimeShader? {
+private const val WATER_AGSL = LENS_COORDINATES + """
+uniform float level;
+uniform float span;
+half4 main(float2 p) {
+    float depth = clamp((p.y - level) / span, 0.0, 1.0);
+    float2 q = origin + p * pixelScale;
+    // Broad, stable waves bend the sampled image, with no synthetic glints or moving noise.
+    float2 shift = float2(sin(q.y * 0.031 + sin(q.x * 0.012) * 0.6),
+                          0.43 * sin(q.x * 0.022 + q.y * 0.010));
+    return wall.eval((q + shift * amplitude * (0.58 + 0.42 * depth)) * textureScale);
+}
+"""
+
+@androidx.annotation.RequiresApi(33)
+private fun RuntimeShader.alignScene(stage: ClockStage, pos: WindowPos, k: Float) {
+    val scene = stage.scene ?: return
+    setFloatUniform("origin", pos.x, pos.y)
+    setFloatUniform("textureScale", scene.width.toFloat() / stage.screenWidth.coerceAtLeast(1),
+        scene.height.toFloat() / stage.screenHeight.coerceAtLeast(1))
+    setFloatUniform("pixelScale", k)
+}
+
+private fun lensShader(scene: android.graphics.Bitmap?, program: String): RuntimeShader? {
     if (scene == null || Build.VERSION.SDK_INT < 33) return null
     return runCatching {
-        RuntimeShader(WATER_AGSL).apply { setInputShader("wall", BitmapShader(scene, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)) }
+        val wall = BitmapShader(scene, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+        wall.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
+        RuntimeShader(program).apply { setInputShader("wall", wall) }
     }.getOrNull()
 }
 
-/** A small tile of paint wear: mostly opaque with random lighter specks. */
+/** Stable, balanced light and dark pigment particles. No alpha holes in the paint. */
 private fun grainTile(): ImageBitmap {
     val n = 96
     val rnd = java.util.Random(7)
-    val px = IntArray(n * n) { (((200 + rnd.nextInt(56)) shl 24) or 0xFFFFFF).let { v -> if (rnd.nextInt(40) == 0) (90 shl 24) or 0xFFFFFF else v } }
+    val px = IntArray(n * n) {
+        val tone = if (rnd.nextBoolean()) 0xFFFFFF else 0
+        (rnd.nextInt(15) shl 24) or tone
+    }
     return android.graphics.Bitmap.createBitmap(px, n, n, android.graphics.Bitmap.Config.ARGB_8888).asImageBitmap()
 }

@@ -103,6 +103,7 @@ data class AtmosSettings(
     val drawerShowNextUp: Boolean = true,
     val drawerReactiveGlass: Boolean = true,
     val clockInkTint: Float = 1f,
+    val clockPerspectiveStrength: Float = 0.70f,
 ) {
     val dockIconMaterial: Float get() = iconGlassAmount(dockIconGlass, dockIconGlassStrength)
     val drawerIconMaterial: Float get() = iconGlassAmount(drawerIconGlass, drawerIconGlassStrength)
@@ -193,6 +194,8 @@ class SettingsStore(context: Context) {
         drawerTintColor = parseDrawerTintHex(prefs.getString("drawerTintColor", null).orEmpty()) ?: DEFAULT_DRAWER_COLOR,
         drawerShowNextUp = prefs.getBoolean("drawerShowNextUp", true),
         drawerReactiveGlass = prefs.getBoolean("drawerReactiveGlass", true),
+        clockPerspectiveStrength = prefs.getFloat("clockPerspectiveStrength", 0.70f)
+            .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.70f,
         clockInkTint = prefs.getFloat("clockInkTint", 1f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
     )
 
@@ -248,6 +251,7 @@ class SettingsStore(context: Context) {
             .putString("drawerTintColor", parseDrawerTintHex(s.drawerTintColor) ?: DEFAULT_DRAWER_COLOR)
             .putBoolean("drawerShowNextUp", s.drawerShowNextUp)
             .putBoolean("drawerReactiveGlass", s.drawerReactiveGlass)
+            .putFloat("clockPerspectiveStrength", s.clockPerspectiveStrength.coerceIn(0f, 1f))
             .putFloat("clockInkTint", s.clockInkTint.coerceIn(0f, 1f))
             .apply()
     }

@@ -13,10 +13,10 @@ import app.atmos.wallpaper.SceneProfile
 enum class ClockFace(val label: String, val blurb: String) {
     Poster("Poster", "Tall solid digits; the subject steps in front"),
     Monolith("Monolith", "Carved 3D blocks that turn as you tilt"),
-    Glass("Liquid glass", "Frosted digits made of the wallpaper itself"),
+    Glass("Liquid glass", "Digits bend light from the wallpaper"),
     Cloud("Cloud", "Soft digits floating in the sky"),
-    Water("Submerged", "Digits under a rippling surface"),
-    Lane("Lane", "Painted on the ground, in perspective"),
+    Water("Submerged", "Soft refraction below the waterline"),
+    Lane("Perspective", "Wraps the time around the scene’s perspective"),
     Board("Flip board", "Split-flap tiles lined up like a departures board"),
     Neon("Neon", "Glowing tubes for night scenes"),
     Outline("Outline", "Fine lines the subject cuts through"),
@@ -44,7 +44,7 @@ enum class ClockFace(val label: String, val blurb: String) {
     fun sizeSp(mode: ClockMode): Float {
         val base = when (mode) { ClockMode.Subtle -> 64f; ClockMode.Balanced -> 108f; ClockMode.Expressive -> 176f }
         return when (this) {
-            Lane -> base * 1.55f // the ground tilt squashes it back down
+            Lane -> base * 1.05f // compensate for mild foreshortening
             Board -> base * 0.78f // tiles add their own frame
             Cloud -> base * 0.95f
             Window -> base * 1.08f
