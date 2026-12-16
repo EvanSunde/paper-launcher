@@ -5,6 +5,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.WeakHashMap
 
+enum class WaterlineMode { Auto, Manual, Hidden }
+
 data class GlassLook(
     val bleed: Float = 0.72f,
     val fill: Float = 0.48f,
@@ -15,6 +17,11 @@ data class GlassLook(
     val refractionStrength: Float = 0.70f,
     val waterLens: Float = 0.66f,
     val waterDye: Float = 0.58f,
+    val waterTint: Int = 0,
+    val waterDepth: Float = 0.60f,
+    val waterlineMode: WaterlineMode = WaterlineMode.Auto,
+    val waterlinePosition: Float = 0.50f,
+    val reflection: Float = 0.65f,
 ) {
     val refractionAmount: Float
         get() = if (refractWallpaper) refractionStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.60f else 0f
@@ -32,8 +39,62 @@ class GlassClockSettings private constructor(context: Context) {
         disk.getFloat("refractionStrength", 0.70f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.70f,
         disk.getFloat("waterLens", 0.66f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.66f,
         disk.getFloat("waterDye", 0.58f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.58f,
+        disk.getInt("waterTint", 0), disk.getFloat("waterDepth", 0.60f),
+        WaterlineMode.entries.getOrElse(disk.getInt("waterlineMode", 0)) { WaterlineMode.Auto },
+        disk.getFloat("waterlinePosition", 0.50f), disk.getFloat("reflection", 0.65f),
     ))
     val look = current.asStateFlow()
+    private val revision = MutableStateFlow(0)
+    val photoRevision = revision.asStateFlow()
+
+    fun forPhoto(id: String?, global: GlassLook): GlassLook {
+        if (id == null) return global
+        val p = "photo/$id/"
+        return global.copy(
+            bleed = disk.getFloat(p + "bleed", global.bleed),
+            reflection = disk.getFloat(p + "reflection", global.reflection),
+            fill = disk.getFloat(p + "fill", global.fill),
+            respectSubject = disk.getBoolean(p + "subject", global.respectSubject),
+            edgeStrength = disk.getFloat(p + "edge", global.edgeStrength),
+            litEdge = disk.getBoolean(p + "lit", global.litEdge),
+            refractionStrength = disk.getFloat(p + "bend", global.refractionStrength),
+            refractWallpaper = disk.getBoolean(p + "refract", global.refractWallpaper),
+            waterLens = disk.getFloat(p + "waterLens", global.waterLens),
+            waterTint = disk.getInt(p + "waterTint", global.waterTint),
+            waterDepth = disk.getFloat(p + "waterDepth", global.waterDepth),
+            waterlineMode = WaterlineMode.entries.getOrElse(disk.getInt(p + "waterlineMode", global.waterlineMode.ordinal)) { WaterlineMode.Auto },
+            waterlinePosition = disk.getFloat(p + "waterlinePosition", global.waterlinePosition),
+        )
+    }
+
+    fun saveStudio(id: String?, look: GlassLook, inheritOnCurrentPhoto: String? = null) {
+        if (id == null) {
+            update { it.copy(bleed = look.bleed, fill = look.fill, respectSubject = look.respectSubject, edgeStrength = look.edgeStrength, litEdge = look.litEdge,
+                refractionStrength = look.refractionStrength, refractWallpaper = look.refractWallpaper,
+                waterLens = look.waterLens, waterDye = look.waterDye, waterTint = look.waterTint,
+                waterDepth = look.waterDepth, waterlineMode = look.waterlineMode, waterlinePosition = look.waterlinePosition,
+                reflection = look.reflection) }
+            // Make default should preview the same result after Done. Only this photo falls back;
+            // other photos retain their explicit finishes.
+            inheritOnCurrentPhoto?.let {
+                val prefix = "photo/$it/"
+                val edit = disk.edit()
+                disk.all.keys.filter { key -> key.startsWith(prefix) }.forEach { key -> edit.remove(key) }
+                edit.apply()
+                revision.value += 1
+            }
+            return
+        }
+        val p = "photo/$id/"
+        disk.edit().putFloat(p + "bleed", look.bleed).putFloat(p + "fill", look.fill)
+            .putBoolean(p + "subject", look.respectSubject).putFloat(p + "edge", look.edgeStrength)
+            .putBoolean(p + "lit", look.litEdge).putFloat(p + "bend", look.refractionStrength)
+            .putBoolean(p + "refract", look.refractWallpaper)
+            .putFloat(p + "waterLens", look.waterLens).putInt(p + "waterTint", look.waterTint).putFloat(p + "waterDepth", look.waterDepth)
+            .putInt(p + "waterlineMode", look.waterlineMode.ordinal)
+            .putFloat(p + "waterlinePosition", look.waterlinePosition).putFloat(p + "reflection", look.reflection).apply()
+        revision.value += 1
+    }
 
     fun update(change: (GlassLook) -> GlassLook) {
         val next = change(current.value)
@@ -45,6 +106,9 @@ class GlassClockSettings private constructor(context: Context) {
             .putBoolean("refractWallpaper", next.refractWallpaper)
             .putFloat("refractionStrength", next.refractionStrength.coerceIn(0f, 1f))
             .putFloat("waterLens", next.waterLens.coerceIn(0f, 1f)).putFloat("waterDye", next.waterDye.coerceIn(0f, 1f))
+            .putInt("waterTint", next.waterTint).putFloat("waterDepth", next.waterDepth)
+            .putInt("waterlineMode", next.waterlineMode.ordinal)
+            .putFloat("waterlinePosition", next.waterlinePosition).putFloat("reflection", next.reflection)
             .apply()
     }
 
@@ -62,6 +126,7 @@ internal data class GlassMaterial(
     val colorDetail: Float,
     val chromaticRim: Float,
     val gleam: Float,
+    val reflection: Float = 0.65f,
 )
 
 internal fun glassMaterial(look: GlassLook, subject: Float, legibility: Float): GlassMaterial {
@@ -74,6 +139,7 @@ internal fun glassMaterial(look: GlassLook, subject: Float, legibility: Float): 
         pigment = (0.11f + 0.64f * fill + 0.13f * contrast + 0.10f * crowding).coerceAtMost(0.88f),
         colorDetail = 0.62f * bleed * (1f - 0.65f * crowding) * (1f - 0.50f * contrast),
         chromaticRim = 0.27f * bleed * (1f - 0.62f * crowding),
+        reflection = look.reflection.coerceIn(0f, 1f),
         gleam = if (look.litEdge) (0.79f - 0.37f * crowding) * look.edgeStrength.coerceIn(0f, 1f) else 0f,
     )
 }

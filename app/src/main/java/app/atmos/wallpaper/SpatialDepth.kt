@@ -66,6 +66,9 @@ data class SpatialPreferences(
     val strength: SpatialStrength = SpatialStrength.Balanced,
     val drawerFocus: Boolean = true,
     val adaptiveClock: Boolean = true,
+    val protectClockSubject: Boolean = true,
+    val spatialClockOverlap: Boolean = true,
+    val spatialClockPerspective: Boolean = true,
     val clockMask: SpatialClockMask = SpatialClockMask.Subject,
 )
 class SpatialScene(
@@ -94,6 +97,9 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         SpatialStrength.entries.firstOrNull { it.name == settings.getString("strength", null) } ?: SpatialStrength.Balanced,
         drawerFocus = settings.getBoolean("drawerFocus", true),
         adaptiveClock = settings.getBoolean("adaptiveClock", true),
+        protectClockSubject = settings.getBoolean("protectClockSubject", true),
+        spatialClockOverlap = settings.getBoolean("spatialClockOverlap", true),
+        spatialClockPerspective = settings.getBoolean("spatialClockPerspective", true),
         clockMask = SpatialClockMask.entries.firstOrNull { it.name == settings.getString("clockMask", null) } ?: SpatialClockMask.Subject,
     ))
     val preferences = _preferences.asStateFlow()
@@ -101,7 +107,9 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
     fun tune(change: (SpatialPreferences) -> SpatialPreferences) {
         val next = change(_preferences.value)
         settings.edit().putString("strength", next.strength.name).putBoolean("drawerFocus", next.drawerFocus)
-            .putBoolean("adaptiveClock", next.adaptiveClock).putString("clockMask", next.clockMask.name).apply()
+            .putBoolean("adaptiveClock", next.adaptiveClock)
+            .putBoolean("protectClockSubject", next.protectClockSubject).putBoolean("spatialClockOverlap", next.spatialClockOverlap)
+            .putBoolean("spatialClockPerspective", next.spatialClockPerspective).putString("clockMask", next.clockMask.name).apply()
         _preferences.value = next
     }
 

@@ -47,14 +47,17 @@ import androidx.compose.ui.unit.sp
 import app.atmos.data.AppEntry
 import app.atmos.data.AtmosSettings
 import app.atmos.data.GlowSource
+import app.atmos.data.IconBaseStyle
 import app.atmos.data.IconCache
 import app.atmos.data.IconStyle
+import app.atmos.ui.glass.LocalBackdrop
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.glass.glass
 import app.atmos.ui.theme.Flex
 
 // Inside the drawer only. Its blurred panel and clear lenses share the same photo.
 val LocalDrawerIconWallpaper = staticCompositionLocalOf<Backdrop?> { null }
+val LocalDrawerWallpaperInk = staticCompositionLocalOf<Color?> { null }
 val LocalIconCache = staticCompositionLocalOf<IconCache> { error("IconCache not provided") }
 val LocalSettings = staticCompositionLocalOf { AtmosSettings() }
 /** Battery saver or low battery: decorative effects (glow, tilt) switch off. */
@@ -74,6 +77,7 @@ fun AppIconView(
     press: Float = 0f,
     onGlass: Boolean = false,
     glassAmount: Float = 1f,
+    baseStyle: IconBaseStyle? = null,
 ) {
     val cache = LocalIconCache.current
     val palette = LocalPalette.current
@@ -92,17 +96,29 @@ fun AppIconView(
     // shaped like the glyph itself, and a faint radial light in the disc. Nothing is drawn outside the
     // icon's bounds, so a parent clip can never cut it into a rectangle.
     val drawerWallpaper = LocalDrawerIconWallpaper.current
-    val coordinates = remember { mutableStateOf(Offset.Zero) }
-    val window = LocalWindowInfo.current.containerSize
-    val frost = if (glassAmount > 0f && drawerWallpaper != null) Modifier
-        .onGloballyPositioned { coordinates.value = it.positionInRoot() }
-        .drawerIconGlass(drawerWallpaper, window, { coordinates.value }, palette.isLight, palette.accent, glassAmount)
-    else if (glassAmount > 0f) Modifier.glass(CircleShape,
-        emphasis = glassAmount * if (onGlass) 0.8f else 1f) else Modifier
+    val drawerInk = LocalDrawerWallpaperInk.current
+    val wallpaper = drawerWallpaper ?: LocalBackdrop.current
+    val base = baseStyle ?: if (glassAmount <= 0f) IconBaseStyle.None
+        else if (drawerWallpaper != null) IconBaseStyle.Lens else IconBaseStyle.Frosted
+    val hasBase = base != IconBaseStyle.None && glassAmount > 0f
+    val usePhoto = wallpaper != null && (base == IconBaseStyle.Lens || drawerWallpaper != null)
+    val frost = when {
+        !hasBase -> Modifier
+        usePhoto && wallpaper != null -> {
+            val coordinates = remember { mutableStateOf(Offset.Zero) }
+            val window = LocalWindowInfo.current.containerSize
+            Modifier.onGloballyPositioned { coordinates.value = it.positionInRoot() }
+                .wallpaperIconBase(wallpaper, window, { coordinates.value }, palette.isLight, palette.accent, glassAmount, base)
+        }
+        else -> Modifier.glass(CircleShape, emphasis = glassAmount * if (onGlass) 0.8f else 1f)
+    }
+    val ink = if (base == IconBaseStyle.None) drawerInk ?: palette.accent
+        else if (onGlass || drawerWallpaper != null) palette.onGlass else palette.accent
+    val fullHasBase = hasBase && (baseStyle != null || drawerWallpaper != null)
     val glow = Modifier.drawWithCache {
         val r = this.size.minDimension / 2f
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
-        val light = if (icon != null && glowColor != null && glowAlpha > 0.01f) Brush.radialGradient(
+        val light = if (hasBase && icon != null && glowColor != null && glowAlpha > 0.01f) Brush.radialGradient(
             0f to glowColor.copy(alpha = glowAlpha * 0.55f), 0.55f to glowColor.copy(alpha = glowAlpha * 0.18f), 1f to Color.Transparent,
             center = c + Offset(0f, r * 0.12f), radius = r * 0.98f,
         ) else null
@@ -133,7 +149,7 @@ fun AppIconView(
                     bitmap = line,
                     contentDescription = app.label,
                     modifier = Modifier.size(size * (if (i.lineIsNative) 0.96f else 0.84f)),
-                    colorFilter = ColorFilter.tint(if (onGlass || drawerWallpaper != null) palette.onGlass else palette.accent),
+                    colorFilter = ColorFilter.tint(ink),
                     filterQuality = FilterQuality.Medium,
                 )
             }
@@ -142,19 +158,20 @@ fun AppIconView(
                 Modifier.size(size).then(frost).then(glow),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * 0.70f), filterQuality = FilterQuality.Medium)
+                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * if (hasBase) 0.70f else 0.92f), filterQuality = FilterQuality.Medium)
             }
-            else -> Box(Modifier.size(size).then(if (drawerWallpaper != null) frost else Modifier).then(glow), contentAlignment = Alignment.Center) {
-                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (drawerWallpaper != null && glassAmount > 0f) 0.74f else 0.92f)), filterQuality = FilterQuality.Medium)
+            else -> Box(Modifier.size(size).then(if (fullHasBase) frost else Modifier).then(glow), contentAlignment = Alignment.Center) {
+                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (fullHasBase) 0.74f else 0.92f)), filterQuality = FilterQuality.Medium)
             }
         }
     }
 }
 
 /** Two texture samples of the actual patch behind this icon. Scroll updates coordinates, not composition. */
-private fun Modifier.drawerIconGlass(backdrop: Backdrop, screen: IntSize, position: () -> Offset,
-    light: Boolean, accent: Color, amount: Float): Modifier = clip(CircleShape).drawWithCache {
-    val wallpaper = backdrop.lens
+private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, position: () -> Offset,
+    light: Boolean, accent: Color, amount: Float, base: IconBaseStyle): Modifier = clip(CircleShape).drawWithCache {
+    val isLens = base == IconBaseStyle.Lens
+    val wallpaper = if (isLens) backdrop.lens else backdrop.blur
     val radius = size.minDimension / 2f
     val strength = (amount / 1.25f).coerceIn(0f, 1f)
     val sx = wallpaper.width.toFloat() / screen.width.coerceAtLeast(1)
@@ -181,17 +198,24 @@ private fun Modifier.drawerIconGlass(backdrop: Backdrop, screen: IntSize, positi
             val x = ((pos.x + size.width * (0.5f + dx)) * sx - w * 0.5f).roundToInt().coerceIn(0, wallpaper.width - w)
             val y = ((pos.y + size.height * (0.5f + dy)) * sy - h * 0.5f).roundToInt().coerceIn(0, wallpaper.height - h)
             drawImage(wallpaper, srcOffset = IntOffset(x, y), srcSize = IntSize(w, h),
-                dstOffset = offset, dstSize = target, filterQuality = FilterQuality.Low)
+                dstOffset = offset, dstSize = target, alpha = (strength * 1.8f).coerceAtMost(1f), filterQuality = FilterQuality.Low)
         }
-        // At the rounded shoulder the sample broadens and turns inward. The center magnifies.
-        withTransform({ scale(-1f, 1f, center) }) {
-            sample(1f + 0.38f * strength, -backdrop.lightSide * strength * 0.15f, -0.16f * strength, rim, IntOffset.Zero)
+        if (isLens) {
+            // At the rounded shoulder the sample broadens and turns inward. The center magnifies.
+            withTransform({ scale(-1f, 1f, center) }) {
+                sample(1f + 0.38f * strength, -backdrop.lightSide * strength * 0.15f, -0.16f * strength, rim, IntOffset.Zero)
+            }
+            clipPath(circle) {
+                sample(1f - 0.46f * strength, backdrop.lightSide * strength * 0.10f, 0.12f * strength, inner, inset)
+            }
+            drawCircle(tint.copy(alpha = (0.78f - strength * 0.20f) * (strength * 1.8f).coerceAtMost(1f)), radius = radius)
+            drawCircle(rimLight, radius = radius - rimStroke.width / 2f, style = rimStroke)
+        } else {
+            sample(1f, 0f, 0f, rim, IntOffset.Zero)
+            drawCircle(tint.copy(alpha = 0.46f * strength), radius = radius)
+            drawCircle(accent.copy(alpha = 0.24f * strength), radius = radius - rimStroke.width / 4f,
+                style = Stroke(rimStroke.width / 2f))
         }
-        clipPath(circle) {
-            sample(1f - 0.46f * strength, backdrop.lightSide * strength * 0.10f, 0.12f * strength, inner, inset)
-        }
-        drawCircle(tint.copy(alpha = 0.78f - strength * 0.20f), radius = radius)
-        drawCircle(rimLight, radius = radius - rimStroke.width / 2f, style = rimStroke)
     }
 }
 
@@ -205,9 +229,10 @@ fun AppTile(
     press: Float = 0f,
     onGlass: Boolean = false,
     glassAmount: Float = 1f,
+    baseStyle: IconBaseStyle? = null,
 ) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
-        AppIconView(app, iconSize, press = press, onGlass = onGlass, glassAmount = glassAmount)
+        AppIconView(app, iconSize, press = press, onGlass = onGlass, glassAmount = glassAmount, baseStyle = baseStyle)
         if (showLabel) {
             Spacer(Modifier.height(6.dp))
             Text(

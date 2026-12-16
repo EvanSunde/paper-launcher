@@ -144,6 +144,20 @@ class ScreensTest {
 
     private fun shot(name: String) = compose.onRoot().captureRoboImage("build/screens/$name.png")
 
+    @Test fun bottomGlanceStaysCenteredAboveTheDock() {
+        val controller = setUp(dusk(), ClockMode.Balanced)
+        compose.runOnUiThread { compose.activity.atmos.settings.update { it.copy(bottomGlance = true) } }
+        compose.waitForIdle()
+        val first = compose.runOnIdle { controller.dock.filterNotNull().first().key }
+        val dock = compose.onNodeWithTag("home-prediction-$first").fetchSemanticsNode().boundsInRoot
+        val glance = compose.onNodeWithTag("home-glance", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+        val screen = compose.onRoot().fetchSemanticsNode().boundsInRoot
+        org.junit.Assert.assertEquals(screen.center.x, glance.center.x, 1.5f)
+        org.junit.Assert.assertTrue("Bottom date/status must not overlap dock apps", glance.bottom <= dock.top)
+        org.junit.Assert.assertTrue("Date/status must stay in the bottom half", glance.top > screen.center.y)
+        shot("40_bottom_glance")
+    }
+
     @Test fun compactPredictionDockIsCenteredAndStrongestIsPhysicallyRightInRtl() {
         val controller = setUp(
             dusk(), ClockMode.Balanced,
@@ -474,7 +488,7 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
         shot("29_clock_editor")
-        compose.onNodeWithText("Clock layer").assertExists()
+        compose.onNodeWithText("Layer", substring = false).performClick()
         compose.onNodeWithText("Front", substring = false).performClick()
         compose.onNodeWithText("Done", substring = false).performClick()
         compose.waitForIdle()

@@ -167,10 +167,11 @@ fun SceneClock(
     val k = kSize * (maxWidth / (geo.width * kSize).coerceAtLeast(1f)).coerceAtMost(1f)
     val pos = remember { WindowPos() }
     val glassRefraction = glassLook.refractionAmount.coerceIn(0f, 1f)
-    val lens = remember(face, stage?.scene, glassRefraction > 0f) {
+    val glassOptics = glassRefraction > 0f || glassLook.reflection > 0f
+    val lens = remember(face, stage?.scene, glassOptics) {
         when {
             face == ClockFace.Water -> lensShader(stage?.scene, WATER_AGSL)
-            face == ClockFace.Glass && glassRefraction > 0f -> lensShader(stage?.scene, GLASS_AGSL)
+            face == ClockFace.Glass && glassOptics -> lensShader(stage?.scene, GLASS_AGSL)
             else -> null
         }
     }
@@ -358,10 +359,13 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
             val scene = stage.sceneImage
             if (Build.VERSION.SDK_INT >= 33 && lens != null && scene != null) {
                 lens.alignScene(stage, pos, k)
-                lens.setFloatUniform("amplitude", (a.size * k * 0.16f).coerceIn(3f, 30f) * refraction)
+                val travel = (a.size * k * 0.16f).coerceIn(3f, 30f)
+                lens.setFloatUniform("amplitude", travel * refraction)
+                lens.setFloatUniform("reflectionSpread", travel * (0.55f + glass.reflection * 0.65f))
+                lens.setFloatUniform("transmission", (0.28f + 0.72f * refraction).coerceIn(0f, 1f))
                 lens.setFloatUniform("bevel", (a.size * 0.055f).coerceAtLeast(1f))
                 lens.setFloatUniform("incidence", light.coerceIn(-1f, 1f))
-                lens.setFloatUniform("reflectivity", (0.13f + glass.gleam * 0.28f) * refraction)
+                lens.setFloatUniform("reflectivity", 0.66f * glass.reflection)
                 each { ch, x, base, alpha, dy, _ ->
                     val glyph = a.fill[ch] ?: return@each
                     if (alpha <= 0.003f) return@each
@@ -371,7 +375,7 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
                     lens.setFloatUniform("glyphOrigin", gx, gy)
                     lens.setFloatUniform("glyphSize", glyph.w.toFloat(), glyph.h.toFloat())
                     s.drawRect(ShaderBrush(lens), Offset(gx, gy), Size(glyph.w.toFloat(), glyph.h.toFloat()),
-                        alpha = alpha * (0.22f + glass.colorDetail * 0.33f + refraction * 0.64f).coerceIn(0f, 0.94f),
+                        alpha = alpha * (0.22f + glass.colorDetail * 0.33f + max(refraction, glass.reflection * 0.82f) * 0.64f).coerceIn(0f, 0.94f),
                         blendMode = BlendMode.SrcAtop)
                 }
             } else if (scene != null && refraction > 0f) {
@@ -406,6 +410,13 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
     val lx = if (light > 0.2f) 1f else if (light < -0.2f) -1f else 0.4f
     val off = max(1.6f, a.size * 0.009f)
     val rim = lerp(Color.White, if (darkInk) ink.accentAlt else ink.accent, glass.chromaticRim)
+    val reflectedPhoto = stage?.sceneImage
+    if (lens == null && stage != null && reflectedPhoto != null && glass.reflection > 0.003f) layer(alpha = glass.reflection * 0.68f) {
+        all(a.fill, Color.White)
+        all(a.fill, Color.White, dx = -lx * off * 2.4f, dy = off * 2.5f, blend = BlendMode.DstOut)
+        drawPatch(s, reflectedPhoto, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcIn,
+            1f, shift = Offset(-lx * a.size * 0.12f, -a.size * 0.09f), k = k)
+    }
     if (glass.gleam > 0f) layer(alpha = glass.gleam) {
         all(a.fill, rim)
         all(a.fill, Color.White, dx = -lx * off, dy = off, blend = BlendMode.DstOut)
@@ -435,14 +446,19 @@ private fun drawCloud(d: DrawCtx, ink: AtmosPalette, r: Float, time: Float) = wi
 /** Wet depth grades across each digit without a moving fill or detached highlights. */
 private fun drawWater(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, shader: RuntimeShader?, k: Float, dens: Float, look: GlassLook) = with(d) {
     val read = stage?.read
-    val water = read?.water ?: lerp(ink.accent, Color(0xFF367D99), 0.48f)
-    val dye = look.waterDye.coerceIn(0f, 1f)
+    val water = if (look.waterTint != 0) Color(look.waterTint) else read?.water ?: lerp(ink.accent, Color(0xFF367D99), 0.48f)
+    val depth = look.waterDepth.coerceIn(0f, 1f)
+    val dye = (look.waterDye * (0.35f + depth * 1.1f)).coerceIn(0f, 1f)
     val lens = look.waterLens.coerceIn(0f, 1f)
     val base = lerp(ink.onWallpaper, water, 0.38f * dye)
     val contrast = if (ink.isLight) Color.White else Color.Black
     // An absent/distant horizon should not flatten the face into all-dry or unreadably dark.
     val position = read?.horizon?.let { (it * (stage?.screenHeight ?: 1) - pos.y) / (k * g.height.coerceAtLeast(1f)) }
-    val fraction = position?.takeIf { it in 0.04f..0.94f }
+    val fraction = when (look.waterlineMode) {
+        WaterlineMode.Auto -> position?.takeIf { it in 0.04f..0.94f }
+        WaterlineMode.Manual -> look.waterlinePosition.coerceIn(0.04f, 0.94f)
+        WaterlineMode.Hidden -> null
+    }
     val level = (fraction ?: 0.04f) * g.height
     val shallow = lerp(base, water, 0.12f)
     val deep = lerp(base, water, 0.74f * dye)
@@ -674,6 +690,8 @@ uniform float2 glyphSize;
 uniform float bevel;
 uniform float incidence;
 uniform float reflectivity;
+uniform float reflectionSpread;
+uniform float transmission;
 float coverage(float2 p) { return float(glyphMask.eval(p).a); }
 float2 edge(float2 p, float b) {
     return float2(coverage(p - float2(b, 0.0)) - coverage(p + float2(b, 0.0)),
@@ -693,9 +711,10 @@ half4 main(float2 p) {
     float2 key = normalize(float2(incidence * 0.72 - 0.28, -0.88));
     float facing = max(dot(gradient, key), 0.0);
     float fresnel = reflectivity * radius * (0.27 + 0.73 * facing);
-    float3 reflected = float3(wall.eval((q + bend * 1.25 + key * amplitude * 1.2) * textureScale).rgb);
+    float3 reflected = float3(wall.eval((q + gradient * reflectionSpread + key * reflectionSpread * 0.86) * textureScale).rgb);
     float3 color = mix(transmitted, mix(reflected, float3(1.0), facing * 0.31), fresnel);
-    return half4(half3(color * a), half(a));
+    float opacity = a * max(transmission, fresnel);
+    return half4(half3(color * opacity), half(opacity));
 }
 """
 

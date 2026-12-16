@@ -1,13 +1,13 @@
 package app.atmos
 
-import androidx.compose.ui.test.assertIsOff
-import androidx.compose.ui.test.assertIsOn
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
-import org.junit.Assert.assertTrue
+import app.atmos.data.IconBaseStyle
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Rule
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -21,22 +21,20 @@ import org.robolectric.annotation.GraphicsMode
 class SettingsNavigationTest {
     @get:Rule val compose = createAndroidComposeRule<SettingsActivity>()
 
-    @Test fun searchOpensDrawerGlassAndItsSwitchDoesNotChangeDock() {
+    @Test fun searchOpensDrawerIconBaseAndDoesNotChangeDock() {
         compose.onNodeWithText("Find a setting").performTextInput("frosted drawer")
         compose.onNodeWithText("Drawer icon glass").performClick()
-        val drawer = compose.onNodeWithText("Wallpaper glass icons")
-        drawer.performScrollTo().assertIsOn()
-        drawer.performClick()
-        drawer.assertIsOff()
-        assertTrue(compose.activity.atmos.settings.settings.value.dockIconGlass)
+        compose.onNodeWithText("Drawer icon base").performScrollTo().performClick()
+        compose.onNodeWithText("     None").performClick()
+        val settings = compose.activity.atmos.settings.settings.value
+        assertEquals(IconBaseStyle.None, settings.drawerIconBaseStyle)
+        assertNull(settings.dockIconBaseStyle)
     }
 
-    @Test fun liquidGlassSearchFindsTheOriginalClockEdgeControl() {
+    @Test fun liquidGlassSearchOpensTheStudioEntry() {
         compose.onNodeWithText("Find a setting").performTextInput("lit edge")
         compose.onNodeWithText("Liquid Glass clock").performClick()
-        val edge = compose.onNodeWithText("Lit edge")
-        edge.performScrollTo().assertIsOn()
-        edge.performClick()
-        edge.assertIsOff()
+        compose.onNodeWithText("Clock Studio").assertExists()
+        compose.onNodeWithText("Open live clock editor").performScrollTo().assertExists()
     }
 }

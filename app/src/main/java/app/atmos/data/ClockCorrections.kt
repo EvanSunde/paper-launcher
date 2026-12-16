@@ -43,6 +43,7 @@ data class ClockTweak(
     val split: Boolean? = null,
     /** Null uses the global default (or maps the legacy switch to Front). */
     val layer: ClockLayer? = null,
+    val manualScale: Boolean = false,
 ) {
     /** The horizontal position asked for, from [x] or the older left/centered switch. */
     val xBias: Float? get() = x ?: centered?.let { if (it) 0.5f else 0f }
@@ -134,11 +135,12 @@ class ClockCorrections(context: Context) {
     @Synchronized
     fun lessonCount() = lessons.values.sumOf { it.size }
 
-    private fun ClockTweak.json() = JSONObject().put("a", anchor?.name).put("c", centered).put("s", scale.toDouble()).put("d", depth).put("y", y?.toDouble()).put("f", face).put("x", x?.toDouble()).put("sp", split).put("layer", layer?.name)
+    private fun ClockTweak.json() = JSONObject().put("a", anchor?.name).put("c", centered).put("s", scale.toDouble()).put("manualScale", manualScale).put("d", depth).put("y", y?.toDouble()).put("f", face).put("x", x?.toDouble()).put("sp", split).put("layer", layer?.name)
     private fun tweak(o: JSONObject) = ClockTweak(
         anchor = o.optString("a").takeIf { it.isNotEmpty() && it != "null" }?.let { runCatching { ClockAnchor.valueOf(it) }.getOrNull() },
         centered = if (o.has("c") && !o.isNull("c")) o.getBoolean("c") else null,
         scale = o.optDouble("s", 1.0).toFloat(),
+        manualScale = o.optBoolean("manualScale", kotlin.math.abs(o.optDouble("s", 1.0) - 1.0) > 0.01),
         depth = if (o.has("d") && !o.isNull("d")) o.getBoolean("d") else null,
         y = if (o.has("y") && !o.isNull("y")) o.getDouble("y").toFloat() else null,
         face = o.optString("f").takeIf { it.isNotEmpty() && it != "null" },

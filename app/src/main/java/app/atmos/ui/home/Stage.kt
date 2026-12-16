@@ -1,5 +1,8 @@
 package app.atmos.ui.home
 
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import app.atmos.ui.common.pressable
 import app.atmos.ui.common.LocalSettings
 import androidx.compose.foundation.horizontalScroll
@@ -81,6 +84,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.text.TextStyle
@@ -99,6 +103,7 @@ import app.atmos.data.ClockLayer
 import app.atmos.ui.LauncherController
 import app.atmos.ui.clock.ClockFace
 import app.atmos.ui.clock.GlassClockSettings
+import app.atmos.ui.clock.WaterlineMode
 import app.atmos.ui.clock.GlassLook
 import app.atmos.ui.clock.ClockStage
 import app.atmos.ui.clock.SceneClock
@@ -158,11 +163,13 @@ class ClockEdit(face: ClockFace?, mode: ClockMode, y: Float?, x: Float?, scale: 
     /** 0 = left margin, 0.5 = centered, 1 = right margin; null = Atmos decides. */
     var x by mutableStateOf(x)
     var scale by mutableFloatStateOf(scale)
+    var manualScale by mutableStateOf(false)
     var depth by mutableStateOf(depth)
     var split by mutableStateOf(split)
     var layer by mutableStateOf(layer)
     var layerChanged by mutableStateOf(false)
     var allWallpapers by mutableStateOf(false)
+    var finishDraft by mutableStateOf<GlassLook?>(null)
 }
 
 /** Everything the clock and the depth layers need, decided once per frame of state. */
@@ -192,7 +199,9 @@ class ClockSetup(
 fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings): ClockSetup {
     val app = LocalContext.current.atmos
     val ctx = LocalContext.current
-    val glass by remember(ctx) { GlassClockSettings.of(ctx) }.look.collectAsStateWithLifecycle()
+    val glassStore = remember(ctx) { GlassClockSettings.of(ctx) }
+    val globalGlass by glassStore.look.collectAsStateWithLifecycle()
+    val glassRevision by glassStore.photoRevision.collectAsStateWithLifecycle()
     val sceneAll by app.wallpapers.scene.collectAsStateWithLifecycle()
     val tweaks by app.clockTweaks.version.collectAsStateWithLifecycle()
     val depthStatus by app.wallpapers.depthStatus.collectAsStateWithLifecycle()
@@ -215,10 +224,13 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         )
     }
     val edit = controller.clockEdit
+    val glass = edit?.finishDraft ?: remember(sourceProfile?.id, globalGlass, glassRevision) {
+        glassStore.forPhoto(sourceProfile?.id, globalGlass)
+    }
     val saved = remember(sourceProfile, tweaks) { app.clockTweaks.tweakFor(sourceProfile) }
     val positionPrior = remember(sourceProfile, tweaks) { app.clockTweaks.positionPrior(sourceProfile) }
     val selectedLayer = edit?.layer ?: saved.layer ?: ClockLayer.Auto
-    val positionTweak = edit?.let { saved.copy(y = it.y, x = it.x, centered = null, scale = it.scale, depth = it.depth, split = it.split, face = it.face?.name) } ?: saved
+    val positionTweak = edit?.let { saved.copy(y = it.y, x = it.x, centered = null, scale = it.scale, manualScale = it.manualScale, depth = it.depth, split = it.split, face = it.face?.name) } ?: saved
     // Compose the same layout for every layer choice. The old Boolean (including a migrated
     // Front preference) no longer alters the search; stacking is applied after composition.
     val tweak = positionTweak.copy(layer = null, depth = null)
@@ -261,21 +273,24 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     val win = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
     val planned = profile != null && mapsNow != null && win.width > 0 && win.height > 0
     val safeTop = WindowInsets.statusBars.getTop(density) + with(density) { 20.dp.toPx() }
-    val canOcclude = settings.depthEffect &&
+    val canOcclude = settings.depthEffect && (geometryMap == null || spatialPrefs.spatialClockOverlap) &&
         (if (onlyModel) foreground != null else scene?.cutout != null)
     val manualPosition = tweak.y != null || tweak.xBias != null
-    // Optical depth is guidance for Auto, never a reason to alter a chosen face or coordinates.
-    val placementMap = geometryMap.takeUnless { manualPosition }
+    // Fixed coordinates stay fixed, but can still read the surface slope under Perspective.
+    val placementMap = geometryMap
+    val reserveBottom = if (settings.bottomGlance) with(density) { 72.dp.toPx() } else 0f
     fun input() = ClockPlanner.Input(
         ctx, mapsNow!!, profile!!, read, mode, face, tweak, canOcclude,
         win.width.toFloat(), win.height.toFloat(), with(density) { 1.sp.toPx() }, density.density,
         splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop, spatial = placementMap, positionPrior = positionPrior,
+        protectDepthSubject = spatialPrefs.protectClockSubject, perspectiveAllowed = spatialPrefs.spatialClockPerspective,
+        reserveBottomRowPx = reserveBottom, comparePlacements = edit != null && !manualPosition,
     )
     val fallback = remember(profile, mode, tweak, canOcclude, face, read, foreground, onlyModel) {
         ClockLayout.place(profile, mode, tweak, canOcclude && face != ClockFace.Lane, face, read)
     }
     // The finger's position previews immediately. Only the settled editor pose runs the glyph search.
-    val key = listOf(profile, mode, tweak, canOcclude, face, mapsNow, win, read, safeTop, placementMap, positionPrior, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
+    val key = listOf(profile, mode, tweak, canOcclude, face, mapsNow, win, read, safeTop, reserveBottom, placementMap, positionPrior, spatialPrefs.protectClockSubject, spatialPrefs.spatialClockPerspective, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
     var asyncPlan by remember(bitmap, face, mode) { mutableStateOf<Pair<List<Any?>, ClockPlacement>?>(null) }
     LaunchedEffect(key, planned, edit != null) {
         if (!planned) return@LaunchedEffect
@@ -691,6 +706,10 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
     val currentSetup by rememberUpdatedState(setup)
     AnimatedVisibility(edit != null, enter = fadeIn(), exit = fadeOut()) {
         val e = edit ?: return@AnimatedVisibility
+        val context = LocalContext.current
+        val glassStore = remember(context) { GlassClockSettings.of(context) }
+        var tab by remember { mutableIntStateOf(0) }
+        var detailedFinish by remember { mutableStateOf(false) }
         val palette = LocalPalette.current
         val density = LocalDensity.current
         BoxWithConstraints(Modifier.fillMaxSize()) {
@@ -698,6 +717,7 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
             val w = constraints.maxWidth.toFloat()
             val margin = with(density) { 26.dp.toPx() }
             val magnet = with(density) { 14.dp.toPx() }
+            val panelMax = maxHeight * 0.45f
             // Where the finger would put the clock, before snapping: kept so a snap releases smoothly.
             var rawX by remember { mutableFloatStateOf(Float.NaN) }
             var snapped by remember { mutableIntStateOf(-1) }
@@ -717,7 +737,10 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                                 val y0 = e.y ?: currentSetup.placement.y
                                 e.y = (y0 + pan.y / h).coerceIn(0.04f, 0.72f)
                             }
-                            if (zoom != 1f) e.scale = (e.scale * zoom).coerceIn(0.5f, 1.8f)
+                            if (abs(zoom - 1f) > 0.002f) {
+                                val prior = if (e.manualScale) e.scale else currentSetup.placement.rawScale
+                                e.scale = (prior * zoom).coerceIn(0.25f, 1.8f); e.manualScale = true
+                            }
                         }
                     },
             )
@@ -746,74 +769,168 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                     .glass(RoundedCornerShape(28.dp), emphasis = 1.5f)
                     .padding(vertical = 14.dp),
             ) {
-                Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text("Clock", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 17.sp, color = palette.onGlass))
-                        Text(
-                            if (setup.scene == null) "Drag it anywhere · faces adapt and depth works with the Atmos wallpaper" else "Drag it anywhere · pinch or slide to resize · ${setup.depthStatus.label}",
-                            style = TextStyle(fontFamily = Flex.ui, fontSize = 12.sp, color = palette.onGlassMuted), maxLines = 2,
-                        )
+                Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
+                    EditChip("Cancel") { controller.cancelClockEdit() }
+                    Text("Clock Studio", modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
+                        style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 16.sp, color = palette.onGlass), maxLines = 1)
+                    EditChip("Done", strong = true) {
+                        e.finishDraft?.let { draft ->
+                            val photo = setup.profile?.id
+                            glassStore.saveStudio(photo.takeUnless { e.allWallpapers }, draft, photo.takeIf { e.allWallpapers })
+                        }
+                        controller.finishClockEdit(setup, save = true)
                     }
-                    EditChip("Done", strong = true) { controller.finishClockEdit(setup, save = true) }
-                }
-                Spacer(Modifier.height(10.dp))
-                Row(Modifier.padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Size", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = palette.onGlassMuted))
-                    Spacer(Modifier.width(14.dp))
-                    GlassSlider(e.scale, 0.5f..1.8f, Modifier.weight(1f), onChange = { e.scale = it }, ticks = floatArrayOf(1f), onTick = { controller.haptics.tick() })
-                    Spacer(Modifier.width(12.dp))
-                    Text("${(e.scale * 100).roundToInt()}%", style = TextStyle(fontFamily = Flex.ui, fontSize = 13.sp, color = palette.onGlassMuted), modifier = Modifier.width(40.dp))
-                }
-                Spacer(Modifier.height(10.dp))
-                LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    item { EditChip("Use default", selected = e.inheritFace && !e.allWallpapers) { e.inheritFace = true; e.face = null; e.allWallpapers = false; DepthReveal.trigger() } }
-                    item { EditChip("Auto · ${setup.autoFace.label}", selected = !e.inheritFace && e.face == null) { e.inheritFace = false; e.face = null; DepthReveal.trigger() } }
-                    items(ClockFace.entries) { f -> EditChip(f.label, selected = !e.inheritFace && e.face == f) { e.inheritFace = false; e.face = f; controller.haptics.tick(); DepthReveal.trigger() } }
                 }
                 Spacer(Modifier.height(8.dp))
-                LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    items(ClockMode.entries) { m -> EditChip(m.name, selected = e.mode == m) { e.mode = m; controller.haptics.tick() } }
-                    item { EditChip("Auto position", selected = e.x == null && e.y == null) { e.x = null; e.y = null; rawX = Float.NaN; snapped = -1; controller.haptics.tick() } }
+                StudioStrip {
+                    listOf("Face", "Size & position", "Layer", "Finish").forEachIndexed { index, title ->
+                        item { EditChip(title, selected = tab == index, announceSelection = true) { tab = index } }
+                    }
                 }
                 Spacer(Modifier.height(8.dp))
-                if (setup.scene != null) {
-                    Text("Clock layer", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp,
-                        color = palette.onGlassMuted), modifier = Modifier.padding(horizontal = 18.dp))
-                    Spacer(Modifier.height(4.dp))
-                    LazyRow(contentPadding = PaddingValues(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        items(ClockLayer.entries, key = { it.name }) { candidate ->
-                            EditChip(candidate.label, selected = e.layer == candidate, announceSelection = true) {
-                                e.layer = candidate
-                                e.layerChanged = true
-                                e.depth = null
-                                controller.haptics.tick()
+                Column(Modifier.heightIn(max = panelMax).verticalScroll(rememberScrollState())) {
+                when (tab) {
+                    0 -> {
+                        StudioStrip {
+                            item { EditChip("Use default", selected = e.inheritFace) { e.inheritFace = true; e.face = null; DepthReveal.trigger() } }
+                            item { EditChip("Auto · ${setup.autoFace.label}", selected = !e.inheritFace && e.face == null) { e.inheritFace = false; e.face = null; DepthReveal.trigger() } }
+                            items(ClockFace.entries) { face ->
+                                EditChip(face.label, selected = !e.inheritFace && face == e.face, announceSelection = true) {
+                                    e.inheritFace = false; e.face = face; DepthReveal.trigger()
+                                }
                             }
                         }
+                        Spacer(Modifier.height(5.dp))
+                        StudioStrip {
+                            items(ClockMode.entries) { mode -> EditChip("${mode.name} · global", selected = e.mode == mode) { e.mode = mode } }
+                        }
                     }
-                    setup.layerMessage?.let {
-                        Text(it, style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = palette.onGlassMuted),
-                            modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp), maxLines = 2)
+                    1 -> {
+                        val scale = if (e.manualScale) e.scale else setup.placement.rawScale
+                        StudioSlider("Size", scale.coerceIn(0.25f, 1.8f), 0.25f..1.8f) { e.scale = it; e.manualScale = true }
+                        var suggestions by remember(setup.profile?.id, setup.face, setup.mode) { mutableStateOf(emptyList<ClockAlternative>()) }
+                        LaunchedEffect(setup.placement.alternatives) {
+                            if (setup.placement.alternatives.isNotEmpty()) suggestions = setup.placement.alternatives
+                        }
+                        if (suggestions.isNotEmpty()) StudioStrip {
+                            items(suggestions.size) { index ->
+                                val alternate = suggestions[index]
+                                EditChip("Try layout ${index + 2}", selected = e.x == alternate.x && e.y == alternate.y) {
+                                    e.x = alternate.x; e.y = alternate.y
+                                    if (!e.manualScale) { e.scale = alternate.size; e.manualScale = true }
+                                    rawX = Float.NaN; snapped = -1
+                                }
+                            }
+                        }
+                        StudioStrip {
+                            item { EditChip("Auto size", selected = !e.manualScale) { e.scale = 1f; e.manualScale = false } }
+                            item { EditChip("Auto position", selected = e.x == null && e.y == null) { e.x = null; e.y = null; rawX = Float.NaN; snapped = -1 } }
+                            if (setup.face.supportsSplit && (setup.profile?.subjectBox != null || setup.spatialReady || e.split != null)) {
+                                item {
+                                    EditChip(when (e.split) { null -> "Split: auto"; true -> "Split: on"; false -> "Split: off" }) {
+                                        e.split = when (e.split) { null -> true; true -> false; false -> null }
+                                        if (e.split == true) { e.x = null; e.y = null; rawX = Float.NaN; snapped = -1 }
+                                        DepthReveal.trigger()
+                                    }
+                                }
+                            }
+                        }
+                        StudioHint("Drag to move · pinch to resize")
                     }
-                    Spacer(Modifier.height(5.dp))
-                }
-                Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()).padding(horizontal = 14.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    if (setup.scene == null) {
-                        EditChip("Set Atmos wallpaper", strong = true) { controller.chooseWallpaperMode(androidx.compose.ui.geometry.Rect(w * 0.2f, h * 0.55f, w * 0.8f, h * 0.6f)) }
+                    2 -> if (setup.scene != null) {
+                        StudioStrip {
+                            items(ClockLayer.entries, key = { it.name }) { candidate ->
+                                EditChip(candidate.label, selected = e.layer == candidate, announceSelection = true) {
+                                    e.layer = candidate; e.layerChanged = true; e.depth = null; controller.haptics.tick()
+                                }
+                            }
+                        }
+                        setup.layerMessage?.let { StudioHint(it) }
                     } else {
-                        if (setup.face.supportsSplit && (setup.profile?.subjectBox != null || setup.spatialReady || e.split != null)) {
-                            // Split: Auto -> On -> Off.
-                            EditChip(when (e.split) { null -> "Split: auto"; true -> "Split: on"; false -> "Split: off" }, selected = e.split != false) {
-                                e.split = when (e.split) { null -> true; true -> false; false -> null }
-                                if (e.split == true) { e.x = null; e.y = null; rawX = Float.NaN; snapped = -1 }
-                                controller.haptics.tick(); DepthReveal.trigger()
-                            }
+                        StudioHint("Layers need a Paper wallpaper.")
+                        StudioStrip {
+                            item { EditChip("Set Paper wallpaper") { controller.chooseWallpaperMode(androidx.compose.ui.geometry.Rect(w * 0.2f, h * 0.55f, w * 0.8f, h * 0.6f)) } }
                         }
-                        EditChip("Set face/layer as default", selected = e.allWallpapers) { e.allWallpapers = !e.allWallpapers }
                     }
-                    EditChip("Reset") { rawX = Float.NaN; snapped = -1; controller.resetClockEdit() }
+                    else -> {
+                        val finish = e.finishDraft ?: setup.glassLook
+                        when (setup.face) {
+                            ClockFace.Glass -> {
+                                StudioSlider("Reflection", finish.reflection) { e.finishDraft = finish.copy(reflection = it) }
+                                StudioSlider("Bend", finish.refractionAmount) { e.finishDraft = finish.copy(refractionStrength = it, refractWallpaper = it > 0f) }
+                                StudioSlider("Color bleed", finish.bleed) { e.finishDraft = finish.copy(bleed = it) }
+                                StudioStrip {
+                                    item { EditChip(if (detailedFinish) "Less" else "More finish controls", selected = detailedFinish) { detailedFinish = !detailedFinish } }
+                                }
+                                if (detailedFinish) {
+                                    StudioSlider("Rim strength", finish.edgeStrength) { e.finishDraft = finish.copy(edgeStrength = it, litEdge = it > 0f) }
+                                    StudioSlider("Ink fill", finish.fill) { e.finishDraft = finish.copy(fill = it) }
+                                    StudioStrip {
+                                        item { EditChip("Protect subject", selected = finish.respectSubject, announceSelection = true) { e.finishDraft = finish.copy(respectSubject = !finish.respectSubject) } }
+                                        item { EditChip("Rim light", selected = finish.litEdge, announceSelection = true) { e.finishDraft = finish.copy(litEdge = !finish.litEdge) } }
+                                    }
+                                }
+                                if (setup.scene == null) StudioHint("Bend and color sampling need a Paper wallpaper.")
+                            }
+                            ClockFace.Water -> {
+                                StudioStrip {
+                                    listOf("Photo tint" to 0, "Ocean" to 0xFF327799.toInt(), "Lagoon" to 0xFF35877D.toInt(), "Ink" to 0xFF4D527E.toInt()).forEach { (name, tint) ->
+                                        item { EditChip(name, selected = finish.waterTint == tint, announceSelection = true) { e.finishDraft = finish.copy(waterTint = tint) } }
+                                    }
+                                }
+                                StudioSlider("Water depth", finish.waterDepth) { e.finishDraft = finish.copy(waterDepth = it) }
+                                StudioSlider("Bend through water", finish.waterLens) { e.finishDraft = finish.copy(waterLens = it) }
+                                StudioStrip {
+                                    items(WaterlineMode.entries) { mode ->
+                                        EditChip("Line: ${mode.name.lowercase()}", selected = finish.waterlineMode == mode, announceSelection = true) {
+                                            e.finishDraft = finish.copy(waterlineMode = mode)
+                                        }
+                                    }
+                                }
+                                if (finish.waterlineMode == WaterlineMode.Manual) StudioSlider("Line height", finish.waterlinePosition, 0.04f..0.94f) {
+                                    e.finishDraft = finish.copy(waterlinePosition = it)
+                                }
+                            }
+                            else -> StudioHint("Choose Liquid Glass or Submerged for adjustable optical finishes.")
+                        }
+                    }
                 }
+                }
+                Spacer(Modifier.height(8.dp))
+                StudioStrip {
+                    if (setup.profile != null) {
+                        item { EditChip("This photo", selected = !e.allWallpapers, announceSelection = true) { e.allWallpapers = false } }
+                        item { EditChip("Make default", selected = e.allWallpapers, announceSelection = true) { e.allWallpapers = true } }
+                    }
+                    item { EditChip("Undo edits") { rawX = Float.NaN; snapped = -1; controller.editClock(setup) } }
+                    if (tab == 1) item { EditChip("Reset") { rawX = Float.NaN; snapped = -1; controller.resetClockEdit() } }
+                }
+                if (e.allWallpapers || setup.profile == null) StudioHint("Face, layer and finish can be defaults. Position and size stay with this layout.")
             }
         }
+    }
+}
+
+@Composable
+private fun StudioStrip(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
+    LazyRow(contentPadding = PaddingValues(horizontal = 14.dp),
+        horizontalArrangement = Arrangement.spacedBy(7.dp), content = content)
+}
+
+@Composable
+private fun StudioHint(text: String) {
+    Text(text, style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = LocalPalette.current.onGlassMuted),
+        modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp), maxLines = 2)
+}
+
+@Composable
+private fun StudioSlider(title: String, value: Float, range: ClosedFloatingPointRange<Float> = 0f..1f, onChange: (Float) -> Unit) {
+    val p = LocalPalette.current
+    Row(Modifier.fillMaxWidth().padding(horizontal = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text(title, modifier = Modifier.width(94.dp), style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = p.onGlass))
+        GlassSlider(value, range, Modifier.weight(1f).semantics { contentDescription = title }, onChange = onChange)
+        Text("${(value * 100).roundToInt()}%", modifier = Modifier.width(39.dp).padding(start = 5.dp),
+            style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = p.onGlassMuted))
     }
 }
 

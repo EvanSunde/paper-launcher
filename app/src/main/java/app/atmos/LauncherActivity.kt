@@ -28,6 +28,7 @@ class LauncherActivity : ComponentActivity() {
         WindowCompat.setDecorFitsSystemWindows(window, false)
         requestTopRefreshRate()
         controller = LauncherController(this)
+        openClockStudio(intent)
         val folderPicker = registerForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri -> uri?.let { atmos.wallpapers.addFolder(it) } }
         val photoPicker = registerForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(100)) { uris -> if (uris.isNotEmpty()) atmos.wallpapers.addImages(uris) }
         controller.pickFolder = { runCatching { folderPicker.launch(null) } }
@@ -111,7 +112,15 @@ class LauncherActivity : ComponentActivity() {
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         // Home pressed while already home: close whatever is open, like every launcher.
-        if (intent.hasCategory(Intent.CATEGORY_HOME)) controller.onHomeIntent()
+        if (!openClockStudio(intent) && intent.hasCategory(Intent.CATEGORY_HOME)) controller.onHomeIntent()
+    }
+
+    private fun openClockStudio(intent: Intent): Boolean {
+        val key = "app.atmos.EDIT_CLOCK"
+        if (!intent.getBooleanExtra(key, false)) return false
+        intent.removeExtra(key)
+        controller.clockEditRequested = true
+        return true
     }
 
     /**

@@ -41,6 +41,8 @@ data class AtmosSettings(
     val motionScale: Float = 1f,
     val autoKeyboard: Boolean = true,
     val showStatusChips: Boolean = true,
+    val bottomGlance: Boolean = false,
+    val mediaArtTint: Float = 0.28f,
     /** Compositor blur behind the drawer, only where the phone supports it. Off by default on low-end GPUs. */
     val systemBlur: Boolean = false,
     /** Depth clock: the wallpaper's subject drawn above the digits (Atmos wallpaper only). */
@@ -93,6 +95,8 @@ data class AtmosSettings(
     val drawerCategorized: Boolean = false,
     /** The glass panel behind the dock icons; off = icons float on the wallpaper. */
     val dockBackground: Boolean = true,
+    val dockIconBaseStyle: IconBaseStyle? = null,
+    val drawerIconBaseStyle: IconBaseStyle? = null,
     val dockIconGlass: Boolean = true,
     val dockIconGlassStrength: Float = DEFAULT_ICON_GLASS,
     val drawerIconGlass: Boolean = true,
@@ -118,8 +122,8 @@ data class AtmosSettings(
     val clockInkTint: Float = 1f,
     val clockPerspectiveStrength: Float = 0.70f,
 ) {
-    val dockIconMaterial: Float get() = iconGlassAmount(dockIconGlass, dockIconGlassStrength)
-    val drawerIconMaterial: Float get() = iconGlassAmount(drawerIconGlass, drawerIconGlassStrength)
+    val dockIconMaterial: Float get() = iconGlassAmount(dockIconBaseStyle?.let { it != IconBaseStyle.None } ?: dockIconGlass, dockIconGlassStrength)
+    val drawerIconMaterial: Float get() = iconGlassAmount(drawerIconBaseStyle?.let { it != IconBaseStyle.None } ?: drawerIconGlass, drawerIconGlassStrength)
 }
 
 class SettingsStore(context: Context) {
@@ -163,6 +167,8 @@ class SettingsStore(context: Context) {
         drawerLabels = prefs.getBoolean("drawerLabels", true),
         motionScale = prefs.getFloat("motionScale", 1f),
         autoKeyboard = prefs.getBoolean("autoKeyboard", true),
+        bottomGlance = prefs.getBoolean("bottomGlance", false),
+        mediaArtTint = prefs.getFloat("mediaArtTint", 0.28f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.28f,
         showStatusChips = prefs.getBoolean("showStatusChips", true),
         systemBlur = prefs.getBoolean("systemBlur", false),
         depthEffect = prefs.getBoolean("depthEffect", true),
@@ -195,6 +201,8 @@ class SettingsStore(context: Context) {
         depthBlur = prefs.getBoolean("depthBlur", false),
         drawerCategorized = prefs.getBoolean("drawerCategorized", false),
         dockBackground = prefs.getBoolean("dockBackground", true),
+        dockIconBaseStyle = IconBaseStyle.entries.firstOrNull { it.name == prefs.getString("dockIconBaseStyle", null) },
+        drawerIconBaseStyle = IconBaseStyle.entries.firstOrNull { it.name == prefs.getString("drawerIconBaseStyle", null) },
         dockIconGlass = prefs.getBoolean("dockIconGlass", true),
         dockIconGlassStrength = iconGlassAmount(true, prefs.getFloat("dockIconGlassStrength", DEFAULT_ICON_GLASS)),
         drawerIconGlass = prefs.getBoolean("drawerIconGlass", true),
@@ -231,6 +239,8 @@ class SettingsStore(context: Context) {
             .putBoolean("drawerLabels", s.drawerLabels)
             .putFloat("motionScale", s.motionScale)
             .putBoolean("autoKeyboard", s.autoKeyboard)
+            .putBoolean("bottomGlance", s.bottomGlance)
+            .putFloat("mediaArtTint", s.mediaArtTint.coerceIn(0f, 1f))
             .putBoolean("showStatusChips", s.showStatusChips)
             .putBoolean("systemBlur", s.systemBlur)
             .putBoolean("depthEffect", s.depthEffect)
@@ -261,6 +271,8 @@ class SettingsStore(context: Context) {
             .putBoolean("depthBlur", s.depthBlur)
             .putBoolean("drawerCategorized", s.drawerCategorized)
             .putBoolean("dockBackground", s.dockBackground)
+            .putString("dockIconBaseStyle", s.dockIconBaseStyle?.name)
+            .putString("drawerIconBaseStyle", s.drawerIconBaseStyle?.name)
             .putBoolean("dockIconGlass", s.dockIconGlass)
             .putFloat("dockIconGlassStrength", iconGlassAmount(true, s.dockIconGlassStrength))
             .putBoolean("drawerIconGlass", s.drawerIconGlass)

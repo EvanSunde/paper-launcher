@@ -1,5 +1,7 @@
 package app.atmos.ui.home
 
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.ui.layout.onSizeChanged
 import android.os.SystemClock
 import android.text.format.DateFormat
 import androidx.compose.animation.AnimatedContent
@@ -178,12 +180,23 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
     val settings = LocalSettings.current
     val density = LocalDensity.current
     val now = rememberMinute()
-    val align = when { layout.glanceAlign < 0.3f -> Alignment.Start; layout.glanceAlign > 0.7f -> Alignment.End; else -> Alignment.CenterHorizontally }
-    // The glance reads its own patch of wallpaper, just under the clock, and picks light or dark text
-    // (with a soft shadow where the background is busy) for exactly that spot.
+    val atBottom = settings.bottomGlance
+    val bias = if (atBottom) 0.5f else layout.glanceAlign
+    val align = when { bias < 0.3f -> Alignment.Start; bias > 0.7f -> Alignment.End; else -> Alignment.CenterHorizontally }
+    val predictions = controller.dock.filterNotNull()
+    val preferredIcon = settings.dockIconDp + if (settings.adaptiveDockSize) settings.dockBoost else 0
+    val nav = WindowInsets.navigationBars.getBottom(density)
+    var dockHeight by remember { mutableIntStateOf(0) }
+    var glanceHeight by remember { mutableIntStateOf(0) }
     val screenH = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.coerceAtLeast(1)
-    val glanceInk = remember(setup.maps, layout.clockBottom / 24, layout.glanceAlign) {
-        setup.maps?.let { ClockPlanner.glanceInk(it, (layout.clockBottom + 8 * density.density) / screenH, layout.glanceAlign) }
+    val bottomPx = with(density) {
+        if (predictions.isEmpty()) nav + 14.dp.roundToPx() else maxOf(dockHeight, nav + (preferredIcon + 36).dp.roundToPx()) + 9.dp.roundToPx()
+    }
+    val inkY = with(density) {
+        if (atBottom) screenH - bottomPx - maxOf(glanceHeight, 30.dp.roundToPx()) else layout.clockBottom + 8.dp.roundToPx()
+    }
+    val glanceInk = remember(setup.maps, inkY / 16, bias, screenH) {
+        setup.maps?.let { ClockPlanner.glanceInk(it, (inkY.toFloat() / screenH).coerceIn(0f, 1f), bias) }
     }
     val glancePalette = remember(setup.ink, glanceInk) { glanceInk?.let { toneInk(setup.ink, it.light) } ?: setup.ink }
     val glanceShadow = glanceInk?.halo ?: 0f
@@ -191,15 +204,16 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
 
     BoxWithConstraints(modifier.fillMaxSize()) {
         val tilt by motion.tilt
-        // 3. Glance and chips: always above the subject, so they stay readable.
         CompositionLocalProvider(LocalPalette provides glancePalette, LocalGlanceShadow provides glanceShadow) {
+            val placement = if (atBottom) {
+                Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { bottomPx.toDp() })
+            } else Modifier.offset { IntOffset(0, layout.clockBottom + with(density) { 6.dp.roundToPx() }) }
+                .graphicsLayer { translationX = tilt.x * float; translationY = tilt.y * float }
             Column(
-                Modifier
-                    .fillMaxWidth()
-                    .offset { IntOffset(0, layout.clockBottom + with(density) { 6.dp.roundToPx() }) }
+                placement.fillMaxWidth()
                     .testTag("home-glance")
+                    .onSizeChanged { glanceHeight = it.height }
                     .padding(horizontal = 26.dp)
-                    .graphicsLayer { translationX = tilt.x * float; translationY = tilt.y * float }
                     .graphicsLayer { alpha = if (controller.clockEdit != null) 0.25f else 1f },
                 horizontalAlignment = align,
             ) {
@@ -210,12 +224,8 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
                 }
             }
         }
-
-        // Position the whole compact group independently of its physical order: strongest
-        // stays on the right in every locale. Glass hugs suggestions, not empty slots.
-        val predictions = controller.dock.filterNotNull()
+        // The strongest prediction remains in the physical right slot, even if the dock is centered.
         if (predictions.isNotEmpty()) {
-            val preferredIcon = settings.dockIconDp + if (settings.adaptiveDockSize) settings.dockBoost else 0
             val cell = dockCellSize(maxWidth.value, predictions.size, preferredIcon)
             CompositionLocalProvider(
                 androidx.compose.ui.platform.LocalLayoutDirection provides androidx.compose.ui.unit.LayoutDirection.Ltr,
@@ -223,6 +233,7 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
                 Dock(
                     controller, predictions,
                     Modifier.align(if (settings.dockAlignment == DockAlignment.Right) AbsoluteAlignment.BottomRight else Alignment.BottomCenter)
+                        .onSizeChanged { dockHeight = it.height }
                         .navigationBarsPadding()
                         .padding(start = 12.dp, end = 12.dp, bottom = 14.dp)
                         .width((16 + cell * predictions.size).dp),
@@ -447,7 +458,7 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
                 contentAlignment = Alignment.Center,
             ) {
                 val iconSize = iconDp.dp
-                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f, glassAmount = iconGlass)
+                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f, glassAmount = iconGlass, baseStyle = settings.dockIconBaseStyle)
                 else Spacer(Modifier.size(iconSize))
             }
         }

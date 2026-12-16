@@ -127,6 +127,7 @@ import app.atmos.ui.LauncherController
 import app.atmos.ui.common.AppTile
 import app.atmos.ui.common.Glyphs
 import app.atmos.ui.common.LocalDrawerIconWallpaper
+import app.atmos.ui.common.LocalDrawerWallpaperInk
 import app.atmos.ui.common.LocalSettings
 import app.atmos.ui.common.glideTarget
 import app.atmos.ui.glass.LocalPalette
@@ -156,6 +157,10 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
     val appearance = remember(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor) {
         drawerAppearance(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor)
     }
+    val iconInk = remember(wallpaperPalette, appearance.palette.isLight) {
+        val hue = OkLch.from(wallpaperPalette.accent)
+        hue.copy(l = if (appearance.palette.isLight) 0.38 else 0.86).toColor()
+    }
     // The drawer position is read only inside layout/draw lambdas below, so a swipe redraws without recomposing.
     val isOpen by remember(controller) { derivedStateOf { controller.drawerProgress >= 0.995f } }
     val isClosing by remember(controller) { derivedStateOf { controller.drawerProgress < 0.5f } }
@@ -172,22 +177,35 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
     // Pull down at the top of the list to close; push back up to reopen. The release velocity carries over.
     val nested = remember(controller) {
         object : NestedScrollConnection {
+            private var draggingDrawer = false
+
+            private fun drag(dy: Float): Offset {
+                if (!draggingDrawer) {
+                    draggingDrawer = true
+                    controller.onDragStart(fromDrawer = true)
+                }
+                controller.onDrag(dy)
+                return Offset(0f, dy)
+            }
             override fun onPreScroll(available: Offset, source: NestedScrollSource): Offset {
                 if (source == NestedScrollSource.UserInput && controller.drawerProgress < 1f && available.y < 0f) {
-                    controller.onDrag(available.y); return Offset(0f, available.y)
+                    return drag(available.y)
                 }
                 return Offset.Zero
             }
             override fun onPostScroll(consumed: Offset, available: Offset, source: NestedScrollSource): Offset {
-                if (source == NestedScrollSource.UserInput && controller.drawerProgress > 0f && available.y > 0f) {
-                    controller.onDrag(available.y); return Offset(0f, available.y)
+                if (source == NestedScrollSource.UserInput && (draggingDrawer || controller.drawerProgress > 0f) && available.y > 0f) {
+                    return drag(available.y)
                 }
                 return Offset.Zero
             }
             override suspend fun onPreFling(available: Velocity): Velocity {
-                if (controller.drawerProgress > 0f && controller.drawerProgress < 1f) {
+                if (draggingDrawer) {
+                    draggingDrawer = false
+                    // At the upper boundary the list can inherit an upward fling.
+                    if (controller.drawerProgress >= 1f && available.y <= 0f) return Velocity.Zero
                     controller.settle(available.y)
-                    return available
+                    return Velocity(0f, available.y)
                 }
                 return Velocity.Zero
             }
@@ -230,7 +248,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
         val available = (maxWidth.value - 50f).coerceAtLeast(1f)
         val cols = columnsForDrawer(available, settings.drawerIconDp, settings.drawerSpacing.sideRoom)
         val gridIcon = minOf(settings.drawerIconDp.toFloat(), (available / cols - 6f).coerceAtLeast(24f)).dp
-        CompositionLocalProvider(LocalPalette provides appearance.palette, LocalBackdrop provides null, LocalDrawerIconWallpaper provides backdrop) {
+        CompositionLocalProvider(LocalPalette provides appearance.palette, LocalBackdrop provides null, LocalDrawerIconWallpaper provides backdrop, LocalDrawerWallpaperInk provides iconInk) {
             Column(
                 Modifier
                     .fillMaxSize()
@@ -240,7 +258,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                     .graphicsLayer {
                         val p = drawerProgress()
                         val zoom = 0.985f + 0.015f * p
-                        translationY = (1f - p) * 110.dp.toPx()
+                        translationY = (1f - p) * controller.drawerTravelPx
                         scaleX = zoom
                         scaleY = zoom
                         transformOrigin = TransformOrigin(0.5f, 0f)
@@ -248,7 +266,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                     .clip(shape)
-                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress)
+                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress) { controller.drawerTravelPx }
                     .then(if (openForAccessibility) Modifier else Modifier.semantics { hideFromAccessibility() })
                     .testTag("paper-drawer")
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
@@ -361,7 +379,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         )
                     }
                 } else {
-                    SearchResults(controller, visible)
+                    SearchResults(controller, visible, Modifier.nestedScroll(nested))
                 }
             }
         }
@@ -378,6 +396,7 @@ private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boo
         AppTile(
             app = app, iconSize = iconSize, showLabel = labels, labelColor = palette.onGlass, onGlass = false,
             glassAmount = LocalSettings.current.drawerIconMaterial,
+            baseStyle = LocalSettings.current.drawerIconBaseStyle,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -437,7 +456,7 @@ private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Bool
             .padding(horizontal = 8.dp, vertical = (LocalSettings.current.drawerSpacing.tilePadding - 3).dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppIconView(app, (LocalSettings.current.drawerIconDp - 11).coerceIn(30, 66).dp, glassAmount = LocalSettings.current.drawerIconMaterial)
+        AppIconView(app, (LocalSettings.current.drawerIconDp - 11).coerceIn(30, 66).dp, glassAmount = LocalSettings.current.drawerIconMaterial, baseStyle = LocalSettings.current.drawerIconBaseStyle)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(app.label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 15.5.sp, color = palette.onGlass), maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -493,6 +512,7 @@ private fun Modifier.drawerVeil(
     shape: Shape,
     reactive: Boolean,
     progress: () -> Float,
+    travel: () -> Float,
 ): Modifier = drawWithCache {
     fun surface(c: Color) = c.copy(alpha = when {
         backdrop != null -> (c.alpha - 0.045f).coerceAtLeast(if (appearance.palette.isLight) 0.73f else 0.77f)
@@ -503,7 +523,6 @@ private fun Modifier.drawerVeil(
         0.35f to surface(appearance.middle),
         1f to surface(appearance.bottom),
     )
-    val rise = 110.dp.toPx()
     val outline = shape.createOutline(size, layoutDirection, this)
     val lightSide = ((backdrop?.lightSide ?: -0.4f) * 0.5f + 0.5f).coerceIn(0f, 1f)
     val sheen = Brush.linearGradient(
@@ -519,6 +538,7 @@ private fun Modifier.drawerVeil(
     val stroke = Stroke(1.3.dp.toPx())
     onDrawWithContent {
         if (backdrop != null) {
+            val rise = travel()
             // Counter-translate the cached wallpaper under the moving panel. The glass travels,
             // but samples roughly the same screen-space wallpaper pixels behind it.
             val p = progress().coerceIn(0f, 1f)
@@ -534,7 +554,7 @@ private fun Modifier.drawerVeil(
             // A narrow top shoulder picks up displaced wallpaper colors instead of a flat white stripe.
             val shoulder = 25.dp.toPx()
             val p = progress().coerceIn(0f, 1f)
-            val reflectedY = -((1f - p) * rise + shoulder * 0.62f).roundToInt()
+            val reflectedY = -((1f - p) * travel() + shoulder * 0.62f).roundToInt()
             clipRect(bottom = shoulder.coerceAtMost(size.height)) {
                 withTransform({ scale(1.045f, 1f, pivot = Offset(size.width * lightSide, 0f)) }) {
                     drawImage(backdrop.blur, dstOffset = IntOffset(0, reflectedY),
@@ -726,7 +746,7 @@ private fun start(ctx: Context, i: Intent) {
 }
 
 @Composable
-private fun SearchResults(controller: LauncherController, apps: List<AppEntry>) {
+private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val results = remember(controller.query, apps) { SearchEngine.search(controller.query, apps, controller.predictedKeys()) }
     val appHits = results.filterIsInstance<SearchResult.App>()
@@ -742,7 +762,7 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>) 
     val ai = ctx.atmos.ai
     val canAsk = remember(controller.query) { ai.looksLikeRequest(controller.query) }
     var askReply by remember(controller.query) { mutableStateOf<String?>(null) }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp)) {
+    LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp)) {
         results.filterIsInstance<SearchResult.Calc>().forEach { c ->
             item {
                 ResultCard(Glyphs.Calc, "= ${c.value}", "Tap to copy", big = true) { perform(ctx, controller, c) }

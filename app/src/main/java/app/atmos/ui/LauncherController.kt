@@ -14,6 +14,8 @@ import android.os.Build
 import android.view.View
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
+import androidx.compose.animation.core.Easing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animate
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -24,6 +26,7 @@ import androidx.compose.ui.geometry.Rect
 import app.atmos.SettingsActivity
 import app.atmos.atmos
 import app.atmos.core.haptics.Haptics
+import app.atmos.core.motion.DrawerMotion
 import app.atmos.core.motion.Fling
 import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
@@ -58,7 +61,7 @@ import kotlinx.coroutines.withTimeoutOrNull
 /**
  * State and actions for the launcher window. Compose reads its fields; gestures write them.
  * The drawer's position is one number, [drawerProgress] (0 closed, 1 open), driven directly by the finger
- * and settled by a spring that starts at the finger's release velocity.
+ * and settled with a finite, velocity-aware path.
  */
 class LauncherController(private val activity: ComponentActivity) {
     val app = activity.atmos
@@ -118,6 +121,7 @@ class LauncherController(private val activity: ComponentActivity) {
     var pickImages: () -> Unit = {}
     /** Pixels of finger travel that take the drawer from closed to open. Set from layout. */
     var travelPx = 1600f
+    val drawerTravelPx: Float get() = minOf(travelPx, 210f * dp).coerceAtLeast(1f)
 
     private val dockModel = DockModel(DOCK_SLOTS)
     private var settleJob: Job? = null
@@ -137,18 +141,20 @@ class LauncherController(private val activity: ComponentActivity) {
     // ---- Drawer physics -------------------------------------------------------------------------
 
     private var dragFromRight = false
+    private var dragOnDrawer = false
 
-    fun onDragStart(x: Float = 0f) {
+    fun onDragStart(x: Float = 0f, fromDrawer: Boolean = drawerProgress > 0f) {
         settleJob?.cancel()
         downDrag = 0f; shadeOpened = false; crossedHalf = drawerProgress >= 0.5f
         dragFromRight = widthPx > 0f && x > widthPx / 2f
+        dragOnDrawer = fromDrawer
     }
 
     private val dp = activity.resources.displayMetrics.density
 
     /** [deltaPx]: positive = finger moving down. */
     fun onDrag(deltaPx: Float) {
-        if (drawerProgress == 0f && (deltaPx > 0f || downDrag > 0f)) {
+        if (!dragOnDrawer && drawerProgress == 0f && (deltaPx > 0f || downDrag > 0f)) {
             // Swiping down on Home: a deliberate pull (about 2 cm) opens the shade while the finger is
             // still down; a shorter pull only counts if it ends in a real flick (see [settle]). A small
             // wobble at the start of another gesture no longer drops the shade.
@@ -156,19 +162,19 @@ class LauncherController(private val activity: ComponentActivity) {
             if (!shadeOpened && downDrag > 120f * dp) swipeDown()
             return
         }
-        setProgress(drawerProgress - deltaPx / travelPx)
+        if (deltaPx < 0f) dragOnDrawer = true
+        setProgress(drawerProgress - deltaPx / drawerTravelPx, finishClosing = false)
     }
 
-    /** [velocityY]: px/s, positive = down. The spring's end is chosen by where the fling would land. */
+    /** [velocityY]: px/s, positive = down. Choose the end from a short projection of the actual release velocity. */
     fun settle(velocityY: Float) {
         if (shadeOpened) return
         if (drawerProgress == 0f && downDrag > 0f) {
             if (downDrag > 44f * dp && velocityY > 1100f * dp / 2.75f) swipeDown()
             return
         }
-        val projected = Fling.project(drawerProgress * travelPx, -velocityY) / travelPx
-        val target = if (projected > 0.5f) 1f else 0f
-        animateTo(target, -velocityY / travelPx)
+        val velocity = (-velocityY / drawerTravelPx).takeIf(Float::isFinite) ?: 0f
+        animateTo(DrawerMotion.target(drawerProgress, velocity), velocity, fromGesture = true)
     }
 
     private fun swipeDown() {
@@ -181,24 +187,30 @@ class LauncherController(private val activity: ComponentActivity) {
         if (animated) animateTo(0f, 0f) else { settleJob?.cancel(); setProgress(0f) }
     }
 
-    private fun animateTo(target: Float, velocity: Float) {
+    private fun animateTo(target: Float, velocity: Float, fromGesture: Boolean = false) {
         settleJob?.cancel()
+        val start = drawerProgress
+        val path = DrawerMotion.settle(start, target, velocity, settings.settings.value.motionScale, fromGesture)
+        if (path.millis == 0) {
+            setProgress(target)
+            return
+        }
         settleJob = uiScope.launch {
-            animate(drawerProgress, target, velocity, Springs.Fluid.spec(settings.settings.value.motionScale, 0.001f)) { v, _ ->
-                setProgress(v)
+            animate(start, target, animationSpec = tween(path.millis, easing = Easing(path::fraction))) { v, _ ->
+                setProgress(v, finishClosing = false)
             }
             setProgress(target)
         }
     }
 
-    private fun setProgress(p: Float) {
+    private fun setProgress(p: Float, finishClosing: Boolean = true) {
         val v = p.coerceIn(0f, 1f)
-        val returnedHome = drawerProgress > 0f && v == 0f
+        val returnedHome = v == 0f && finishClosing
         if (v > 0f) predictionRefreshPending = true
         if (v >= 0.5f && !crossedHalf) { crossedHalf = true; haptics.threshold() }
         if (v < 0.5f) crossedHalf = false
         drawerProgress = v
-        if (v == 0f && query.isNotEmpty()) query = ""
+        if (returnedHome && query.isNotEmpty()) query = ""
         applySystemBlur(v)
         if (returnedHome && predictionRefreshPending) refreshSuggestions()
     }
@@ -426,13 +438,13 @@ class LauncherController(private val activity: ComponentActivity) {
             face = ClockFace.parse(t.face),
             mode = settings.settings.value.clockMode, y = t.y, x = t.xBias, scale = t.scale, depth = t.depth, split = t.split,
             layer = t.layer ?: ClockLayer.Auto,
-        ).also { it.inheritFace = t.face == null }
+        ).also { it.inheritFace = t.face == null; it.manualScale = t.manualScale || kotlin.math.abs(t.scale - 1f) > 0.01f }
     }
 
     fun resetClockEdit() {
         haptics.tick()
         clockEdit?.let { e ->
-            e.face = null; e.y = null; e.x = null; e.scale = 1f; e.depth = null; e.split = null
+            e.face = null; e.y = null; e.x = null; e.scale = 1f; e.manualScale = false; e.depth = null; e.split = null
             e.inheritFace = true; e.resetRequested = true; e.allWallpapers = false
             e.layer = app.clockTweaks.globalLayer(); e.layerChanged = false
         }
@@ -453,7 +465,7 @@ class LauncherController(private val activity: ComponentActivity) {
         if (e.allWallpapers && e.layerChanged) app.clockTweaks.setGlobalLayer(e.layer)
         app.clockTweaks.apply(setup.profile) {
             it.copy(
-                y = e.y, x = e.x, centered = null, scale = e.scale,
+                y = e.y, x = e.x, centered = null, scale = e.scale, manualScale = e.manualScale,
                 depth = if (e.allWallpapers || e.layerChanged) null else e.depth,
                 split = e.split, face = if (e.allWallpapers) null else face,
                 layer = if (e.layerChanged) e.layer.takeUnless { e.allWallpapers } else ownLayer,

@@ -1,7 +1,10 @@
 package app.atmos.ui.station
 
+import kotlinx.coroutines.launch
+import androidx.compose.runtime.rememberCoroutineScope
 import app.atmos.ui.common.pressable
 import android.appwidget.AppWidgetProviderInfo
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -44,7 +47,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
 import app.atmos.atmos
 import app.atmos.core.motion.LocalMotionScale
-import app.atmos.core.motion.Springs
+import app.atmos.core.motion.popupSpec
 import app.atmos.ui.LauncherController
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.glass.glass
@@ -59,9 +62,14 @@ fun WidgetPicker(controller: LauncherController) {
     val motion = LocalMotionScale.current
     val slide = remember { Animatable(1f) }
     val px = with(LocalDensity.current) { 700.dp.toPx() }
-    LaunchedEffect(Unit) { slide.animateTo(0f, Springs.Fluid.spec(motion)) }
+    LaunchedEffect(Unit) { slide.animateTo(0f, popupSpec(true, motion)) }
+    val scope = rememberCoroutineScope()
+    fun dismiss() = scope.launch {
+        slide.animateTo(1f, popupSpec(false, motion, 1f - slide.value)); controller.closeSheet()
+    }
+    BackHandler { dismiss() }
     val providers by produceState<List<AppWidgetProviderInfo>>(emptyList()) { value = withContext(Dispatchers.IO) { app.widgets.providers() } }
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { controller.closeSheet() } }) {
+    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { dismiss() } }) {
         Column(
             Modifier.align(Alignment.BottomCenter).fillMaxWidth().fillMaxHeight(0.82f)
                 .graphicsLayer { translationY = slide.value * px }

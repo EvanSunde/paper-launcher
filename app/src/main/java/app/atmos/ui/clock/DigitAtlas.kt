@@ -147,6 +147,22 @@ class DigitAtlas(
             return paint.measureText(text) to (-b.top).toFloat()
         }
 
+        /** Envelope for any time, including the widest digit and cap-height combination. */
+        fun clockEnvelope(context: Context, spec: FontSpec, sizePx: Float, digits: Int, separator: Boolean): Pair<Float, Float> {
+            val tf = synchronized(faces) { faces.getOrPut(spec.variation()) { typeface(context, spec) } }
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = tf; textSize = sizePx }
+            val b = Rect()
+            var width = 0f
+            var cap = 0f
+            for (ch in '0'..'9') {
+                val ink = ch.toString()
+                paint.getTextBounds(ink, 0, 1, b)
+                width = max(width, max(paint.measureText(ink), b.right.toFloat()) - minOf(0, b.left))
+                cap = max(cap, -b.top.toFloat())
+            }
+            return (width * digits + if (separator) paint.measureText(":") else 0f) to cap
+        }
+
         private fun typeface(context: Context, spec: FontSpec): Typeface {
             val f = fontFile ?: synchronized(this) {
                 fontFile ?: File(context.filesDir, "fonts/roboto_flex.ttf").also { out ->

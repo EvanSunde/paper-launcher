@@ -47,6 +47,7 @@ import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.vector.ImageVector
 import app.atmos.ui.common.pressable
@@ -423,7 +424,7 @@ private fun NeedsTile(controller: LauncherController, needs: List<NeedItem>, mod
 }
 
 /**
- * Now playing, lit by the album: the artwork, blurred, fills the card, washed in its own main color;
+ * Now playing: keep the artwork sharp in its thumbnail and let its color tint the Station glass;
  * controls read the player's live state (never a remembered one), so play after pause always works.
  */
 @Composable
@@ -431,11 +432,9 @@ private fun MediaTile(controller: LauncherController, m: app.atmos.notify.MediaS
     val ctx = LocalContext.current
     val hub = ctx.atmos.notifications
     val palette = LocalPalette.current
-    var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(m.playing) { while (m.playing) { now = System.currentTimeMillis(); delay(250) } }
-    val pos = if (m.playing && m.updatedAt > 0) m.position + (android.os.SystemClock.elapsedRealtime() - m.updatedAt) else m.position
-    val tint = m.artColor ?: palette.accent
-    val onArt = if (tint.luminance() > 0.55f) Color(0xFF14141A) else Color.White
+    val tintAmount = LocalSettings.current.mediaArtTint.coerceIn(0f, 1f)
+    val tint = m.artColor?.let { lerp(palette.accent, it, 0.78f) } ?: palette.accent
+    val onArt = palette.onGlass
     val shape = RoundedCornerShape(28.dp)
     fun toggle() {
         hub.media()?.let { c ->
@@ -446,8 +445,11 @@ private fun MediaTile(controller: LauncherController, m: app.atmos.notify.MediaS
         controller.haptics.confirm()
     }
     Box(modifier.fillMaxWidth().clip(shape).glass(shape, emphasis = 1.2f)) {
-        m.artBlur?.let { Image(it, null, Modifier.matchParentSize().graphicsLayer { alpha = 0.85f }, contentScale = ContentScale.Crop) }
-        Box(Modifier.matchParentSize().background(androidx.compose.ui.graphics.Brush.verticalGradient(listOf(tint.copy(alpha = 0.55f), tint.copy(alpha = 0.80f)))))
+        if (m.artColor != null && tintAmount > 0f) {
+            Box(Modifier.matchParentSize().background(Brush.linearGradient(
+                listOf(tint.copy(alpha = 0.32f * tintAmount), tint.copy(alpha = 0.06f * tintAmount), Color.Transparent),
+            )))
+        }
         Column(Modifier.padding(18.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(Modifier.size(88.dp).graphicsLayer { shadowElevation = 18f; this.shape = RoundedCornerShape(18.dp); clip = true }.background(Color.Black.copy(alpha = 0.2f))) {
@@ -461,14 +463,8 @@ private fun MediaTile(controller: LauncherController, m: app.atmos.notify.MediaS
                 }
             }
             Spacer(Modifier.height(14.dp))
-            if (m.duration > 0) {
-                Progress((pos.toFloat() / m.duration).coerceIn(0f, 1f), Modifier.pointerInput(m.duration) {
-                    detectTapGestures { o -> hub.media()?.transportControls?.seekTo((o.x / size.width * m.duration).toLong()) }
-                }, color = onArt)
-                Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
-                    Text(mmss(pos), style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = onArt.copy(alpha = 0.7f)), modifier = Modifier.weight(1f))
-                    Text("-" + mmss((m.duration - pos).coerceAtLeast(0)), style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = onArt.copy(alpha = 0.7f)))
-                }
+            if (m.duration > 0) StationMediaProgress(m, controller.stationVisible, onArt) { position ->
+                hub.media()?.transportControls?.seekTo(position)
             }
             Spacer(Modifier.height(8.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
@@ -487,6 +483,25 @@ private fun MediaButton(icon: androidx.compose.ui.graphics.vector.ImageVector, c
         contentAlignment = Alignment.Center,
     ) {
         Image(icon, null, Modifier.size(size * 0.42f), colorFilter = ColorFilter.tint(if (filled) (if (color == Color.White) Color(0xFF14141A) else Color.White) else color))
+    }
+}
+
+@Composable
+private fun StationMediaProgress(m: app.atmos.notify.MediaState, visible: Boolean, ink: Color, onSeek: (Long) -> Unit) {
+    var t by remember { mutableLongStateOf(android.os.SystemClock.elapsedRealtime()) }
+    LaunchedEffect(visible, m.playing, m.updatedAt) {
+        t = android.os.SystemClock.elapsedRealtime()
+        while (visible && m.playing) { delay(250); t = android.os.SystemClock.elapsedRealtime() }
+    }
+    val seek by androidx.compose.runtime.rememberUpdatedState(onSeek)
+    val advanced = if (m.playing && m.updatedAt > 0) (t - m.updatedAt).coerceAtLeast(0L) else 0L
+    val position = (m.position + advanced).coerceIn(0L, m.duration)
+    Progress(position.toFloat() / m.duration, Modifier.pointerInput(m.duration) {
+        detectTapGestures { at -> seek(((at.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f) * m.duration).toLong()) }
+    }, color = ink)
+    Row(Modifier.fillMaxWidth().padding(top = 4.dp)) {
+        Text(mmss(position), style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 11.sp, color = ink.copy(alpha = 0.76f)), modifier = Modifier.weight(1f))
+        Text("-" + mmss(m.duration - position), style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 11.sp, color = ink.copy(alpha = 0.76f)))
     }
 }
 

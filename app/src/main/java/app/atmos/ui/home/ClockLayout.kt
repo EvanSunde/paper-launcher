@@ -10,6 +10,9 @@ import app.atmos.ui.clock.SceneRead
 import app.atmos.wallpaper.SceneProfile
 import kotlin.math.abs
 
+/** A checked alternative. Coordinates use the same bias/height space as the manual editor. */
+data class ClockAlternative(val x: Float, val y: Float, val size: Float)
+
 /** Where and how the clock sits on this wallpaper. */
 @Immutable
 data class ClockPlacement(
@@ -27,6 +30,8 @@ data class ClockPlacement(
     /** Ink read from the pixels behind the digits; null = from [backdropLuma]. */
     val ink: InkPlan? = null,
     val surface: SpatialClockSurface? = null,
+    val rawScale: Float = scale,
+    val alternatives: List<ClockAlternative> = emptyList(),
 ) {
     val hasOcclusion: Boolean get() = depth || split?.let { it.hours.behind || it.minutes.behind } == true
 

@@ -261,12 +261,7 @@ fun LauncherRoot(controller: LauncherController) {
             if (controller.sheet == Sheet.Widgets) WidgetPicker(controller)
             controller.pause?.let { MindfulPause(it, onResolve = controller::resolvePause) }
             ClockEditor(controller, liveSetup, homeLayout)
-            val menuMaterial = remember(sourcePalette, settings.menuSurfaceTone, settings.menuGlassDensity) {
-                surfaceColors(sourcePalette, settings.menuSurfaceTone, settings.menuGlassDensity)
-            }
-            CompositionLocalProvider(LocalPalette provides menuMaterial.palette) {
-                GlideMenuOverlay(controller.menu, menuMaterial.veil, menuMaterial.danger)
-            }
+            GlideMenuOverlay(controller.menu)
         }
     }
 }

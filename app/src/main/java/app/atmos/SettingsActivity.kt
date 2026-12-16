@@ -1,5 +1,12 @@
 package app.atmos
 
+import app.atmos.data.IconBaseStyle
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.draw.clip
+import androidx.compose.foundation.Image
+import android.content.Intent
 import android.app.role.RoleManager
 import android.os.Bundle
 import android.view.WindowManager
@@ -151,13 +158,14 @@ class SettingsActivity : ComponentActivity() {
 
     /** Settings, grouped: a short list of categories, each opening its own page. */
     private enum class Page(val title: String, val blurb: String, val mark: String) {
-        Clock("Clock", "Faces, glass, size and placement", "◷"),
-        Wallpaper("Wallpaper", "Photos, playlists and theme colors", "▧"),
+        Clock("Clock Studio", "Edit and preview on your actual wallpaper", "◷"),
+        Wallpaper("Wallpaper & Spatial", "Photos, theme colors, depth and parallax", "▧"),
         Spatial("Spatial depth", "3D motion, layers and depth-guided clock", "◈"),
-        Look("Appearance and motion", "Icons, glow, moods and animations", "✦"),
-        Home("Home and dock", "Suggestions, dock and gestures", "⌂"),
-        Drawer("Drawer and search", "Frost, icon lenses, tint and layout", "▦"),
-        Surfaces("Station and menus", "Backdrop tone and contrast", "◫"),
+        Look("Icons & Glass", "Wallpaper-colored symbols, icon bases and menus", "✦"),
+        Motion("Motion & accessibility", "Drawer timing, animation speed and visibility", "〰"),
+        Home("Home & Dock", "Suggestions, dock and gestures", "⌂"),
+        Drawer("Drawer & Search", "Frost, icon lenses, tint and layout", "▦"),
+        Surfaces("Station", "Layout, contrast and album-art tint", "◫"),
         Notifications("Notifications", "Needs you and VIPs", "♢"),
         Ai("AI", "On-device or your own provider", "◇"),
         Privacy("Privacy and data", "Learning, export and restore", "◉"),
@@ -166,30 +174,30 @@ class SettingsActivity : ComponentActivity() {
     private data class SettingMatch(val title: String, val page: Page, val section: String?, val terms: String)
 
     private val targets = listOf(
-        SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged style"),
-        SettingMatch("Perspective wrap", Page.Clock, "Perspective face", "scene wrapping curvature tilt depth angle lane road flat"),
-        SettingMatch("Clock color", Page.Clock, "Clock color", "ink tint neutral pigment"),
-        SettingMatch("Liquid Glass clock", Page.Clock, "Liquid Glass style", "reflection refraction lens bend wallpaper sheen lit edge bleed fill frosted occlusion"),
-        SettingMatch("Submerged clock", Page.Clock, "Submerged style", "water dye density lens refraction aquarium"),
-        SettingMatch("Spatial wallpaper depth", Page.Spatial, null, "depth anything parallax foreground model layers geometry"),
-        SettingMatch("Blur behind the subject", Page.Clock, "Depth", "background fog blur portrait foreground subject wallpaper"),
-        SettingMatch("Split hours and minutes", Page.Clock, "Split", "split clock two parts digits placement"),
+        SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged style editor live preview"),
+        SettingMatch("Perspective wrap", Page.Clock, "Defaults", "scene wrapping curvature tilt depth angle lane road flat"),
+        SettingMatch("Clock color", Page.Clock, "Defaults", "ink tint neutral pigment"),
+        SettingMatch("Liquid Glass clock", Page.Clock, null, "reflection refraction lens bend wallpaper sheen lit edge bleed fill frosted occlusion finish"),
+        SettingMatch("Submerged clock", Page.Clock, null, "water dye density lens refraction aquarium waterline finish"),
+        SettingMatch("Spatial wallpaper depth", Page.Spatial, "Depth Anything", "depth anything parallax foreground model layers geometry"),
+        SettingMatch("Blur behind the subject", Page.Spatial, "Wallpaper layering", "background fog blur portrait foreground subject wallpaper"),
+        SettingMatch("Split hours and minutes", Page.Clock, "Composition", "split clock two parts digits placement"),
         SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Atmos wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous"),
-        SettingMatch("Glass and motion", Page.Look, "Glass and motion", "animation speed reduced motion blur accessibility"),
         SettingMatch("Dock position and size", Page.Home, "Dock", "alignment center right maximum apps adaptive dock icon mis tap suggestions"),
-        SettingMatch("Dock icon glass", Page.Home, "Dock icon glass", "frosted dock icons glass tint sheen reflection opacity strength"),
-        SettingMatch("Status chips", Page.Home, "Under the clock", "battery headphones sound notification widgets"),
+        SettingMatch("Dock icon glass", Page.Look, "Dock icons", "frosted dock icons glass tint sheen reflection opacity strength no base wallpaper color"),
+        SettingMatch("Date and status placement", Page.Home, "Date and status", "battery headphones sound notification chips glance center bottom date"),
         SettingMatch("Home gestures", Page.Home, "Gestures", "double tap swipe pinch shortcuts"),
-        SettingMatch("Drawer tint and glass", Page.Drawer, "Appearance", "transparent solid custom color background hex"),
-        SettingMatch("Drawer icon glass", Page.Drawer, "Drawer icon glass", "frosted drawer icons sheen reflection strength"),
+        SettingMatch("Drawer tint and glass", Page.Drawer, "Appearance", "transparent solid custom color background hex frosted wallpaper"),
+        SettingMatch("Drawer icon glass", Page.Look, "Drawer icons", "frosted drawer icons sheen reflection strength no base wallpaper color"),
         SettingMatch("Drawer icon size and spacing", Page.Drawer, "Layout", "larger bigger comfortable compact grid size icon labels rows density"),
         SettingMatch("Drawer layout and suggestions", Page.Drawer, "Layout", "grid list number categories sort next up labels"),
         SettingMatch("Drawer keyboard and clipboard", Page.Drawer, "Search", "auto keyboard open typing paste clipboard"),
-        SettingMatch("Station appearance", Page.Surfaces, "Station", "color contrast wallpaper tint readable panel frosted"),
-        SettingMatch("Long-press menu appearance", Page.Surfaces, "Press and hold", "color contrast popup wallpaper tint shortcuts context menu"),
-        SettingMatch("App and drawer animations", Page.Look, "Glass and motion", "opening closing gesture speed scale reduce motion reduce animations"),
+        SettingMatch("Station appearance", Page.Surfaces, "Backdrop", "color contrast wallpaper tint readable panel frosted"),
+        SettingMatch("Station media tint", Page.Surfaces, "Media", "album art poster player color playing now"),
+        SettingMatch("Long-press menu appearance", Page.Look, "Press and hold", "color contrast popup wallpaper tint shortcuts context menu"),
+        SettingMatch("App and drawer animations", Page.Motion, "Transitions", "opening closing gesture speed adaptive settle reduce motion animation"),
         SettingMatch("Hidden apps", Page.Drawer, "Apps", "hide unhide never suggest exclude"),
         SettingMatch("Notification priority", Page.Notifications, "Needs you", "notification VIP important apps alerts"),
         SettingMatch("AI and providers", Page.Ai, null, "assistant on device local claude key"),
@@ -266,11 +274,12 @@ class SettingsActivity : ComponentActivity() {
                     } else {
                         CompositionLocalProvider(sectionTarget provides anchor) {
                             when (pg) {
-                                Page.Clock -> ClockPage()
-                                Page.Wallpaper -> WallpaperPage()
+                                Page.Clock -> ClockPage(wallpaper)
+                                Page.Wallpaper -> WallpaperPage { go(Page.Spatial) }
                                 Page.Spatial -> SpatialPage()
                                 Page.Surfaces -> SurfacesPage(wallpaper)
                                 Page.Look -> LookPage()
+                                Page.Motion -> MotionPage()
                                 Page.Home -> HomePage()
                                 Page.Drawer -> DrawerPage()
                                 Page.Notifications -> NotificationsPage()
@@ -313,8 +322,8 @@ class SettingsActivity : ComponentActivity() {
         }
         if (!atmos.wallpapers.isActive()) OutlinedButton(onClick = { open(Page.Wallpaper) }, modifier = Modifier.fillMaxWidth()) { Text("Turn on Atmos wallpapers") }
         listOf(
-            "Customize" to listOf(Page.Clock, Page.Wallpaper, Page.Spatial, Page.Look),
             "Launcher" to listOf(Page.Home, Page.Drawer, Page.Surfaces),
+            "Customize" to listOf(Page.Clock, Page.Wallpaper, Page.Look, Page.Motion),
             "Notifications and data" to listOf(Page.Notifications, Page.Ai, Page.Privacy),
         ).forEach { (group, entries) ->
             Section(group)
@@ -325,52 +334,47 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun ClockPage() {
+    private fun ClockPage(wallpaper: AtmosPalette) {
         val store = atmos.settings
         val s by store.settings.collectAsStateWithLifecycle()
-        Hint("Long-press the clock on Home (or pinch) to move it, resize it, split it around the subject and preview faces.")
-        Choice("Size", ClockMode.entries, s.clockMode, { it.name }) { v -> store.update { it.copy(clockMode = v) } }
-        Choice("Face", listOf("Auto") + app.atmos.ui.clock.ClockFace.entries.map { it.name }, s.clockFace, { n -> app.atmos.ui.clock.ClockFace.parse(n)?.label ?: "Auto (fits the wallpaper)" }) { v -> store.update { it.copy(clockFace = v) } }
-        Section("Perspective face")
-        TuningSlider("Wrap strength", s.clockPerspectiveStrength, 0f..1f, steps = 19,
-            display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(clockPerspectiveStrength = v) } }
-        Hint("Controls how much Perspective bends and tilts. Leave it low for a gentler fit.")
-        Section("Clock color")
-        TuningSlider("Wallpaper tint in the digits", s.clockInkTint, 0f..1f, steps = 19,
-            display = { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(clockInkTint = v) } }
-        Hint("Set to 0% for neutral ink. The clock still picks light or dark for readability.")
-        Section("Liquid Glass style")
-        val glassStore = remember { app.atmos.ui.clock.GlassClockSettings.of(this@SettingsActivity) }
-        val glassLook by glassStore.look.collectAsStateWithLifecycle()
-        TuningSlider("Wallpaper color bleed", glassLook.bleed, 0f..1f, steps = 19,
-            display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(bleed = v) } }
-        TuningSlider("Ink fill", glassLook.fill, 0f..1f, steps = 19,
-            display = { "${(it * 100).roundToInt()}%" }) { v -> glassStore.update { it.copy(fill = v) } }
-        Toggle("Keep glass quieter over large subjects", glassLook.respectSubject) { v ->
-            glassStore.update { it.copy(respectSubject = v) }
+        val scene by atmos.wallpapers.scene.collectAsStateWithLifecycle()
+        val sample = scene.takeIf { atmos.wallpapers.isActive() }?.bitmap
+        val photo = remember(sample) { sample?.asImageBitmap() }
+        val shape = RoundedCornerShape(24.dp)
+        Box(Modifier.fillMaxWidth().height(158.dp).clip(shape).background(MaterialTheme.colorScheme.surfaceContainerHigh)) {
+            photo?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+            Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color(0x33070712), Color(0xB8070712)))))
+            Column(Modifier.align(Alignment.BottomStart).padding(17.dp)) {
+                Text("Preview on Home", color = Color.White, style = MaterialTheme.typography.titleLarge)
+                Text("Your wallpaper, actual clock and live controls.", color = Color(0xFFE5E7EE),
+                    style = MaterialTheme.typography.bodyMedium)
+            }
         }
-        ClockSheenSettings(glassLook, glassStore)
-        Hint("Increase fill for stronger digits or bleed for more color from the photo. For a true wallpaper lens, use a Paper wallpaper.")
-        TextButton(onClick = { glassStore.update { app.atmos.ui.clock.GlassLook(waterLens = it.waterLens, waterDye = it.waterDye) } }) { Text("Reset Liquid Glass style") }
-        Section("Submerged style")
-        TuningSlider("Water lens strength", glassLook.waterLens, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) { value ->
-            glassStore.update { it.copy(waterLens = value) }
+        Button(onClick = {
+            startActivity(Intent(this@SettingsActivity, LauncherActivity::class.java)
+                .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                .putExtra("app.atmos.EDIT_CLOCK", true))
+        }, modifier = Modifier.fillMaxWidth()) { Text("Open live clock editor") }
+        Hint("Change a face, size, layer, reflection or waterline on Home. Save for this photo or set a default.")
+        Section("Defaults")
+        Choice("Default clock size", ClockMode.entries, s.clockMode, { it.name }) { v -> store.update { it.copy(clockMode = v) } }
+        Choice("Default face", listOf("Auto") + app.atmos.ui.clock.ClockFace.entries.map { it.name }, s.clockFace,
+            { n -> app.atmos.ui.clock.ClockFace.parse(n)?.label ?: "Auto (fits the wallpaper)" }) { v -> store.update { it.copy(clockFace = v) } }
+        TuningSlider("Perspective wrap", s.clockPerspectiveStrength, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) { v ->
+            store.update { it.copy(clockPerspectiveStrength = v) }
         }
-        TuningSlider("Color in the water", glassLook.waterDye, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) { value ->
-            glassStore.update { it.copy(waterDye = value) }
+        TuningSlider("Wallpaper tint in digits", s.clockInkTint, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) { v ->
+            store.update { it.copy(clockInkTint = v) }
         }
-        Section("Depth")
-        Toggle("Subject steps in front of the clock", s.depthEffect) { v -> store.update { it.copy(depthEffect = v) } }
-        Toggle("Blur the background behind the subject", s.depthBlur, enabled = s.depthEffect) { v -> store.update { it.copy(depthBlur = v) } }
-        Toggle("Clock floats as you tilt the phone", s.tiltParallax) { v -> store.update { it.copy(tiltParallax = v) } }
-        Section("Split")
+        Section("Composition")
         Toggle("Split hours and minutes around the subject", s.splitClock) { v -> store.update { it.copy(splitClock = v) } }
         Toggle("Allow diagonal placement", s.splitAnywhere, enabled = s.splitClock) { v -> store.update { it.copy(splitAnywhere = v) } }
-        Hint("Long-press the home clock for a per-wallpaper override.")
     }
 
     @Composable
     private fun SpatialPage() {
+        val store = atmos.settings
+        val s by store.settings.collectAsStateWithLifecycle()
         val spatial = atmos.wallpapers.spatial
         val spatialInstalled by spatial.installed.collectAsStateWithLifecycle()
         val spatialEnabled by spatial.enabled.collectAsStateWithLifecycle()
@@ -385,8 +389,17 @@ class SettingsActivity : ComponentActivity() {
                 Choice("Spatial movement", app.atmos.wallpaper.SpatialStrength.entries, spatialPrefs.strength, { it.label }) {
                     value -> spatial.tune { it.copy(strength = value) }
                 }
-                Toggle("Use depth to place and shape the clock", spatialPrefs.adaptiveClock) {
+                Toggle("Use depth to fit the clock", spatialPrefs.adaptiveClock) {
                     value -> spatial.tune { it.copy(adaptiveClock = value) }
+                }
+                Toggle("Protect the main subject", spatialPrefs.protectClockSubject, enabled = spatialPrefs.adaptiveClock) { value ->
+                    spatial.tune { it.copy(protectClockSubject = value) }
+                }
+                Toggle("Allow foreground overlap in Auto", spatialPrefs.spatialClockOverlap) { value ->
+                    spatial.tune { it.copy(spatialClockOverlap = value) }
+                }
+                Toggle("Let Perspective follow the surface", spatialPrefs.spatialClockPerspective) { value ->
+                    spatial.tune { it.copy(spatialClockPerspective = value) }
                 }
                 Toggle("Soften distant scenery in the drawer", spatialPrefs.drawerFocus) {
                     value -> spatial.tune { it.copy(drawerFocus = value) }
@@ -406,14 +419,18 @@ class SettingsActivity : ComponentActivity() {
             }
         }
         Hint(spatialStatus.label)
-        Hint("With Auto clock placement, cached depth helps Paper find open surfaces and edges. Manual position still wins. Relative depth is not a 3D reconstruction or object recognition.")
+        Hint("Cached depth helps Paper find readable open space. Your manual position and layer still win.")
+        Section("Wallpaper layering")
+        Toggle("Subject steps in front of the clock", s.depthEffect) { v -> store.update { it.copy(depthEffect = v) } }
+        Toggle("Blur behind the subject", s.depthBlur, enabled = s.depthEffect) { v -> store.update { it.copy(depthBlur = v) } }
+        Toggle("Clock moves a little when you tilt", s.tiltParallax) { v -> store.update { it.copy(tiltParallax = v) } }
     }
 
     @Composable
     private fun SurfacesPage(wallpaper: AtmosPalette) {
         val store = atmos.settings
         val s by store.settings.collectAsStateWithLifecycle()
-        Section("Station")
+        Section("Backdrop")
         val station = remember(wallpaper, s.stationSurfaceTone, s.stationGlassDensity) {
             surfaceColors(wallpaper, s.stationSurfaceTone, s.stationGlassDensity)
         }
@@ -423,20 +440,11 @@ class SettingsActivity : ComponentActivity() {
             value -> store.update { it.copy(stationGlassDensity = value) }
         }
         Toggle("One column for Station cards", s.stationSingleColumn) { v -> store.update { it.copy(stationSingleColumn = v) } }
-        Section("Press and hold")
-        val menu = remember(wallpaper, s.menuSurfaceTone, s.menuGlassDensity) {
-            surfaceColors(wallpaper, s.menuSurfaceTone, s.menuGlassDensity)
+        Section("Media")
+        TuningSlider("Album art tint", s.mediaArtTint, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
+            value -> store.update { it.copy(mediaArtTint = value) }
         }
-        SurfacePreview("App shortcuts", "Remove from suggestions", menu)
-        Choice("Menu tone", SurfaceTone.entries, s.menuSurfaceTone, { it.label }) { v -> store.update { it.copy(menuSurfaceTone = v) } }
-        TuningSlider("Menu backdrop density", s.menuGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
-            value -> store.update { it.copy(menuGlassDensity = value) }
-        }
-        Hint("Paper pairs wallpaper tint with readable text. Increase density for less visible wallpaper.")
-        TextButton(onClick = { store.update { it.copy(
-            stationSurfaceTone = SurfaceTone.Wallpaper, stationGlassDensity = 0.36f,
-            menuSurfaceTone = SurfaceTone.Wallpaper, menuGlassDensity = 0.54f,
-        ) } }) { Text("Reset Station and menus") }
+        Hint("Album art stays in the thumbnail. Set this to 0% for the regular Station glass.")
     }
 
     @Composable
@@ -453,10 +461,11 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun WallpaperPage() {
+    private fun WallpaperPage(openSpatial: () -> Unit) {
         val s by atmos.settings.settings.collectAsStateWithLifecycle()
         val wall by atmos.wallpapers.config.collectAsStateWithLifecycle()
         val systemOn = remember { atmos.wallpapers.systemActive() }
+        NavigationRow("Spatial depth", "Depth Anything, layering and wallpaper motion", "◈", openSpatial)
         Section("Show Atmos wallpapers on")
         Choice("Where", listOf(false, true), s.wallpaperHomeOnly, { if (it) "Home screen only" else "Home and lock screen" }) { homeOnly ->
             atmos.settings.update { it.copy(wallpaperHomeOnly = homeOnly) }
@@ -512,24 +521,57 @@ class SettingsActivity : ComponentActivity() {
     private fun LookPage() {
         val store = atmos.settings
         val s by store.settings.collectAsStateWithLifecycle()
-        val blurSupported = remember { getSystemService(WindowManager::class.java).isCrossWindowBlurEnabled }
+        Section("Icons")
+        Choice("Icon style", IconStyle.entries, s.iconStyle, { it.name }) { v -> store.update { it.copy(iconStyle = v) } }
+        Choice("Glow", GlowSource.entries, s.glowSource, { if (it == GlowSource.App) "App color" else it.name }) { v -> store.update { it.copy(glowSource = v) } }
+        SliderRow("Glow strength", s.glowIntensity, 0f..1f) { v -> store.update { it.copy(glowIntensity = v) } }
+        Section("Dock icons")
+        val dock = s.dockIconBaseStyle ?: (if (s.dockIconGlass && s.iconStyle == IconStyle.Line) IconBaseStyle.Frosted else IconBaseStyle.None)
+        Choice("Dock icon base", IconBaseStyle.entries, dock, { it.name }) { v -> store.update { it.copy(dockIconBaseStyle = v) } }
+        if (dock != IconBaseStyle.None) {
+            TuningSlider("Dock icon glass strength", s.dockIconGlassStrength, 0.25f..1.25f, 19,
+                { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(dockIconGlassStrength = v) } }
+        }
+        Section("Drawer icons")
+        val drawer = s.drawerIconBaseStyle ?: (if (s.drawerIconGlass) IconBaseStyle.Lens else IconBaseStyle.None)
+        Choice("Drawer icon base", IconBaseStyle.entries, drawer, { it.name }) { v -> store.update { it.copy(drawerIconBaseStyle = v) } }
+        if (drawer != IconBaseStyle.None) {
+            TuningSlider("Drawer icon glass strength", s.drawerIconGlassStrength, 0.25f..1.25f, 19,
+                { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(drawerIconGlassStrength = v) } }
+        }
+        Hint("Choose None for wallpaper-colored symbols without the dark disc. This doesn’t change the dock panel or drawer frost.")
+        Section("Press and hold")
+        Choice("Menu text and glass tone", SurfaceTone.entries, s.menuSurfaceTone, { it.label }) { v -> store.update { it.copy(menuSurfaceTone = v) } }
+        TuningSlider("Backing behind menu labels", s.menuGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
+            value -> store.update { it.copy(menuGlassDensity = value) }
+        }
+        Hint("Adjusts support under the labels, not opacity across the whole glass menu.")
         Section("Mood")
         Choice("Mood", Moods.builtIn.map { it.name } + s.customMoods.map { it.name }, s.mood, { it }) { name ->
             Moods.find(name, s.customMoods)?.let { m -> store.update { Moods.apply(it, m) } }
         }
         Toggle("Night mood from 22:00 to 06:00", s.autoNightMood) { v -> store.update { it.copy(autoNightMood = v) } }
         Toggle("Dim and warm late at night", s.nightDim) { v -> store.update { it.copy(nightDim = v) } }
-        Section("Icons")
-        Choice("Icon style", IconStyle.entries, s.iconStyle, { it.name }) { v -> store.update { it.copy(iconStyle = v) } }
-        Choice("Glow", GlowSource.entries, s.glowSource, { if (it == GlowSource.App) "App color" else it.name }) { v -> store.update { it.copy(glowSource = v) } }
-        SliderRow("Glow strength", s.glowIntensity, 0f..1f) { v -> store.update { it.copy(glowIntensity = v) } }
-        Section("Glass and motion")
-        Toggle("Thicker glass in bright sunlight", s.outdoorGlass) { v -> store.update { it.copy(outdoorGlass = v) } }
-        Toggle(if (blurSupported) "System blur behind the drawer" else "System blur (not supported on this phone)", s.systemBlur && blurSupported, enabled = blurSupported) { v -> store.update { it.copy(systemBlur = v) } }
-        Toggle("App launch and Home return motion", s.animateAppTransitions, enabled = s.motionScale > 0f) { v -> store.update { it.copy(animateAppTransitions = v) } }
+    }
+
+    @Composable
+    private fun MotionPage() {
+        val store = atmos.settings
+        val s by store.settings.collectAsStateWithLifecycle()
+        val blurSupported = remember { getSystemService(WindowManager::class.java).isCrossWindowBlurEnabled }
+        Section("Transitions")
+        Hint("Drawer open and close follow your finger. Release speed and distance determine how quickly they finish.")
         Choice("Animation speed", listOf(0f, 0.65f, 1f, 1.4f), s.motionScale,
             { when (it) { 0f -> "Off"; 0.65f -> "Gentle"; 1.4f -> "Quick"; else -> "Balanced" } }) { v ->
             store.update { it.copy(motionScale = v) }
+        }
+        Toggle("App launch and Home return motion", s.animateAppTransitions, enabled = s.motionScale > 0f) { v ->
+            store.update { it.copy(animateAppTransitions = v) }
+        }
+        Section("Visibility")
+        Toggle("Thicker glass in bright sunlight", s.outdoorGlass) { v -> store.update { it.copy(outdoorGlass = v) } }
+        Toggle(if (blurSupported) "System blur behind the drawer" else "System blur (not supported on this phone)", s.systemBlur && blurSupported, enabled = blurSupported) { v ->
+            store.update { it.copy(systemBlur = v) }
         }
     }
 
@@ -557,9 +599,10 @@ class SettingsActivity : ComponentActivity() {
         TextButton(onClick = { store.update { it.copy(dockIconDp = DEFAULT_DOCK_ICON_DP, dockBoost = 0, mistapScore = 0f) } }) {
             Text("Reset dock icon size")
         }
-        Section("Dock icon glass")
-        DockIconGlassSettings(s, store)
-        Section("Under the clock")
+        Section("Date and status")
+        Choice("Placement", listOf(false, true), s.bottomGlance, { if (it) "Bottom center" else "Below clock" }) { v ->
+            store.update { it.copy(bottomGlance = v) }
+        }
         Toggle("Status chips (battery, headphones, sound)", s.showStatusChips) { v -> store.update { it.copy(showStatusChips = v) } }
         Section("Gestures")
         GestureSettings(s, apps)
@@ -603,8 +646,6 @@ class SettingsActivity : ComponentActivity() {
             drawerTintMode = DrawerTintMode.Wallpaper, drawerTintStrength = DEFAULT_DRAWER_TINT, drawerTintColor = DEFAULT_DRAWER_COLOR,
         ) } }) { Text("Reset drawer tint") }
 
-        Section("Drawer icon glass")
-        DrawerIconGlassSettings(s, store)
         Section("Layout")
         TuningSlider("App icon size", s.drawerIconDp.toFloat(), 36f..84f, 23, { "${it.roundToInt()} dp" }) { v ->
             store.update { it.copy(drawerIconDp = v.roundToInt()) }

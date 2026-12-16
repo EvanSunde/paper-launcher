@@ -2,6 +2,7 @@ package app.atmos.ui.wallpaper
 
 import app.atmos.ui.common.pressable
 import android.net.Uri
+import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -60,7 +61,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.atmos.atmos
 import app.atmos.core.motion.LocalMotionScale
-import app.atmos.core.motion.Springs
+import app.atmos.core.motion.popupSpec
 import app.atmos.ui.LauncherController
 import app.atmos.ui.common.Glyphs
 import app.atmos.ui.glass.LocalPalette
@@ -86,8 +87,11 @@ fun WallpaperSheet(controller: LauncherController) {
     val scope = rememberCoroutineScope()
     val slide = remember { Animatable(1f) }
     val sheetPx = with(LocalDensity.current) { 640.dp.toPx() }
-    LaunchedEffect(Unit) { slide.animateTo(0f, Springs.Fluid.spec(motion)) }
-    fun dismiss() = scope.launch { slide.animateTo(1f, Springs.Snappy.spec(motion)); controller.closeSheet() }
+    LaunchedEffect(Unit) { slide.animateTo(0f, popupSpec(true, motion)) }
+    fun dismiss() = scope.launch {
+        slide.animateTo(1f, popupSpec(false, motion, 1f - slide.value)); controller.closeSheet()
+    }
+    BackHandler { dismiss() }
 
     val list = remember(config, entries) { repo.playlistEntries(config) }
     val current = scene?.entry?.id
@@ -104,7 +108,7 @@ fun WallpaperSheet(controller: LauncherController) {
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
                         onVerticalDrag = { _, d -> scope.launch { slide.snapTo((slide.value + d / sheetPx).coerceIn(0f, 1f)) } },
-                        onDragEnd = { if (slide.value > 0.25f) dismiss() else scope.launch { slide.animateTo(0f, Springs.Fluid.spec(motion)) } },
+                        onDragEnd = { if (slide.value > 0.25f) dismiss() else scope.launch { slide.animateTo(0f, popupSpec(true, motion, slide.value)) } },
                     )
                 }
                 .navigationBarsPadding()

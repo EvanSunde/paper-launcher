@@ -5,6 +5,22 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.14.0
+
+- Drawer opening and closing follow the finger. Remaining travel and release velocity set a
+  continuous, bounded settle instead of a spring tail. Grab the drawer again to interrupt it.
+- Long-press menus use the original wallpaper glass again. Contrast support sits behind labels
+  only where needed; it doesn’t cover the menu. Station media uses album art as an accent over
+  glass, with the artwork kept in the thumbnail.
+- Icons & Glass gives each of Dock and Drawer its own None, Frosted or Lens icon base.
+  Home & Dock can center the date and status above the dock.
+- Clock Studio edits the visible Home clock and lets you Cancel, Undo, or save the finish for
+  a photo or as the default. Liquid Glass reflection and edge lighting are independent.
+  Submerged can use the scene waterline, a user-selected height, or no line.
+- Spatial guides readable sizing, can compare more than one checked layout in the editor, and
+  separately controls subject protection, foreground overlap and surface-following Perspective.
+  Uses the existing cached optional model, without a new download.
+
 ## Paper Preview 0.13.0
 
 - Wallpaper optics: a frosted drawer uses one cached wallpaper blur; its line-icon glass uses two

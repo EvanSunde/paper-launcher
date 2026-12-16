@@ -1,5 +1,14 @@
 package app.atmos.ui.common
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.compositionLocalOf
+import androidx.compose.ui.graphics.asAndroidBitmap
+import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.unit.IntSize
+import app.atmos.core.color.popupColors
+import app.atmos.ui.glass.Backdrop
+import app.atmos.ui.glass.LocalBackdrop
+import kotlin.math.abs
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
@@ -56,6 +65,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.atmos.core.motion.LocalMotionScale
+import app.atmos.core.motion.popupSpec
 import app.atmos.core.motion.Springs
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.glass.glass
@@ -167,8 +177,24 @@ class GlideMenuState {
     private val back = MenuItem("Back", Glyphs.Prev)
 }
 
+private val LocalLabelBacking = compositionLocalOf { Color.Transparent }
+
+private fun popupSample(backdrop: Backdrop?, rect: Rect?, size: IntSize): List<Color> {
+    if (backdrop == null || rect == null || size.width < 1 || size.height < 1) return emptyList()
+    return runCatching {
+        val bitmap = backdrop.blur.asAndroidBitmap()
+        val sx = bitmap.width / size.width.toFloat()
+        val sy = bitmap.height / size.height.toFloat()
+        List(25) { i ->
+            val x = ((rect.left + (0.5f + i % 5) * rect.width / 5f) * sx).toInt().coerceIn(0, bitmap.width - 1)
+            val y = ((rect.top + (0.5f + i / 5) * rect.height / 5f) * sy).toInt().coerceIn(0, bitmap.height - 1)
+            Color(bitmap.getPixel(x, y))
+        }
+    }.getOrDefault(emptyList())
+}
+
 @Composable
-fun GlideMenuOverlay(state: GlideMenuState, veil: Color = Color.Transparent, danger: Color = Color(0xFFFF7A7A)) {
+fun GlideMenuOverlay(state: GlideMenuState) {
     // The menu grows out of the point it was opened from and, when it closes, shrinks back into it
     // (the last request is kept on screen until that finishes).
     val live = state.request
@@ -177,12 +203,27 @@ fun GlideMenuOverlay(state: GlideMenuState, veil: Color = Color.Transparent, dan
     val appear = remember { Animatable(0f) }
     val motion = LocalMotionScale.current
     LaunchedEffect(live) {
-        if (motion <= 0f) { appear.snapTo(if (live != null) 1f else 0f); if (live == null) shownReq = null }
-        else if (live != null) { appear.snapTo(0f); appear.animateTo(1f, spring(0.78f, 520f / motion.coerceAtLeast(0.3f))) }
-        else if (shownReq != null) { appear.animateTo(0f, spring(1f, 900f)); shownReq = null }
+        val opening = live != null
+        val end = if (opening) 1f else 0f
+        val distance = abs(end - appear.value)
+        if (motion <= 0f || distance < 0.005f) appear.snapTo(end)
+        else {
+            // Interruption keeps the current pose: reopening during a close never flashes from zero.
+            appear.animateTo(end, popupSpec(opening, motion, distance))
+        }
+        if (!opening) shownReq = null
     }
     val req = shownReq ?: return
-    val palette = LocalPalette.current
+    val wallpaper = LocalPalette.current
+    val backdrop = LocalBackdrop.current
+    val window = LocalWindowInfo.current.containerSize
+    val settings = LocalSettings.current
+    var sampleRect by remember(req) { mutableStateOf<Rect?>(null) }
+    val material = remember(wallpaper, backdrop, sampleRect, window, settings.menuSurfaceTone, settings.menuGlassDensity) {
+        popupColors(wallpaper, settings.menuSurfaceTone, popupSample(backdrop, sampleRect, window), settings.menuGlassDensity)
+    }
+    val palette = material.palette
+    val danger = material.danger
     val origin = remember { floatArrayOf(0.5f, 0f) }
     // Dwell: pausing on an item with a second level opens it, so gliding never has to lift.
     LaunchedEffect(state.highlighted, state.page) {
@@ -192,6 +233,7 @@ fun GlideMenuOverlay(state: GlideMenuState, veil: Color = Color.Transparent, dan
     }
     val margin = with(LocalDensity.current) { 12.dp.roundToPx() }
 
+    CompositionLocalProvider(LocalPalette provides palette, LocalLabelBacking provides material.labelBacking) {
     Box(
         Modifier
             .fillMaxSize()
@@ -222,12 +264,11 @@ fun GlideMenuOverlay(state: GlideMenuState, veil: Color = Color.Transparent, dan
                         .graphicsLayer {
                             val a = appear.value
                             alpha = (a * 1.6f).coerceIn(0f, 1f)
-                            scaleX = 0.55f + 0.45f * a; scaleY = 0.35f + 0.65f * a
+                            scaleX = 0.78f + 0.22f * a; scaleY = 0.74f + 0.26f * a
                             transformOrigin = TransformOrigin(origin[0], origin[1])
                         }
                         .onGloballyPositioned { state.panel = it.boundsInRoot() }
                         .glass(RoundedCornerShape(26.dp), emphasis = 1.7f)
-                        .background(veil)
                         .padding(vertical = 8.dp),
                 ) {
                     if (req.quick.isNotEmpty() && state.pageTitle == req.title) {
@@ -247,7 +288,7 @@ fun GlideMenuOverlay(state: GlideMenuState, veil: Color = Color.Transparent, dan
                     ) { items ->
                         Column {
                             state.pageTitle?.let { t ->
-                                Column(Modifier.padding(horizontal = 18.dp, vertical = 6.dp)) {
+                                Column(Modifier.padding(horizontal = 14.dp, vertical = 3.dp).background(LocalLabelBacking.current, RoundedCornerShape(9.dp)).padding(horizontal = 4.dp, vertical = 3.dp)) {
                                     Text(t, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = palette.onGlass), maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     if (t == req.title) req.subtitle?.let { st ->
                                         Text(st, style = TextStyle(fontFamily = Flex.ui, fontSize = 11.5.sp, color = palette.onGlassMuted), maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -260,18 +301,21 @@ fun GlideMenuOverlay(state: GlideMenuState, veil: Color = Color.Transparent, dan
                 }
             },
         ) { measurables, constraints ->
-            val p = measurables.first().measure(Constraints())
+            val p = measurables.first().measure(Constraints(maxWidth = (constraints.maxWidth - 2 * margin).coerceAtLeast(1)))
             layout(constraints.maxWidth, constraints.maxHeight) {
                 val a = req.anchor
                 val x = (a.center.x - p.width / 2f).toInt().coerceIn(margin, (constraints.maxWidth - p.width - margin).coerceAtLeast(margin))
                 // Above the finger when there is room, so the hand does not cover the menu.
                 val above = a.top - margin - p.height
-                val y = if (above > margin * 4) above.toInt() else (a.bottom + margin).toInt().coerceAtMost(constraints.maxHeight - p.height - margin)
+                val y = (if (above > margin * 4) above.toInt() else (a.bottom + margin).toInt())
+                    .coerceIn(margin, (constraints.maxHeight - p.height - margin).coerceAtLeast(margin))
+                if (sampleRect == null) sampleRect = Rect(x.toFloat(), y.toFloat(), (x + p.width).toFloat(), (y + p.height).toFloat())
                 origin[0] = ((a.center.x - x) / p.width.coerceAtLeast(1)).coerceIn(0.1f, 0.9f)
                 origin[1] = if (y < a.top) 1f else 0f
                 p.place(x, y)
             }
         }
+    }
     }
 }
 
@@ -294,7 +338,7 @@ private fun MenuRow(state: GlideMenuState, i: Int, item: MenuItem, danger: Color
             Image(it, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(tint))
             Spacer(Modifier.width(13.dp))
         }
-        Column(Modifier.weight(1f)) {
+        Column(Modifier.weight(1f).background(LocalLabelBacking.current, RoundedCornerShape(7.dp)).padding(horizontal = 4.dp, vertical = 2.dp)) {
             Text(item.label, style = TextStyle(fontFamily = Flex.ui, fontSize = 15.sp, color = tint), maxLines = 1, overflow = TextOverflow.Ellipsis)
             item.subtitle?.let { Text(it, style = TextStyle(fontFamily = Flex.ui, fontSize = 12.sp, color = palette.onGlassMuted), maxLines = 1, overflow = TextOverflow.Ellipsis) }
         }
@@ -316,6 +360,6 @@ private fun QuickButton(state: GlideMenuState, key: Int, item: MenuItem, danger:
             contentAlignment = Alignment.Center,
         ) { item.icon?.let { Image(it, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(tint)) } }
         Spacer(Modifier.height(4.dp))
-        Text(item.label, style = TextStyle(fontFamily = Flex.ui, fontSize = 10.5.sp, color = palette.onGlassMuted, textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(item.label, modifier = Modifier.background(LocalLabelBacking.current, RoundedCornerShape(6.dp)).padding(horizontal = 3.dp), style = TextStyle(fontFamily = Flex.ui, fontSize = 10.5.sp, color = palette.onGlassMuted, textAlign = TextAlign.Center), maxLines = 1, overflow = TextOverflow.Ellipsis)
     }
 }
