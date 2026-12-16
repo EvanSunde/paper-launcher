@@ -545,7 +545,7 @@ class SettingsActivity : ComponentActivity() {
         TuningSlider("Backing behind menu labels", s.menuGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
             value -> store.update { it.copy(menuGlassDensity = value) }
         }
-        Hint("Adjusts support under the labels, not opacity across the whole glass menu.")
+        Hint("The menu uses one tint per wallpaper. This adjusts support under the labels, not the glass itself.")
         Section("Mood")
         Choice("Mood", Moods.builtIn.map { it.name } + s.customMoods.map { it.name }, s.mood, { it }) { name ->
             Moods.find(name, s.customMoods)?.let { m -> store.update { Moods.apply(it, m) } }

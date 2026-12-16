@@ -5,6 +5,14 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.14.1
+
+Restores the original anchored long-press menu springs: the glass stretches out from the touch
+point and folds back into it. Menus keep one palette across each wallpaper, even when opened over
+different colors. Wallpaper detail still shows through. Adaptive drawer timing stays unchanged.
+Clock Studio and the wallpaper picker have readable control trays without shading the live photo.
+Liquid Glass keeps the actual photo color inside the digits, with contrast on the edges instead.
+
 ## Paper Preview 0.14.0
 
 - Drawer opening and closing follow the finger. Remaining travel and release velocity set a

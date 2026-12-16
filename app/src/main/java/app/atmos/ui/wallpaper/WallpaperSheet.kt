@@ -1,5 +1,8 @@
 package app.atmos.ui.wallpaper
 
+import app.atmos.core.color.editorGlass
+import app.atmos.ui.glass.LocalBackdrop
+import androidx.compose.runtime.CompositionLocalProvider
 import app.atmos.ui.common.pressable
 import android.net.Uri
 import androidx.activity.compose.BackHandler
@@ -79,7 +82,9 @@ import kotlinx.coroutines.launch
 fun WallpaperSheet(controller: LauncherController) {
     val ctx = LocalContext.current
     val repo = ctx.atmos.wallpapers
-    val palette = LocalPalette.current
+    val scenePalette = LocalPalette.current
+    val material = remember(scenePalette) { editorGlass(scenePalette, 1.8f) }
+    val palette = material.palette
     val motion = LocalMotionScale.current
     val config by repo.config.collectAsStateWithLifecycle()
     val entries by repo.entries.collectAsStateWithLifecycle()
@@ -97,6 +102,7 @@ fun WallpaperSheet(controller: LauncherController) {
     val current = scene?.entry?.id
     val active = controller.wallpaperActive
 
+    CompositionLocalProvider(LocalPalette provides palette) {
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { dismiss() } }) {
         Column(
             Modifier
@@ -104,6 +110,7 @@ fun WallpaperSheet(controller: LauncherController) {
                 .fillMaxWidth()
                 .graphicsLayer { translationY = slide.value * sheetPx }
                 .glass(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp), emphasis = 1.8f)
+                .background(material.support)
                 .pointerInput(Unit) { detectTapGestures { } }
                 .pointerInput(Unit) {
                     detectVerticalDragGestures(
@@ -114,6 +121,7 @@ fun WallpaperSheet(controller: LauncherController) {
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
+            CompositionLocalProvider(LocalBackdrop provides null) {
             Box(Modifier.align(Alignment.CenterHorizontally).size(width = 36.dp, height = 4.dp).background(palette.onGlassMuted, CircleShape))
             Spacer(Modifier.height(14.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -185,7 +193,9 @@ fun WallpaperSheet(controller: LauncherController) {
                 }
             }
             Spacer(Modifier.height(8.dp))
+            }
         }
+    }
     }
 }
 
@@ -273,7 +283,7 @@ fun Pill(label: String, icon: ImageVector?, onTap: () -> Unit) {
 
 @Composable
 private fun Label(text: String) {
-    Text(text, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = LocalPalette.current.onGlassMuted), modifier = Modifier.padding(bottom = 6.dp))
+    Text(text, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = LocalPalette.current.onGlassMuted), modifier = Modifier.padding(bottom = 6.dp))
 }
 
 @Composable

@@ -261,7 +261,7 @@ fun LauncherRoot(controller: LauncherController) {
             if (controller.sheet == Sheet.Widgets) WidgetPicker(controller)
             controller.pause?.let { MindfulPause(it, onResolve = controller::resolvePause) }
             ClockEditor(controller, liveSetup, homeLayout)
-            GlideMenuOverlay(controller.menu)
+            GlideMenuOverlay(controller.menu, if (night) warmed(sourcePalette) else sourcePalette)
         }
     }
 }

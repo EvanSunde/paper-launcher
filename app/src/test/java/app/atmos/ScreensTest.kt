@@ -31,6 +31,8 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.performScrollToIndex
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.OkLch
@@ -252,6 +254,22 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
         shot("8_glide_menu")
+        // Closing starts with the same content and glass attached to the anchor.
+        compose.mainClock.autoAdvance = false
+        try {
+            compose.runOnUiThread { c.menu.dismiss() }
+            compose.mainClock.advanceTimeBy(60)
+            compose.onNodeWithText("App info", substring = false).assertExists()
+            compose.mainClock.advanceTimeBy(900)
+            compose.onNodeWithText("App info", substring = false).assertDoesNotExist()
+        } finally {
+            compose.mainClock.autoAdvance = true
+        }
+        // Enter through the real drawer tile, not a second copy of the menu.
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(800)
+        compose.onAllNodesWithText("Calendar", substring = false)[0].performTouchInput { longClick() }
+        compose.onNodeWithText("App info", substring = false).assertExists()
     }
 
     @Test fun originalIcons() { setUp(shore(), ClockMode.Expressive, IconStyle.Original); shot("9_home_shore_expressive_original_icons") }

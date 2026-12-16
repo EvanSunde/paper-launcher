@@ -344,19 +344,18 @@ private fun drawMonolith(d: DrawCtx, ink: AtmosPalette, tilt: Offset, r: Float, 
     }
 }
 
-/** Frosted digits filled with the blurred wallpaper behind them, with a lit rim and a shaded rim. */
+/** The body is the photo itself. Use a shaped edge, not contrasting ink, for legibility. */
 private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float) = with(d) {
     val darkInk = ink.isLight
-    val opposite = if (darkInk) Color.White else Color.Black
-    all(a.soft, opposite, alpha = if (darkInk) 0.18f else 0.25f, dy = a.size * 0.028f)
+    val edgeInk = if (darkInk) Color.Black else Color.White
+    all(a.soft, edgeInk, alpha = if (darkInk) 0.18f else 0.15f, dy = a.size * 0.024f)
     layer {
         all(a.fill, Color.White)
-        val blurredBackground = stage?.blur ?: stage?.sceneImage
-        if (blurredBackground != null && stage != null) {
-            // The frosting comes from the window below each glyph, not from the global palette.
-            // Bleed lets the sharper local colour through while the ink glaze governs readability.
-            drawPatch(s, blurredBackground, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcIn, 1f, k = k)
-            val scene = stage.sceneImage
+        val scene = stage?.sceneImage
+        val photo = scene ?: stage?.blur
+        if (photo != null && stage != null) {
+            drawGlassWallpaperBody(s, photo, stage.blur, stage.screenWidth, stage.screenHeight,
+                Offset(pos.x, pos.y), bounds, k, glass.photoFrost)
             if (Build.VERSION.SDK_INT >= 33 && lens != null && scene != null) {
                 lens.alignScene(stage, pos, k)
                 val travel = (a.size * k * 0.16f).coerceIn(3f, 30f)
@@ -389,21 +388,11 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
                     drawRefractedPatch(s, scene, stage.screenWidth, stage.screenHeight, Offset(pos.x, pos.y),
                         glyphBounds, k, refraction, alpha * (glass.colorDetail + refraction * 0.72f).coerceIn(0f, 0.88f))
                 }
-            } else if (scene != null && stage.blur != null && glass.colorDetail > 0.015f) {
-                drawPatch(s, scene, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcAtop,
-                    glass.colorDetail, k = k)
             }
-            val top = lerp(ink.onWallpaper, ink.accent, glass.chromaticRim)
-            val bottom = lerp(ink.onWallpaper, ink.accentAlt, glass.chromaticRim * 0.65f)
-            val glaze = Brush.verticalGradient(
-                0f to top.copy(alpha = glass.pigment),
-                0.53f to top.copy(alpha = glass.pigment * 0.72f),
-                1f to bottom.copy(alpha = glass.pigment * 0.82f),
-                startY = 0f, endY = g.height,
-            )
-            s.drawRect(glaze, bounds.topLeft, bounds.size, blendMode = BlendMode.SrcAtop)
         } else {
-            s.drawRect(ink.onWallpaper.copy(alpha = (glass.pigment + 0.19f).coerceAtMost(0.96f)),
+            // Android may not expose the system wallpaper's pixels. Let that wallpaper show
+            // through instead of replacing it with a solid opposite-colored digit.
+            s.drawRect(ink.glassTint.copy(alpha = (0.045f + glass.pigment * 0.17f).coerceAtMost(0.20f)),
                 bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
         }
     }
@@ -421,11 +410,22 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
         all(a.fill, rim)
         all(a.fill, Color.White, dx = -lx * off, dy = off, blend = BlendMode.DstOut)
     }
-    layer(alpha = 0.36f) {
+    layer(alpha = if (darkInk) 0.50f else 0.34f) {
         all(a.fill, Color.Black)
         all(a.fill, Color.Black, dx = lx * off, dy = -off, blend = BlendMode.DstOut)
     }
 }
+
+/** Draw inside an existing digit mask; frost is a second photo sample, never a black or white wash. */
+internal fun drawGlassWallpaperBody(scope: DrawScope, photo: ImageBitmap, blur: ImageBitmap?, screenW: Int, screenH: Int,
+    origin: Offset, bounds: Rect, pixelScale: Float, frost: Float) {
+    val pos = WindowPos().apply { x = origin.x; y = origin.y }
+    drawPatch(scope, photo, screenW, screenH, pos, bounds, BlendMode.SrcIn, 1f, k = pixelScale)
+    if (blur != null && blur !== photo && frost > 0.003f) {
+        drawPatch(scope, blur, screenW, screenH, pos, bounds, BlendMode.SrcAtop, frost.coerceIn(0f, 1f), k = pixelScale)
+    }
+}
+
 
 /** Soft, lit digits floating in the sky: a shaded underside, a white top, and a faint shadow far below. */
 private fun drawCloud(d: DrawCtx, ink: AtmosPalette, r: Float, time: Float) = with(d) {
@@ -712,7 +712,7 @@ half4 main(float2 p) {
     float facing = max(dot(gradient, key), 0.0);
     float fresnel = reflectivity * radius * (0.27 + 0.73 * facing);
     float3 reflected = float3(wall.eval((q + gradient * reflectionSpread + key * reflectionSpread * 0.86) * textureScale).rgb);
-    float3 color = mix(transmitted, mix(reflected, float3(1.0), facing * 0.31), fresnel);
+    float3 color = mix(transmitted, mix(reflected, float3(1.0), facing * 0.12), fresnel);
     float opacity = a * max(transmission, fresnel);
     return half4(half3(color * opacity), half(opacity));
 }

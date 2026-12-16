@@ -7,6 +7,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Shape
@@ -48,16 +49,23 @@ val LocalGlassBoost = compositionLocalOf { 1f }
  * Implemented as a Modifier.Node: no recomposition, no state objects, nothing allocated per frame.
  * Moving (scrolling, sliding drawers) only re-draws the one bitmap patch.
  */
-fun Modifier.glass(shape: Shape, emphasis: Float = 1f): Modifier = this.clip(shape).then(GlassElement(shape, emphasis))
+fun Modifier.glass(shape: Shape, emphasis: Float = 1f, backdropFilter: ColorFilter? = null): Modifier =
+    this.clip(shape).then(GlassElement(shape, emphasis, backdropFilter))
 
-private data class GlassElement(val shape: Shape, val emphasis: Float) : ModifierNodeElement<GlassNode>() {
-    override fun create() = GlassNode(shape, emphasis)
+private data class GlassElement(val shape: Shape, val emphasis: Float, val backdropFilter: ColorFilter?) : ModifierNodeElement<GlassNode>() {
+    override fun create() = GlassNode(shape, emphasis, backdropFilter)
     override fun update(node: GlassNode) {
-        if (node.shape != shape || node.emphasis != emphasis) { node.shape = shape; node.emphasis = emphasis; node.cacheKey = null; node.invalidateDraw() }
+        if (node.shape != shape || node.emphasis != emphasis || node.backdropFilter != backdropFilter) {
+            node.shape = shape
+            node.emphasis = emphasis
+            node.backdropFilter = backdropFilter
+            node.cacheKey = null
+            node.invalidateDraw()
+        }
     }
 }
 
-private class GlassNode(var shape: Shape, var emphasis: Float) :
+private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilter: ColorFilter?) :
     Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, CompositionLocalConsumerModifierNode {
 
     private var originX = 0f
@@ -110,7 +118,7 @@ private class GlassNode(var shape: Shape, var emphasis: Float) :
             drawImage(
                 backdrop.blur, srcOffset = IntOffset(srcX, srcY), srcSize = IntSize(srcW, srcH),
                 dstSize = IntSize(size.width.roundToInt(), size.height.roundToInt()),
-                alpha = (0.92f * emphasis).coerceAtMost(1f), filterQuality = FilterQuality.Low,
+                alpha = (0.92f * emphasis).coerceAtMost(1f), filterQuality = FilterQuality.Low, colorFilter = backdropFilter,
             )
         }
         drawRect(tint)

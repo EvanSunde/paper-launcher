@@ -42,6 +42,7 @@ import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Text
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.FloatState
 import androidx.compose.runtime.Immutable
@@ -95,6 +96,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.atmos.atmos
 import app.atmos.core.color.AtmosPalette
+import app.atmos.core.color.editorGlass
 import app.atmos.data.AtmosSettings
 import app.atmos.data.AUTOMATIC_CLOCK_FACE
 import app.atmos.data.effectiveClockFace
@@ -109,6 +111,7 @@ import app.atmos.ui.clock.ClockStage
 import app.atmos.ui.clock.SceneClock
 import app.atmos.ui.clock.SceneRead
 import app.atmos.ui.glass.LocalPalette
+import app.atmos.ui.glass.LocalBackdrop
 import app.atmos.ui.glass.glass
 import app.atmos.ui.theme.Flex
 import app.atmos.wallpaper.DepthReveal
@@ -710,7 +713,9 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
         val glassStore = remember(context) { GlassClockSettings.of(context) }
         var tab by remember { mutableIntStateOf(0) }
         var detailedFinish by remember { mutableStateOf(false) }
-        val palette = LocalPalette.current
+        val scenePalette = LocalPalette.current
+        val material = remember(scenePalette) { editorGlass(scenePalette, 1.5f) }
+        val palette = material.palette
         val density = LocalDensity.current
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val h = constraints.maxHeight.toFloat()
@@ -760,6 +765,7 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                 val gx = when (snapped) { 0 -> margin; 1 -> size.width / 2; 2 -> size.width - margin; else -> -1f }
                 if (gx >= 0f) drawLine(accent.copy(alpha = 0.7f), Offset(gx, 0f), Offset(gx, size.height), 1.dp.toPx())
             }
+            CompositionLocalProvider(LocalPalette provides palette) {
             Column(
                 Modifier
                     .align(Alignment.BottomCenter)
@@ -767,8 +773,10 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                     .navigationBarsPadding()
                     .padding(12.dp)
                     .glass(RoundedCornerShape(28.dp), emphasis = 1.5f)
+                    .background(material.support)
                     .padding(vertical = 14.dp),
             ) {
+                CompositionLocalProvider(LocalBackdrop provides null) {
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     EditChip("Cancel") { controller.cancelClockEdit() }
                     Text("Clock Studio", modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
@@ -864,13 +872,13 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                                 }
                                 if (detailedFinish) {
                                     StudioSlider("Rim strength", finish.edgeStrength) { e.finishDraft = finish.copy(edgeStrength = it, litEdge = it > 0f) }
-                                    StudioSlider("Ink fill", finish.fill) { e.finishDraft = finish.copy(fill = it) }
+                                    StudioSlider("Photo frost", finish.fill) { e.finishDraft = finish.copy(fill = it) }
                                     StudioStrip {
                                         item { EditChip("Protect subject", selected = finish.respectSubject, announceSelection = true) { e.finishDraft = finish.copy(respectSubject = !finish.respectSubject) } }
                                         item { EditChip("Rim light", selected = finish.litEdge, announceSelection = true) { e.finishDraft = finish.copy(litEdge = !finish.litEdge) } }
                                     }
                                 }
-                                if (setup.scene == null) StudioHint("Bend and color sampling need a Paper wallpaper.")
+                                if (setup.scene == null) StudioHint("Other wallpapers show through the glass but only Paper photos can be bent or reflected.")
                             }
                             ClockFace.Water -> {
                                 StudioStrip {
@@ -906,6 +914,8 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                     if (tab == 1) item { EditChip("Reset") { rawX = Float.NaN; snapped = -1; controller.resetClockEdit() } }
                 }
                 if (e.allWallpapers || setup.profile == null) StudioHint("Face, layer and finish can be defaults. Position and size stay with this layout.")
+                }
+            }
             }
         }
     }
@@ -919,7 +929,7 @@ private fun StudioStrip(content: androidx.compose.foundation.lazy.LazyListScope.
 
 @Composable
 private fun StudioHint(text: String) {
-    Text(text, style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = LocalPalette.current.onGlassMuted),
+    Text(text, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = LocalPalette.current.onGlassMuted),
         modifier = Modifier.padding(horizontal = 18.dp, vertical = 5.dp), maxLines = 2)
 }
 
@@ -930,7 +940,7 @@ private fun StudioSlider(title: String, value: Float, range: ClosedFloatingPoint
         Text(title, modifier = Modifier.width(94.dp), style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = p.onGlass))
         GlassSlider(value, range, Modifier.weight(1f).semantics { contentDescription = title }, onChange = onChange)
         Text("${(value * 100).roundToInt()}%", modifier = Modifier.width(39.dp).padding(start = 5.dp),
-            style = TextStyle(fontFamily = Flex.ui, fontSize = 11.sp, color = p.onGlassMuted))
+            style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = p.onGlassMuted))
     }
 }
 

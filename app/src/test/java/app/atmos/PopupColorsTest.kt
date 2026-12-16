@@ -4,6 +4,8 @@ import androidx.compose.ui.graphics.Color
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.Contrast
 import app.atmos.core.color.popupColors
+import app.atmos.core.color.popupBackdropColor
+import org.junit.Assert.assertEquals
 import app.atmos.data.SurfaceTone
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -22,9 +24,19 @@ class PopupColorsTest {
             val colors = popupColors(AtmosPalette.Default, tone, photo, 0f)
             val coat = colors.palette.glassTint.let { it.copy(alpha = it.alpha * 1.7f * 0.62f) }
             for (pixel in photo) {
-                val background = Contrast.over(colors.labelBacking, Contrast.over(coat, pixel))
+                val background = Contrast.over(colors.labelBacking, Contrast.over(coat, popupBackdropColor(pixel)))
                 assertTrue(Contrast.ratio(colors.palette.onGlass, background) >= 4.5)
             }
         }
     }
+    @Test fun localColorsCannotFlipTheGlassOrInkAwayFromTheWallpaperPalette() {
+        val source = AtmosPalette.Default
+        val acrossBrightWallpaper = popupColors(source, SurfaceTone.Wallpaper, listOf(Color.White, Color.Green), 0.54f)
+        val acrossDarkWallpaper = popupColors(source, SurfaceTone.Wallpaper, listOf(Color.Black, Color.Blue), 0.54f)
+        assertEquals(acrossDarkWallpaper.palette, acrossBrightWallpaper.palette)
+        assertEquals(source.glassTint, acrossBrightWallpaper.palette.glassTint)
+        val softened = popupBackdropColor(Color.Red)
+        assertTrue(softened.red - softened.green < 0.35f)
+    }
+
 }

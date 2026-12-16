@@ -3,12 +3,11 @@ package app.atmos.ui.common
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.graphics.asAndroidBitmap
-import androidx.compose.ui.platform.LocalWindowInfo
-import androidx.compose.ui.unit.IntSize
+import app.atmos.core.color.AtmosPalette
+import app.atmos.core.color.POPUP_BACKDROP_CHROMA
 import app.atmos.core.color.popupColors
 import app.atmos.ui.glass.Backdrop
 import app.atmos.ui.glass.LocalBackdrop
-import kotlin.math.abs
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
@@ -50,6 +49,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -65,7 +65,7 @@ import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import app.atmos.core.motion.LocalMotionScale
-import app.atmos.core.motion.popupSpec
+import app.atmos.core.motion.GlideMenuMotion
 import app.atmos.core.motion.Springs
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.glass.glass
@@ -179,22 +179,20 @@ class GlideMenuState {
 
 private val LocalLabelBacking = compositionLocalOf { Color.Transparent }
 
-private fun popupSample(backdrop: Backdrop?, rect: Rect?, size: IntSize): List<Color> {
-    if (backdrop == null || rect == null || size.width < 1 || size.height < 1) return emptyList()
+private fun sceneSample(backdrop: Backdrop?): List<Color> {
+    if (backdrop == null) return emptyList()
     return runCatching {
         val bitmap = backdrop.blur.asAndroidBitmap()
-        val sx = bitmap.width / size.width.toFloat()
-        val sy = bitmap.height / size.height.toFloat()
-        List(25) { i ->
-            val x = ((rect.left + (0.5f + i % 5) * rect.width / 5f) * sx).toInt().coerceIn(0, bitmap.width - 1)
-            val y = ((rect.top + (0.5f + i / 5) * rect.height / 5f) * sy).toInt().coerceIn(0, bitmap.height - 1)
+        List(63) { i ->
+            val x = ((0.5f + i % 7) * bitmap.width / 7f).toInt().coerceIn(0, bitmap.width - 1)
+            val y = ((0.5f + i / 7) * bitmap.height / 9f).toInt().coerceIn(0, bitmap.height - 1)
             Color(bitmap.getPixel(x, y))
         }
     }.getOrDefault(emptyList())
 }
 
 @Composable
-fun GlideMenuOverlay(state: GlideMenuState) {
+fun GlideMenuOverlay(state: GlideMenuState, wallpaper: AtmosPalette) {
     // The menu grows out of the point it was opened from and, when it closes, shrinks back into it
     // (the last request is kept on screen until that finishes).
     val live = state.request
@@ -203,24 +201,26 @@ fun GlideMenuOverlay(state: GlideMenuState) {
     val appear = remember { Animatable(0f) }
     val motion = LocalMotionScale.current
     LaunchedEffect(live) {
-        val opening = live != null
-        val end = if (opening) 1f else 0f
-        val distance = abs(end - appear.value)
-        if (motion <= 0f || distance < 0.005f) appear.snapTo(end)
-        else {
-            // Interruption keeps the current pose: reopening during a close never flashes from zero.
-            appear.animateTo(end, popupSpec(opening, motion, distance))
+        if (motion <= 0f) {
+            appear.snapTo(if (live != null) 1f else 0f)
+            if (live == null) shownReq = null
+        } else if (live != null) {
+            appear.snapTo(0f)
+            appear.animateTo(1f, GlideMenuMotion.open(motion))
+        } else if (shownReq != null) {
+            appear.animateTo(0f, GlideMenuMotion.close())
+            shownReq = null
         }
-        if (!opening) shownReq = null
     }
     val req = shownReq ?: return
-    val wallpaper = LocalPalette.current
     val backdrop = LocalBackdrop.current
-    val window = LocalWindowInfo.current.containerSize
     val settings = LocalSettings.current
-    var sampleRect by remember(req) { mutableStateOf<Rect?>(null) }
-    val material = remember(wallpaper, backdrop, sampleRect, window, settings.menuSurfaceTone, settings.menuGlassDensity) {
-        popupColors(wallpaper, settings.menuSurfaceTone, popupSample(backdrop, sampleRect, window), settings.menuGlassDensity)
+    val sceneColors = remember(backdrop) { sceneSample(backdrop) }
+    val material = remember(wallpaper, sceneColors, settings.menuSurfaceTone, settings.menuGlassDensity) {
+        popupColors(wallpaper, settings.menuSurfaceTone, sceneColors, settings.menuGlassDensity)
+    }
+    val backdropFilter = remember {
+        ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(POPUP_BACKDROP_CHROMA) })
     }
     val palette = material.palette
     val danger = material.danger
@@ -263,12 +263,13 @@ fun GlideMenuOverlay(state: GlideMenuState) {
                         .width(256.dp)
                         .graphicsLayer {
                             val a = appear.value
-                            alpha = (a * 1.6f).coerceIn(0f, 1f)
-                            scaleX = 0.78f + 0.22f * a; scaleY = 0.74f + 0.26f * a
+                            alpha = GlideMenuMotion.opacity(a)
+                            scaleX = GlideMenuMotion.scaleX(a)
+                            scaleY = GlideMenuMotion.scaleY(a)
                             transformOrigin = TransformOrigin(origin[0], origin[1])
                         }
                         .onGloballyPositioned { state.panel = it.boundsInRoot() }
-                        .glass(RoundedCornerShape(26.dp), emphasis = 1.7f)
+                        .glass(RoundedCornerShape(26.dp), emphasis = 1.7f, backdropFilter = backdropFilter)
                         .padding(vertical = 8.dp),
                 ) {
                     if (req.quick.isNotEmpty() && state.pageTitle == req.title) {
@@ -309,7 +310,6 @@ fun GlideMenuOverlay(state: GlideMenuState) {
                 val above = a.top - margin - p.height
                 val y = (if (above > margin * 4) above.toInt() else (a.bottom + margin).toInt())
                     .coerceIn(margin, (constraints.maxHeight - p.height - margin).coerceAtLeast(margin))
-                if (sampleRect == null) sampleRect = Rect(x.toFloat(), y.toFloat(), (x + p.width).toFloat(), (y + p.height).toFloat())
                 origin[0] = ((a.center.x - x) / p.width.coerceAtLeast(1)).coerceIn(0.1f, 0.9f)
                 origin[1] = if (y < a.top) 1f else 0f
                 p.place(x, y)

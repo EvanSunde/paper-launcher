@@ -127,6 +127,7 @@ internal data class GlassMaterial(
     val chromaticRim: Float,
     val gleam: Float,
     val reflection: Float = 0.65f,
+    val photoFrost: Float = 0f,
 )
 
 internal fun glassMaterial(look: GlassLook, subject: Float, legibility: Float): GlassMaterial {
@@ -135,8 +136,9 @@ internal fun glassMaterial(look: GlassLook, subject: Float, legibility: Float): 
     val fill = look.fill.coerceIn(0f, 1f)
     val contrast = legibility.coerceIn(0f, 1f)
     return GlassMaterial(
-        // The user's fill is the main control. Only difficult backgrounds get extra contrast.
+        // Ink is a fallback for a wallpaper Android doesn’t expose. On a Paper photo, fill softens the photo instead.
         pigment = (0.11f + 0.64f * fill + 0.13f * contrast + 0.10f * crowding).coerceAtMost(0.88f),
+        photoFrost = (fill * (0.54f - 0.33f * bleed) + 0.08f * crowding).coerceIn(0f, 0.60f),
         colorDetail = 0.62f * bleed * (1f - 0.65f * crowding) * (1f - 0.50f * contrast),
         chromaticRim = 0.27f * bleed * (1f - 0.62f * crowding),
         reflection = look.reflection.coerceIn(0f, 1f),
