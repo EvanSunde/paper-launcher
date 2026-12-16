@@ -70,6 +70,9 @@ data class SpatialPreferences(
     val spatialClockOverlap: Boolean = true,
     val spatialClockPerspective: Boolean = true,
     val clockMask: SpatialClockMask = SpatialClockMask.Subject,
+    val camera: SpatialCamera = SpatialCamera.Layered,
+    val drawerFocusPlane: FocusPlane = FocusPlane.Foreground,
+    val drawerFocusStrength: Float = 0.74f,
 )
 class SpatialScene(
     val bitmap: Bitmap, val map: SpatialMap, val farBlur: Bitmap?,
@@ -101,6 +104,9 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         spatialClockOverlap = settings.getBoolean("spatialClockOverlap", true),
         spatialClockPerspective = settings.getBoolean("spatialClockPerspective", true),
         clockMask = SpatialClockMask.entries.firstOrNull { it.name == settings.getString("clockMask", null) } ?: SpatialClockMask.Subject,
+        camera = SpatialCamera.entries.firstOrNull { it.name == settings.getString("camera", null) } ?: SpatialCamera.Layered,
+        drawerFocusPlane = FocusPlane.entries.firstOrNull { it.name == settings.getString("drawerFocusPlane", null) } ?: FocusPlane.Foreground,
+        drawerFocusStrength = settings.getFloat("drawerFocusStrength", 0.74f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.74f,
     ))
     val preferences = _preferences.asStateFlow()
 
@@ -109,7 +115,9 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         settings.edit().putString("strength", next.strength.name).putBoolean("drawerFocus", next.drawerFocus)
             .putBoolean("adaptiveClock", next.adaptiveClock)
             .putBoolean("protectClockSubject", next.protectClockSubject).putBoolean("spatialClockOverlap", next.spatialClockOverlap)
-            .putBoolean("spatialClockPerspective", next.spatialClockPerspective).putString("clockMask", next.clockMask.name).apply()
+            .putBoolean("spatialClockPerspective", next.spatialClockPerspective).putString("clockMask", next.clockMask.name)
+            .putString("camera", next.camera.name).putString("drawerFocusPlane", next.drawerFocusPlane.name)
+            .putFloat("drawerFocusStrength", next.drawerFocusStrength.coerceIn(0f, 1f)).apply()
         _preferences.value = next
     }
 

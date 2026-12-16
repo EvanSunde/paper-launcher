@@ -22,6 +22,7 @@ data class GlassLook(
     val waterlineMode: WaterlineMode = WaterlineMode.Auto,
     val waterlinePosition: Float = 0.50f,
     val reflection: Float = 0.65f,
+    val density: Float = 0.50f,
 ) {
     val refractionAmount: Float
         get() = if (refractWallpaper) refractionStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.60f else 0f
@@ -41,7 +42,7 @@ class GlassClockSettings private constructor(context: Context) {
         disk.getFloat("waterDye", 0.58f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.58f,
         disk.getInt("waterTint", 0), disk.getFloat("waterDepth", 0.60f),
         WaterlineMode.entries.getOrElse(disk.getInt("waterlineMode", 0)) { WaterlineMode.Auto },
-        disk.getFloat("waterlinePosition", 0.50f), disk.getFloat("reflection", 0.65f),
+        disk.getFloat("waterlinePosition", 0.50f), disk.getFloat("reflection", 0.65f), disk.getFloat("density", 0.50f),
     ))
     val look = current.asStateFlow()
     private val revision = MutableStateFlow(0)
@@ -53,6 +54,7 @@ class GlassClockSettings private constructor(context: Context) {
         return global.copy(
             bleed = disk.getFloat(p + "bleed", global.bleed),
             reflection = disk.getFloat(p + "reflection", global.reflection),
+            density = disk.getFloat(p + "density", global.density),
             fill = disk.getFloat(p + "fill", global.fill),
             respectSubject = disk.getBoolean(p + "subject", global.respectSubject),
             edgeStrength = disk.getFloat(p + "edge", global.edgeStrength),
@@ -73,7 +75,7 @@ class GlassClockSettings private constructor(context: Context) {
                 refractionStrength = look.refractionStrength, refractWallpaper = look.refractWallpaper,
                 waterLens = look.waterLens, waterDye = look.waterDye, waterTint = look.waterTint,
                 waterDepth = look.waterDepth, waterlineMode = look.waterlineMode, waterlinePosition = look.waterlinePosition,
-                reflection = look.reflection) }
+                reflection = look.reflection, density = look.density) }
             // Make default should preview the same result after Done. Only this photo falls back;
             // other photos retain their explicit finishes.
             inheritOnCurrentPhoto?.let {
@@ -92,7 +94,7 @@ class GlassClockSettings private constructor(context: Context) {
             .putBoolean(p + "refract", look.refractWallpaper)
             .putFloat(p + "waterLens", look.waterLens).putInt(p + "waterTint", look.waterTint).putFloat(p + "waterDepth", look.waterDepth)
             .putInt(p + "waterlineMode", look.waterlineMode.ordinal)
-            .putFloat(p + "waterlinePosition", look.waterlinePosition).putFloat(p + "reflection", look.reflection).apply()
+            .putFloat(p + "waterlinePosition", look.waterlinePosition).putFloat(p + "reflection", look.reflection).putFloat(p + "density", look.density).apply()
         revision.value += 1
     }
 
@@ -108,7 +110,7 @@ class GlassClockSettings private constructor(context: Context) {
             .putFloat("waterLens", next.waterLens.coerceIn(0f, 1f)).putFloat("waterDye", next.waterDye.coerceIn(0f, 1f))
             .putInt("waterTint", next.waterTint).putFloat("waterDepth", next.waterDepth)
             .putInt("waterlineMode", next.waterlineMode.ordinal)
-            .putFloat("waterlinePosition", next.waterlinePosition).putFloat("reflection", next.reflection)
+            .putFloat("waterlinePosition", next.waterlinePosition).putFloat("reflection", next.reflection).putFloat("density", next.density)
             .apply()
     }
 
@@ -127,6 +129,7 @@ internal data class GlassMaterial(
     val chromaticRim: Float,
     val gleam: Float,
     val reflection: Float = 0.65f,
+    val density: Float = 0.50f,
     val photoFrost: Float = 0f,
 )
 
@@ -142,6 +145,17 @@ internal fun glassMaterial(look: GlassLook, subject: Float, legibility: Float): 
         colorDetail = 0.62f * bleed * (1f - 0.65f * crowding) * (1f - 0.50f * contrast),
         chromaticRim = 0.27f * bleed * (1f - 0.62f * crowding),
         reflection = look.reflection.coerceIn(0f, 1f),
+        density = look.density.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.50f,
         gleam = if (look.litEdge) (0.79f - 0.37f * crowding) * look.edgeStrength.coerceIn(0f, 1f) else 0f,
     )
+}
+
+/** Concentrates the displaced photo sample without changing the digit mask or reflection. */
+internal fun glassDensityWeight(density: Float): Float =
+    0.30f + 1.4f * (density.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.50f)
+
+/** Thicker glass deepens existing chroma. Black, white and neutral grays are unchanged. */
+internal fun glassDensitySaturation(density: Float): Float {
+    val amount = density.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.50f
+    return 1f + (amount - 0.50f) * if (amount < 0.50f) 0.40f else 0.56f
 }

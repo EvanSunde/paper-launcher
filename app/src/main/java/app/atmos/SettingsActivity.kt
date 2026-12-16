@@ -1,6 +1,7 @@
 package app.atmos
 
 import app.atmos.data.IconBaseStyle
+import app.atmos.data.IconInkStyle
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.Brush
@@ -180,6 +181,8 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Liquid Glass clock", Page.Clock, null, "reflection refraction lens bend wallpaper sheen lit edge bleed fill frosted occlusion finish"),
         SettingMatch("Submerged clock", Page.Clock, null, "water dye density lens refraction aquarium waterline finish"),
         SettingMatch("Spatial wallpaper depth", Page.Spatial, "Depth Anything", "depth anything parallax foreground model layers geometry"),
+        SettingMatch("Window perspective", Page.Spatial, "Camera motion", "window camera tilt depth parallax"),
+        SettingMatch("Depth focus in the drawer", Page.Spatial, "Drawer focus", "drawer selective focus defocus blur near far foreground distance"),
         SettingMatch("Blur behind the subject", Page.Spatial, "Wallpaper layering", "background fog blur portrait foreground subject wallpaper"),
         SettingMatch("Split hours and minutes", Page.Clock, "Composition", "split clock two parts digits placement"),
         SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
@@ -386,9 +389,15 @@ class SettingsActivity : ComponentActivity() {
         if (spatialInstalled) {
             Toggle("Spatial wallpaper depth", spatialEnabled) { spatial.enable(it) }
             if (spatialEnabled) {
+                Section("Camera motion")
+                Choice("Camera style", app.atmos.wallpaper.SpatialCamera.entries, spatialPrefs.camera, { it.label }) {
+                    value -> spatial.tune { it.copy(camera = value) }
+                }
                 Choice("Spatial movement", app.atmos.wallpaper.SpatialStrength.entries, spatialPrefs.strength, { it.label }) {
                     value -> spatial.tune { it.copy(strength = value) }
                 }
+                Hint("Window perspective gives foreground and distant scenery different motion. It limits travel near the picture edges.")
+                Section("Clock depth")
                 Toggle("Use depth to fit the clock", spatialPrefs.adaptiveClock) {
                     value -> spatial.tune { it.copy(adaptiveClock = value) }
                 }
@@ -401,15 +410,24 @@ class SettingsActivity : ComponentActivity() {
                 Toggle("Let Perspective follow the surface", spatialPrefs.spatialClockPerspective) { value ->
                     spatial.tune { it.copy(spatialClockPerspective = value) }
                 }
-                Toggle("Soften distant scenery in the drawer", spatialPrefs.drawerFocus) {
-                    value -> spatial.tune { it.copy(drawerFocus = value) }
-                }
                 Choice("Foreground in front of the clock", app.atmos.wallpaper.SpatialClockMask.entries,
                     spatialPrefs.clockMask, { it.label }) { value -> spatial.tune { it.copy(clockMask = value) } }
                 if (spatialPrefs.clockMask == app.atmos.wallpaper.SpatialClockMask.DepthOnly) {
                     Hint("Depth Anything estimates distance, not object outlines. Paper leaves digits unobstructed when it can’t find a distinct foreground.")
                     if (spatialResult?.clockMask == app.atmos.wallpaper.SpatialClockMask.DepthOnly && spatialResult?.foreground == null)
                         Hint("No clear foreground in this photo. Spatial motion still works.")
+                }
+                Section("Drawer focus")
+                Toggle("Use depth focus in the drawer", spatialPrefs.drawerFocus) {
+                    value -> spatial.tune { it.copy(drawerFocus = value) }
+                }
+                if (spatialPrefs.drawerFocus) {
+                    Choice("Keep in focus", app.atmos.wallpaper.FocusPlane.entries, spatialPrefs.drawerFocusPlane, { it.label }) {
+                        value -> spatial.tune { it.copy(drawerFocusPlane = value) }
+                    }
+                    TuningSlider("Focus strength", spatialPrefs.drawerFocusStrength, 0f..1f, 19,
+                        { "${(it * 100).roundToInt()}%" }) { value -> spatial.tune { it.copy(drawerFocusStrength = value) } }
+                    Hint("With a Paper wallpaper and drawer frosting on, the chosen depth keeps more detail. It doesn’t blur Home or rerun the model.")
                 }
             }
         } else {
@@ -423,7 +441,7 @@ class SettingsActivity : ComponentActivity() {
         Section("Wallpaper layering")
         Toggle("Subject steps in front of the clock", s.depthEffect) { v -> store.update { it.copy(depthEffect = v) } }
         Toggle("Blur behind the subject", s.depthBlur, enabled = s.depthEffect) { v -> store.update { it.copy(depthBlur = v) } }
-        Toggle("Clock moves a little when you tilt", s.tiltParallax) { v -> store.update { it.copy(tiltParallax = v) } }
+        Toggle("Move wallpaper and clock when you tilt", s.tiltParallax) { v -> store.update { it.copy(tiltParallax = v) } }
     }
 
     @Composable
@@ -532,6 +550,9 @@ class SettingsActivity : ComponentActivity() {
             TuningSlider("Dock icon glass strength", s.dockIconGlassStrength, 0.25f..1.25f, 19,
                 { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(dockIconGlassStrength = v) } }
         }
+        Choice("Dock icon color", IconInkStyle.entries, s.dockIconInk, { it.name }) { v ->
+            store.update { it.copy(dockIconInk = v) }
+        }
         Section("Drawer icons")
         val drawer = s.drawerIconBaseStyle ?: (if (s.drawerIconGlass) IconBaseStyle.Lens else IconBaseStyle.None)
         Choice("Drawer icon base", IconBaseStyle.entries, drawer, { it.name }) { v -> store.update { it.copy(drawerIconBaseStyle = v) } }
@@ -539,7 +560,15 @@ class SettingsActivity : ComponentActivity() {
             TuningSlider("Drawer icon glass strength", s.drawerIconGlassStrength, 0.25f..1.25f, 19,
                 { "${(it * 100).roundToInt()}%" }) { v -> store.update { it.copy(drawerIconGlassStrength = v) } }
         }
-        Hint("Choose None for wallpaper-colored symbols without the dark disc. This doesn’t change the dock panel or drawer frost.")
+        Choice("Drawer icon color", IconInkStyle.entries, s.drawerIconInk, { it.name }) { v ->
+            store.update { it.copy(drawerIconInk = v) }
+        }
+        if (drawer == IconBaseStyle.Lens) {
+            Toggle("Lens contrast backing", s.drawerLensDarkBacking) { v ->
+                store.update { it.copy(drawerLensDarkBacking = v) }
+            }
+        }
+        Hint("Icon color applies to Line symbols only; original app artwork stays unchanged. Lens can keep the glass without a dark fill.")
         Section("Press and hold")
         Choice("Menu text and glass tone", SurfaceTone.entries, s.menuSurfaceTone, { it.label }) { v -> store.update { it.copy(menuSurfaceTone = v) } }
         TuningSlider("Backing behind menu labels", s.menuGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {

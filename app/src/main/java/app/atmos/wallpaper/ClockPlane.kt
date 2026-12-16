@@ -19,8 +19,10 @@ internal fun depthPlaneAlpha(proximity: Float, threshold: Float): Float {
     return t * t * (3f - 2f * t)
 }
 
-internal suspend fun buildClockPlane(photo: Bitmap, depth: SpatialMap, layer: ClockLayer): SpatialForeground? {
-    val threshold = layer.threshold ?: return null
+internal suspend fun buildClockPlane(photo: Bitmap, depth: SpatialMap, layer: ClockLayer): SpatialForeground? =
+    layer.threshold?.let { buildClockPlane(photo, depth, it) }
+
+internal suspend fun buildClockPlane(photo: Bitmap, depth: SpatialMap, threshold: Float): SpatialForeground? {
     val box = Rect(0, 0, photo.width, photo.height)
     // This texture is rebuilt from the compressed cached map when the user selects a plane. There
     // is no second model pass and no full-resolution bitmap allocation on the UI thread.

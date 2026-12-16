@@ -22,6 +22,7 @@ import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -33,6 +34,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
+import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollToIndex
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.OkLch
@@ -512,6 +514,24 @@ class ScreensTest {
         compose.waitForIdle()
         val saved = compose.runOnIdle { app.clockTweaks.tweakFor(app.wallpapers.scene.value?.profile).layer }
         org.junit.Assert.assertEquals(ClockLayer.Front, saved)
+    }
+
+    @Test fun sceneAnchorLocksATappedPhotoEvenWithoutTheOptionalDepthModel() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        val app = compose.activity.atmos
+        val sc = app.wallpapers.scene.value!!
+        val setup = ClockSetup(sc, sc.profile, ClockFace.Poster, ClockFace.Poster, ClockMode.Balanced,
+            ClockPlacement(0.15f, 0.1f, false, 1f, null), app.palette.palette.value, null, app.wallpapers.depthStatus.value)
+        compose.runOnUiThread { c.editClock(setup) }
+        compose.onNodeWithText("Size & position").performClick()
+        compose.onNodeWithText("Pick scene anchor").performClick()
+        compose.onRoot().performTouchInput { click(Offset(width * 0.62f, height * 0.30f)) }
+        val preview = compose.runOnIdle { c.clockEdit?.sceneAnchor }
+        org.junit.Assert.assertNotNull(preview)
+        org.junit.Assert.assertEquals(0.62f, preview!!.u, 0.035f)
+        org.junit.Assert.assertEquals(0.30f, preview.v, 0.035f)
+        compose.onNodeWithText("Done", substring = false).performClick()
+        org.junit.Assert.assertEquals(preview, compose.runOnIdle { app.clockTweaks.tweakFor(sc.profile).sceneAnchor })
     }
 
     @Test fun explicitAutoFaceAndCanceledResetPreserveGlobalFace() {

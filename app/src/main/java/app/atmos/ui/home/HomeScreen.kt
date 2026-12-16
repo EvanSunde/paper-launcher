@@ -458,7 +458,7 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
                 contentAlignment = Alignment.Center,
             ) {
                 val iconSize = iconDp.dp
-                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f, glassAmount = iconGlass, baseStyle = settings.dockIconBaseStyle)
+                if (app != null) AppIconView(app, iconSize, press = if (highlighted == i) press.value else 0f, glassAmount = iconGlass, baseStyle = settings.dockIconBaseStyle, inkStyle = settings.dockIconInk)
                 else Spacer(Modifier.size(iconSize))
             }
         }

@@ -97,6 +97,9 @@ data class AtmosSettings(
     val dockBackground: Boolean = true,
     val dockIconBaseStyle: IconBaseStyle? = null,
     val drawerIconBaseStyle: IconBaseStyle? = null,
+    val dockIconInk: IconInkStyle = IconInkStyle.Auto,
+    val drawerIconInk: IconInkStyle = IconInkStyle.Auto,
+    val drawerLensDarkBacking: Boolean = false,
     val dockIconGlass: Boolean = true,
     val dockIconGlassStrength: Float = DEFAULT_ICON_GLASS,
     val drawerIconGlass: Boolean = true,
@@ -203,6 +206,10 @@ class SettingsStore(context: Context) {
         dockBackground = prefs.getBoolean("dockBackground", true),
         dockIconBaseStyle = IconBaseStyle.entries.firstOrNull { it.name == prefs.getString("dockIconBaseStyle", null) },
         drawerIconBaseStyle = IconBaseStyle.entries.firstOrNull { it.name == prefs.getString("drawerIconBaseStyle", null) },
+        dockIconInk = IconInkStyle.entries.firstOrNull { it.name == prefs.getString("dockIconInk", null) } ?: IconInkStyle.Auto,
+        drawerIconInk = IconInkStyle.entries.firstOrNull { it.name == prefs.getString("drawerIconInk", null) }
+            ?: if (prefs.getBoolean("drawerWallpaperGlyphs", false)) IconInkStyle.Wallpaper else IconInkStyle.Auto,
+        drawerLensDarkBacking = prefs.getBoolean("drawerLensDarkBacking", false),
         dockIconGlass = prefs.getBoolean("dockIconGlass", true),
         dockIconGlassStrength = iconGlassAmount(true, prefs.getFloat("dockIconGlassStrength", DEFAULT_ICON_GLASS)),
         drawerIconGlass = prefs.getBoolean("drawerIconGlass", true),
@@ -273,6 +280,10 @@ class SettingsStore(context: Context) {
             .putBoolean("dockBackground", s.dockBackground)
             .putString("dockIconBaseStyle", s.dockIconBaseStyle?.name)
             .putString("drawerIconBaseStyle", s.drawerIconBaseStyle?.name)
+            .putString("dockIconInk", s.dockIconInk.name)
+            .putString("drawerIconInk", s.drawerIconInk.name)
+            .remove("drawerWallpaperGlyphs")
+            .putBoolean("drawerLensDarkBacking", s.drawerLensDarkBacking)
             .putBoolean("dockIconGlass", s.dockIconGlass)
             .putFloat("dockIconGlassStrength", iconGlassAmount(true, s.dockIconGlassStrength))
             .putBoolean("drawerIconGlass", s.drawerIconGlass)

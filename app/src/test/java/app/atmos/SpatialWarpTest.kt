@@ -9,7 +9,12 @@ import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.LayoutDirection
 import app.atmos.ui.home.SpatialWarp
+import app.atmos.wallpaper.FocusPlane
+import app.atmos.wallpaper.SpatialCamera
 import app.atmos.wallpaper.SpatialMap
+import app.atmos.wallpaper.buildSpatialFocusPlate
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
 import app.atmos.wallpaper.SpatialScene
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertFalse
@@ -57,4 +62,39 @@ class SpatialWarpTest {
         })
         assertArrayEquals(closed, drawAt(0f))
     }
+    @Test fun drawerFocusPlateProtectsOnlyTheChosenDepthBand() = runBlocking {
+        val sharp = Bitmap.createBitmap(64, 48, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFFCF7830.toInt()) }
+        val frost = Bitmap.createBitmap(10, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(0xFF282838.toInt()) }
+        val map = SpatialMap(12, 8, ByteArray(12 * 8) { i -> if (i % 12 < 6) 210.toByte() else 45.toByte() })
+        val near = buildSpatialFocusPlate(sharp, frost.asImageBitmap(), map, FocusPlane.Foreground, 1f)!!
+        val far = buildSpatialFocusPlate(sharp, frost.asImageBitmap(), map, FocusPlane.Distance, 1f)!!
+        assertTrue(android.graphics.Color.red(near.getPixel(7, 24)) > 175)
+        assertEquals(0xFF282838.toInt(), near.getPixel(57, 24))
+        assertEquals(0xFF282838.toInt(), far.getPixel(7, 24))
+        assertTrue(android.graphics.Color.red(far.getPixel(57, 24)) > 175)
+    }
+
+    @Test fun virtualWindowChangesTheInteriorWithoutUncoveringTheEdges() {
+        val w = 144; val h = 192
+        val photo = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        photo.setPixels(IntArray(w * h) { k ->
+            val x = k % w; val y = k / w
+            0xFF000000.toInt() or ((x * 1297 + y * 3163) and 0xffffff)
+        }, 0, w, 0, 0, w, h)
+        val map = SpatialMap(2, 2, byteArrayOf(27, 27, -1, -1))
+        val scene = SpatialScene(photo, map, null)
+        fun render(camera: SpatialCamera, tilt: Offset): IntArray {
+            val mesh = SpatialWarp(scene, 14f, drawerProgress = { 0f }, camera = camera).mesh()
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            CanvasDrawScope().draw(Density(1f), LayoutDirection.Ltr, Canvas(out.asImageBitmap()), Size(w.toFloat(), h.toFloat())) {
+                mesh.draw(this, photo, intArrayOf(0, 0), tilt, 1f)
+            }
+            return IntArray(w * h).also { out.getPixels(it, 0, w, 0, 0, w, h) }
+        }
+        val window = render(SpatialCamera.Window, Offset(0.72f, -0.31f))
+        assertFalse(window.contentEquals(render(SpatialCamera.Layered, Offset(0.72f, -0.31f))))
+        assertTrue(window.all { it ushr 24 == 255 })
+        assertArrayEquals(render(SpatialCamera.Layered, Offset.Zero), render(SpatialCamera.Window, Offset.Zero))
+    }
+
 }

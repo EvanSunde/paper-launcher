@@ -5,6 +5,21 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.15.0
+
+- In Clock Studio → Size & position, tap **Pick scene anchor** and then your wallpaper.
+  Paper locks the placement per photo. Perspective can follow the selected surface; **Layer at point**
+  can let nearer scenery overlap the digits if they remain readable.
+- When the clock is split, Clock Studio → Layer has separate **Hours** and **Minutes** choices.
+  A half can follow the shared layer, stay in front, or tuck behind a subject or depth plane.
+- Wallpaper & Spatial → Spatial depth adds optional **Window perspective** and a selectable
+  **Drawer focus** plane and strength. The focus texture uses cached depth once per change,
+  not inference while scrolling or swiping. The existing model download is unchanged.
+- Icons & Glass lets Line icon symbols use Auto, Wallpaper, White or Black independently in the
+  dock and app drawer. Drawer Lens has no dark backing by default; a contrast backing is optional.
+- Clock Studio → Finish → **Glass density** weights the refracted wallpaper color without
+  making the clock fade, washing out the background color, or replacing the Bend control.
+
 ## Paper Preview 0.14.1
 
 Restores the original anchored long-press menu springs: the glass stretches out from the touch

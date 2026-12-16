@@ -44,6 +44,9 @@ data class ClockTweak(
     /** Null uses the global default (or maps the legacy switch to Front). */
     val layer: ClockLayer? = null,
     val manualScale: Boolean = false,
+    val sceneAnchor: SceneClockAnchor? = null,
+    val splitHoursLayer: ClockLayer? = null,
+    val splitMinutesLayer: ClockLayer? = null,
 ) {
     /** The horizontal position asked for, from [x] or the older left/centered switch. */
     val xBias: Float? get() = x ?: centered?.let { if (it) 0.5f else 0f }
@@ -59,6 +62,8 @@ class ClockCorrections(context: Context) {
     private val perWallpaper = HashMap<String, ClockTweak>()
     private val lessons = HashMap<String, MutableList<ClockTweak>>()
     private var globalLayer = ClockLayer.Auto
+    private var globalHoursLayer: ClockLayer? = null
+    private var globalMinutesLayer: ClockLayer? = null
     private val _version = MutableStateFlow(0)
     /** Bumps on every change so the UI recomputes placement. */
     val version: StateFlow<Int> = _version
@@ -75,8 +80,10 @@ class ClockCorrections(context: Context) {
     @Synchronized
     fun tweakFor(p: SceneProfile?): ClockTweak {
         val own = perWallpaper[p?.id ?: NO_SCENE]
-        if (own != null) return own.copy(layer = own.layer ?: if (own.depth == false) ClockLayer.Front else globalLayer)
-        return ClockTweak(layer = globalLayer)
+        if (own != null) return own.copy(layer = own.layer ?: if (own.depth == false) ClockLayer.Front else globalLayer,
+            splitHoursLayer = own.splitHoursLayer ?: globalHoursLayer,
+            splitMinutesLayer = own.splitMinutesLayer ?: globalMinutesLayer)
+        return ClockTweak(layer = globalLayer, splitHoursLayer = globalHoursLayer, splitMinutesLayer = globalMinutesLayer)
     }
 
     @Synchronized
@@ -106,6 +113,14 @@ class ClockCorrections(context: Context) {
     }
 
     @Synchronized
+    fun setGlobalSplitLayers(hours: ClockLayer?, minutes: ClockLayer?) {
+        globalHoursLayer = hours
+        globalMinutesLayer = minutes
+        save()
+        _version.value++
+    }
+
+    @Synchronized
     fun hasOwnTweak(id: String) = perWallpaper.containsKey(id)
 
     @Synchronized
@@ -130,12 +145,16 @@ class ClockCorrections(context: Context) {
     }
 
     @Synchronized
-    fun resetAll() { perWallpaper.clear(); lessons.clear(); globalLayer = ClockLayer.Auto; file.delete(); _version.value++ }
+    fun resetAll() { perWallpaper.clear(); lessons.clear(); globalLayer = ClockLayer.Auto; globalHoursLayer = null; globalMinutesLayer = null; file.delete(); _version.value++ }
 
     @Synchronized
     fun lessonCount() = lessons.values.sumOf { it.size }
 
-    private fun ClockTweak.json() = JSONObject().put("a", anchor?.name).put("c", centered).put("s", scale.toDouble()).put("manualScale", manualScale).put("d", depth).put("y", y?.toDouble()).put("f", face).put("x", x?.toDouble()).put("sp", split).put("layer", layer?.name)
+    private fun ClockTweak.json() = JSONObject().put("a", anchor?.name).put("c", centered).put("s", scale.toDouble())
+        .put("manualScale", manualScale).put("d", depth).put("y", y?.toDouble()).put("f", face)
+        .put("x", x?.toDouble()).put("sp", split).put("layer", layer?.name)
+        .put("sceneAnchor", sceneAnchor?.let { JSONObject().put("u", it.u.toDouble()).put("v", it.v.toDouble()).put("overlap", it.overlap) })
+        .put("hoursLayer", splitHoursLayer?.name).put("minutesLayer", splitMinutesLayer?.name)
     private fun tweak(o: JSONObject) = ClockTweak(
         anchor = o.optString("a").takeIf { it.isNotEmpty() && it != "null" }?.let { runCatching { ClockAnchor.valueOf(it) }.getOrNull() },
         centered = if (o.has("c") && !o.isNull("c")) o.getBoolean("c") else null,
@@ -146,12 +165,16 @@ class ClockCorrections(context: Context) {
         face = o.optString("f").takeIf { it.isNotEmpty() && it != "null" },
         x = if (o.has("x") && !o.isNull("x")) o.getDouble("x").toFloat() else null,
         split = if (o.has("sp") && !o.isNull("sp")) o.getBoolean("sp") else null,
+        sceneAnchor = o.optJSONObject("sceneAnchor")?.let { SceneClockAnchor.of(it.optDouble("u").toFloat(), it.optDouble("v").toFloat(), it.optBoolean("overlap")) },
         layer = ClockLayer.entries.firstOrNull { it.name == o.optString("layer") },
+        splitHoursLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("hoursLayer") },
+        splitMinutesLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("minutesLayer") },
     )
 
     @Synchronized
     fun export(): JSONObject = JSONObject().apply {
         put("globalLayer", globalLayer.name)
+        put("globalHoursLayer", globalHoursLayer?.name); put("globalMinutesLayer", globalMinutesLayer?.name)
         put("w", JSONObject().apply { perWallpaper.forEach { (k, v) -> put(k, v.json()) } })
         put("l", JSONObject().apply { lessons.forEach { (k, v) -> put(k, org.json.JSONArray(v.map { it.json() })) } })
     }
@@ -160,6 +183,8 @@ class ClockCorrections(context: Context) {
     fun import(o: JSONObject) {
         perWallpaper.clear(); lessons.clear()
         globalLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalLayer") } ?: ClockLayer.Auto
+        globalHoursLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalHoursLayer") }
+        globalMinutesLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalMinutesLayer") }
         o.optJSONObject("w")?.let { w -> w.keys().forEach { k -> perWallpaper[k] = tweak(w.getJSONObject(k)) } }
         o.optJSONObject("l")?.let { l -> l.keys().forEach { k -> val a = l.getJSONArray(k); lessons[k] = (0 until a.length()).map { tweak(a.getJSONObject(it)) }.toMutableList() } }
         save(); _version.value++

@@ -397,6 +397,7 @@ private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boo
             app = app, iconSize = iconSize, showLabel = labels, labelColor = palette.onGlass, onGlass = false,
             glassAmount = LocalSettings.current.drawerIconMaterial,
             baseStyle = LocalSettings.current.drawerIconBaseStyle,
+            inkStyle = LocalSettings.current.drawerIconInk,
             modifier = Modifier
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
@@ -456,7 +457,7 @@ private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Bool
             .padding(horizontal = 8.dp, vertical = (LocalSettings.current.drawerSpacing.tilePadding - 3).dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        AppIconView(app, (LocalSettings.current.drawerIconDp - 11).coerceIn(30, 66).dp, glassAmount = LocalSettings.current.drawerIconMaterial, baseStyle = LocalSettings.current.drawerIconBaseStyle)
+        AppIconView(app, (LocalSettings.current.drawerIconDp - 11).coerceIn(30, 66).dp, glassAmount = LocalSettings.current.drawerIconMaterial, baseStyle = LocalSettings.current.drawerIconBaseStyle, inkStyle = LocalSettings.current.drawerIconInk)
         Spacer(Modifier.width(14.dp))
         Column(Modifier.weight(1f)) {
             Text(app.label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 15.5.sp, color = palette.onGlass), maxLines = 1, overflow = TextOverflow.Ellipsis)

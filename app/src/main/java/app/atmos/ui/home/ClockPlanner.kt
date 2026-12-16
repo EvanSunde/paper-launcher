@@ -102,6 +102,7 @@ object ClockPlanner {
         val protectDepthSubject: Boolean = true,
         val perspectiveAllowed: Boolean = true,
         val reserveBottomRowPx: Float = 0f,
+        val anchorUsesDepth: Boolean = false,
         val comparePlacements: Boolean = false,
     )
 
@@ -324,8 +325,9 @@ object ClockPlanner {
         val fitScale = ((W - 2 * margin) / size.w).coerceIn(0.01f, 1f)
         val hasSubject = inp.profile.subjectBox != null && inp.profile.subjectFine.size == C * R
         val depthFace = face != ClockFace.Window && face != ClockFace.Water && face != ClockFace.Lane
-        val canDepth = inp.depthAllowed && hasSubject && depthFace && inp.tweak.depth != false
-        val fixedX = inp.tweak.xBias; val fixedY = inp.tweak.y
+        val canDepth = inp.depthAllowed && hasSubject && (depthFace || inp.anchorUsesDepth && face == ClockFace.Lane) && inp.tweak.depth != false
+        val anchor = inp.tweak.sceneAnchor
+        val fixedX = anchor?.u ?: inp.tweak.xBias; val fixedY = anchor?.v ?: inp.tweak.y
         val maxScale = min((W - margin * 2) / (size.w * fitScale),
             (dockTop - glanceRoom - top).coerceAtLeast(1f) / (size.h * fitScale)).coerceAtLeast(0.01f)
         val requested = inp.tweak.scale.takeIf { inp.tweak.manualScale || abs(it - 1f) > 0.01f }
@@ -378,9 +380,11 @@ object ClockPlanner {
         }
         for ((rung, s) in scales.withIndex()) {
             val w = size.w * s * fitScale; val h = size.h * s * fitScale
-            val xs = if (fixedX != null) listOf(margin + fixedX * (W - 2 * margin - w).coerceAtLeast(0f))
+            val xs = if (anchor != null) listOf(anchor.x(W, w, margin))
+                else if (fixedX != null) listOf(margin + fixedX * (W - 2 * margin - w).coerceAtLeast(0f))
                 else (0..18).map { margin + it / 18f * (W - 2 * margin - w).coerceAtLeast(0f) }
-            val ys = if (fixedY != null) listOf((fixedY * H).coerceIn(top, (dockTop - glanceRoom - h).coerceAtLeast(top)))
+            val ys = if (anchor != null) listOf(anchor.y(H, h, top, dockTop - glanceRoom))
+                else if (fixedY != null) listOf((fixedY * H).coerceIn(top, (dockTop - glanceRoom - h).coerceAtLeast(top)))
                 else { val lo = top; val hi = (dockTop - glanceRoom - h).coerceAtLeast(lo); (0..28).map { lo + it / 28f * (hi - lo) } }
             for (x in xs) for (y in ys) {
                 consider(x, y, s, rung, false)
@@ -394,7 +398,8 @@ object ClockPlanner {
                 size.h * c.s * fitScale, c.depth, face.stacked(inp.mode), face == ClockFace.Board)
             if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f), read?.ink)
         }
-        val best = ClockFit.choose(finalists, scale = { it.first.s }, cost = { it.second })
+        val samples = if (inp.anchorUsesDepth) finalists.filter { it.first.depth }.ifEmpty { finalists } else finalists
+        val best = ClockFit.choose(samples, scale = { it.first.s }, cost = { it.second })
         val b = best?.first ?: shortlist[0].first()
         val w = size.w * b.s * fitScale; val h = size.h * b.s * fitScale
 
@@ -427,7 +432,10 @@ object ClockPlanner {
         return ClockPlacement(
             y = b.y / H, x = fixedX ?: xBias(b), depth = b.depth && split == null, scale = b.s * fitScale,
             backdropLuma = null, split = split, ink = ink, rawScale = b.s, alternatives = alternatives,
-            surface = geometry?.takeIf { inp.perspectiveAllowed }?.region(b.x / W, b.y / H, w / W, h / H)?.surface?.takeIf { split == null },
+            surface = geometry?.takeIf { inp.perspectiveAllowed }?.let { g ->
+                if (anchor != null) g.region((anchor.u - .09f).coerceIn(0f, .82f), (anchor.v - .075f).coerceIn(0f, .85f), .18f, .15f).surface
+                else g.region(b.x / W, b.y / H, w / W, h / H).surface
+            }?.takeIf { split == null },
         )
     }
 

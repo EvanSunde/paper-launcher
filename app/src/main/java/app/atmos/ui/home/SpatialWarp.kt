@@ -8,6 +8,7 @@ import kotlin.math.abs
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.nativeCanvas
+import app.atmos.wallpaper.SpatialCamera
 import app.atmos.wallpaper.SpatialScene
 import kotlin.math.roundToInt
 
@@ -18,6 +19,7 @@ class SpatialWarp(
     private val drawerProgress: () -> Float,
     private val motionFactor: Float = 1f,
     private val protectedClock: () -> RectF? = { null },
+    private val camera: SpatialCamera = SpatialCamera.Layered,
 ) {
     private val worldW = scene.bitmap.width
     private val worldH = scene.bitmap.height
@@ -81,11 +83,31 @@ class SpatialWarp(
                     d * d * (3f - 2f * d)
                 }
                 val weight = near[i] * near[i] * edge[i] * alignment
-                vertices[j] = x - origin[0] + (sx + (x - midX) * dolly) * weight
-                vertices[j + 1] = y - origin[1] + (sy + (y - midY) * dolly) * weight
+                if (camera == SpatialCamera.Window) {
+                    val relativeDepth = windowDepthResponse(near[i])
+                    val dx = x - midX
+                    val dy = y - midY
+                    val yawPitch = (tilt.x * dx / worldW + (tilt.y - 0.35f * drawer) * dy / worldH) * 0.032f * motionFactor
+                    val perspective = windowProjectionScale(yawPitch, relativeDepth) - 1f
+                    val safe = edge[i] * alignment
+                    vertices[j] = x - origin[0] + (sx * relativeDepth + dx * (perspective + dolly * relativeDepth)) * safe
+                    vertices[j + 1] = y - origin[1] + (sy * relativeDepth + dy * (perspective + dolly * relativeDepth)) * safe
+                } else {
+                    vertices[j] = x - origin[0] + (sx + (x - midX) * dolly) * weight
+                    vertices[j + 1] = y - origin[1] + (sy + (y - midY) * dolly) * weight
+                }
             }
             paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
             scope.drawContext.canvas.nativeCanvas.drawBitmapMesh(bitmap, horizontal, vertical, vertices, 0, null, 0, paint)
         }
     }
 }
+
+/** Relative to a small camera pivot: the foreground crosses more of the window than the distance. */
+internal fun windowDepthResponse(near: Float): Float {
+    val depth = near.coerceIn(0f, 1f)
+    return (depth - 0.38f) * (1.16f + 0.40f * depth)
+}
+
+internal fun windowProjectionScale(turn: Float, relativeDepth: Float): Float =
+    1f / (1f - (turn * relativeDepth).coerceIn(-0.045f, 0.045f))

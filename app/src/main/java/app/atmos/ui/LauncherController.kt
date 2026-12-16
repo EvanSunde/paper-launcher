@@ -438,15 +438,22 @@ class LauncherController(private val activity: ComponentActivity) {
             face = ClockFace.parse(t.face),
             mode = settings.settings.value.clockMode, y = t.y, x = t.xBias, scale = t.scale, depth = t.depth, split = t.split,
             layer = t.layer ?: ClockLayer.Auto,
-        ).also { it.inheritFace = t.face == null; it.manualScale = t.manualScale || kotlin.math.abs(t.scale - 1f) > 0.01f }
+        ).also {
+            it.inheritFace = t.face == null
+            it.sceneAnchor = t.sceneAnchor
+            it.manualScale = t.manualScale || kotlin.math.abs(t.scale - 1f) > 0.01f
+            it.splitHoursLayer = t.splitHoursLayer
+            it.splitMinutesLayer = t.splitMinutesLayer
+        }
     }
 
     fun resetClockEdit() {
         haptics.tick()
         clockEdit?.let { e ->
-            e.face = null; e.y = null; e.x = null; e.scale = 1f; e.manualScale = false; e.depth = null; e.split = null
+            e.face = null; e.y = null; e.x = null; e.scale = 1f; e.manualScale = false; e.sceneAnchor = null; e.depth = null; e.split = null
             e.inheritFace = true; e.resetRequested = true; e.allWallpapers = false
             e.layer = app.clockTweaks.globalLayer(); e.layerChanged = false
+            e.splitHoursLayer = null; e.splitMinutesLayer = null; e.partLayersChanged = false
         }
         DepthReveal.trigger()
     }
@@ -463,12 +470,15 @@ class LauncherController(private val activity: ComponentActivity) {
         if (e.resetRequested) app.clockTweaks.reset(setup.profile)
         val ownLayer = app.clockTweaks.ownLayer(setup.profile)
         if (e.allWallpapers && e.layerChanged) app.clockTweaks.setGlobalLayer(e.layer)
+        if (e.allWallpapers && e.partLayersChanged) app.clockTweaks.setGlobalSplitLayers(e.splitHoursLayer, e.splitMinutesLayer)
         app.clockTweaks.apply(setup.profile) {
             it.copy(
-                y = e.y, x = e.x, centered = null, scale = e.scale, manualScale = e.manualScale,
+                y = e.y, x = e.x, centered = null, scale = e.scale, manualScale = e.manualScale, sceneAnchor = e.sceneAnchor,
                 depth = if (e.allWallpapers || e.layerChanged) null else e.depth,
                 split = e.split, face = if (e.allWallpapers) null else face,
                 layer = if (e.layerChanged) e.layer.takeUnless { e.allWallpapers } else ownLayer,
+                splitHoursLayer = if (e.partLayersChanged) e.splitHoursLayer.takeUnless { e.allWallpapers } else it.splitHoursLayer,
+                splitMinutesLayer = if (e.partLayersChanged) e.splitMinutesLayer.takeUnless { e.allWallpapers } else it.splitMinutesLayer,
             )
         }
         DepthReveal.trigger()

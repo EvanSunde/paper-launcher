@@ -1,5 +1,13 @@
 package app.atmos.ui
 
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.Dispatchers
+import app.atmos.wallpaper.buildSpatialFocusPlate
+import app.atmos.wallpaper.SpatialMap
+import app.atmos.wallpaper.FocusPlane
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.runtime.produceState
+import android.graphics.Bitmap
 import androidx.compose.ui.unit.dp
 
 import androidx.activity.compose.BackHandler
@@ -68,6 +76,26 @@ import androidx.compose.foundation.Image
 import androidx.compose.ui.layout.ContentScale
 import app.atmos.ui.home.HomeBackgroundGestures
 import app.atmos.ui.home.HomeContent
+
+private data class DrawerFocusRequest(
+    val photo: Bitmap, val map: SpatialMap, val blur: ImageBitmap, val plane: FocusPlane, val strength: Float,
+)
+
+@Composable
+private fun rememberFocusedDrawer(request: DrawerFocusRequest?, baseline: Backdrop?): Backdrop? {
+    val ready by produceState<Pair<DrawerFocusRequest, ImageBitmap>?>(null, request) {
+        value = request?.let { req ->
+            withContext(Dispatchers.Default) {
+                runCatching { buildSpatialFocusPlate(req.photo, req.blur, req.map, req.plane, req.strength) }
+                    .getOrNull()?.let { req to it.asImageBitmap() }
+            }
+        }
+    }
+    val texture = ready?.takeIf { it.first == request }?.second ?: return null
+    return remember(texture, baseline) {
+        baseline?.let { Backdrop(texture, it.screenWidth, it.screenHeight, it.lightSide, it.lens) }
+    }
+}
 
 /**
  * Every palette token is animated with the same gentle spring in OKLab space (Compose's color converter),
@@ -192,20 +220,30 @@ fun LauncherRoot(controller: LauncherController) {
             val spatialStrength = with(androidx.compose.ui.platform.LocalDensity.current) { 13.dp.toPx() } * factor
             val preserveClockPixels = setup.face == ClockFace.Window || setup.face == ClockFace.Glass ||
                 setup.face == ClockFace.Water || setup.face == ClockFace.Lane
-            val spatial = remember(depthAsset, liveSetup.scene?.bitmap, spatialEnabled, spatialStrength, factor, preserveClockPixels) {
+            val spatial = remember(depthAsset, liveSetup.scene?.bitmap, spatialEnabled, spatialStrength, factor, preserveClockPixels, spatialPrefs.camera) {
                 depthAsset?.takeIf { spatialEnabled && it.bitmap === liveSetup.scene?.bitmap }
                     ?.let {
                         SpatialWarp(it, spatialStrength, { controller.drawerProgress },
-                            motionFactor = factor, protectedClock = { if (preserveClockPixels) homeLayout.clockRect else null })
+                            motionFactor = factor, protectedClock = { if (preserveClockPixels) homeLayout.clockRect else null },
+                            camera = spatialPrefs.camera)
                     }
             }
+            val drawerFocusAllowed = spatialEnabled && spatialPrefs.drawerFocus && !editingClock && !controller.lowPower &&
+                spatialPrefs.drawerFocusStrength > 0.005f
+            val focusRequest = if (drawerFocusAllowed && settings.drawerFrost) {
+                val currentDepth = depthAsset?.takeIf { it.bitmap === liveSetup.scene?.bitmap }
+                if (currentDepth != null && backdrop != null)
+                    DrawerFocusRequest(currentDepth.bitmap, currentDepth.map, backdrop.blur, spatialPrefs.drawerFocusPlane, spatialPrefs.drawerFocusStrength)
+                else null
+            } else null
+            val focusBackdrop = rememberFocusedDrawer(focusRequest, backdrop)
             val matchingScene = setup.scene?.bitmap === liveSetup.scene?.bitmap
             val depthOn = (settings.depthEffect || setup.chosenLayer.hasForeground) && setup.placement.hasOcclusion && matchingScene
             StageBack(
                 liveSetup, motion, editing = controller.clockEdit != null,
                 depthOn = depthOn || (settings.depthEffect && settings.depthBlur && matchingScene),
                 blurBackground = settings.depthBlur, dim = setup.face == ClockFace.Window,
-                spatial = spatial, drawer = { controller.drawerProgress }, drawerFocus = spatialPrefs.drawerFocus && !editingClock && !controller.lowPower,
+                spatial = spatial, drawer = { controller.drawerProgress }, drawerFocus = drawerFocusAllowed && focusBackdrop == null,
             )
             controller.previewImage?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             // Late at night the wallpaper dims a little, so Home is easy on the eyes in the dark.
@@ -256,7 +294,7 @@ fun LauncherRoot(controller: LauncherController) {
                     CompositionLocalProvider(LocalBackdrop provides null) { StationScreen(controller) }
                 }
             }
-            Drawer(controller, apps)
+            CompositionLocalProvider(LocalBackdrop provides (focusBackdrop ?: backdrop)) { Drawer(controller, apps) }
             if (controller.sheet == Sheet.Wallpaper) WallpaperSheet(controller)
             if (controller.sheet == Sheet.Widgets) WidgetPicker(controller)
             controller.pause?.let { MindfulPause(it, onResolve = controller::resolvePause) }

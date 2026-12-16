@@ -1,6 +1,11 @@
 package app.atmos
 
 import app.atmos.data.DrawerTintMode
+import app.atmos.data.IconInkStyle
+import app.atmos.data.SceneClockAnchor
+import app.atmos.data.ClockCorrections
+import app.atmos.data.ClockLayer
+import app.atmos.wallpaper.SceneProfile
 import app.atmos.data.IconBaseStyle
 import app.atmos.ui.clock.GlassClockSettings
 import app.atmos.ui.clock.WaterlineMode
@@ -90,6 +95,45 @@ class TuningSettingsTest {
         assertEquals(0.35f, store.forPhoto("first", store.look.value).waterLens, 0.001f)
         assertEquals(WaterlineMode.Hidden, store.forPhoto("first", store.look.value).waterlineMode)
         assertEquals(0.82f, store.forPhoto("second", store.look.value).waterLens, 0.001f)
+    }
+
+    @Test fun fixedSymbolColorsDoNotForceLensBacking() {
+        val app = RuntimeEnvironment.getApplication()
+        val prefs = SettingsStore(app)
+        prefs.update { it.copy(dockIconInk = IconInkStyle.White, drawerIconInk = IconInkStyle.Black,
+            drawerIconBaseStyle = IconBaseStyle.Lens, drawerLensDarkBacking = false) }
+        val backup = JSONObject(prefs.exportJson().toString())
+        prefs.importJson(JSONObject())
+        prefs.importJson(backup)
+        val recovered = SettingsStore(app).settings.value
+        assertEquals(IconInkStyle.White, recovered.dockIconInk)
+        assertEquals(IconInkStyle.Black, recovered.drawerIconInk)
+        assertEquals(IconBaseStyle.Lens, recovered.drawerIconBaseStyle)
+        assertFalse(recovered.drawerLensDarkBacking)
+    }
+
+    @Test fun depthAnchorsAndSplitLayersStaySeparateAcrossWallpaperBackups() {
+        val store = ClockCorrections(RuntimeEnvironment.getApplication())
+        fun photo(id: String) = SceneProfile(
+            id = id, width = 64, height = 100, primary = 0xFF646464.toInt(), secondary = 0xFF646464.toInt(),
+            tertiary = 0xFF646464.toInt(), colorHints = 0, brightness = FloatArray(72){0.4f},
+            busyness = FloatArray(72){0.16f}, subject = FloatArray(72), subjectBox = null,
+            lightSide = 0f, labels = emptyList(), aesthetic = 0.6f, segmented = true,
+        )
+        val near = photo("near")
+        val other = photo("other")
+        val anchor = SceneClockAnchor.of(0.58f, 0.31f, overlap = true)
+        store.setGlobalSplitLayers(ClockLayer.Front, null)
+        store.apply(near) { it.copy(sceneAnchor = anchor, splitHoursLayer = ClockLayer.Auto, splitMinutesLayer = ClockLayer.Subject) }
+        val backup = JSONObject(store.export().toString())
+        store.resetAll()
+        store.import(backup)
+        assertEquals(anchor, store.tweakFor(near).sceneAnchor)
+        assertEquals(ClockLayer.Auto, store.tweakFor(near).splitHoursLayer)
+        assertEquals(ClockLayer.Subject, store.tweakFor(near).splitMinutesLayer)
+        assertNull(store.tweakFor(other).sceneAnchor)
+        assertEquals(ClockLayer.Front, store.tweakFor(other).splitHoursLayer)
+        assertNull(store.tweakFor(other).splitMinutesLayer)
     }
 
 }

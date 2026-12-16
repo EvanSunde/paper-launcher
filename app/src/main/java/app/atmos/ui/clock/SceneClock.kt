@@ -27,6 +27,7 @@ import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
+import androidx.compose.ui.graphics.ColorMatrix
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ImageShader
@@ -180,6 +181,11 @@ fun SceneClock(
         glassMaterial(glassLook, stage?.subjectCoverage ?: 0f, halo)
     }
 
+    val colorDensity = glassDensitySaturation(glass.density)
+    val photoDensityFilter = remember(face, colorDensity) {
+        if (face != ClockFace.Glass || colorDensity == 1f) null
+        else ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(colorDensity) })
+    }
     val w = with(density) { (geo.width * k).toDp() }
     val h = with(density) { (geo.height * k).toDp() }
     Canvas(
@@ -207,7 +213,7 @@ fun SceneClock(
         when (face) {
             ClockFace.Poster -> drawPoster(d, ink, mode)
             ClockFace.Monolith -> drawMonolith(d, ink, tilt(), r, stage?.lightSide ?: 0f, lowPower)
-            ClockFace.Glass -> drawGlass(d, ink, stage, pos, stage?.lightSide ?: 0f, k, glass, lens, glassRefraction)
+            ClockFace.Glass -> drawGlass(d, ink, stage, pos, stage?.lightSide ?: 0f, k, glass, lens, glassRefraction, photoDensityFilter)
             ClockFace.Cloud -> drawCloud(d, ink, r, time)
             ClockFace.Water -> drawWater(d, ink, stage, pos, lens, k, density.density, glassLook)
             ClockFace.Lane -> grain?.let { drawPerspective(d, ink, stage, pos, k, it, perspectiveStrength.coerceIn(0f, 1f), perspectiveSurface) }
@@ -345,7 +351,7 @@ private fun drawMonolith(d: DrawCtx, ink: AtmosPalette, tilt: Offset, r: Float, 
 }
 
 /** The body is the photo itself. Use a shaped edge, not contrasting ink, for legibility. */
-private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float) = with(d) {
+private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float, photoFilter: ColorFilter?) = with(d) {
     val darkInk = ink.isLight
     val edgeInk = if (darkInk) Color.Black else Color.White
     all(a.soft, edgeInk, alpha = if (darkInk) 0.18f else 0.15f, dy = a.size * 0.024f)
@@ -355,13 +361,15 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
         val photo = scene ?: stage?.blur
         if (photo != null && stage != null) {
             drawGlassWallpaperBody(s, photo, stage.blur, stage.screenWidth, stage.screenHeight,
-                Offset(pos.x, pos.y), bounds, k, glass.photoFrost)
+                Offset(pos.x, pos.y), bounds, k, glass.photoFrost, photoFilter)
             if (Build.VERSION.SDK_INT >= 33 && lens != null && scene != null) {
                 lens.alignScene(stage, pos, k)
                 val travel = (a.size * k * 0.16f).coerceIn(3f, 30f)
                 lens.setFloatUniform("amplitude", travel * refraction)
                 lens.setFloatUniform("reflectionSpread", travel * (0.55f + glass.reflection * 0.65f))
                 lens.setFloatUniform("transmission", (0.28f + 0.72f * refraction).coerceIn(0f, 1f))
+                lens.setFloatUniform("densityWeight", glassDensityWeight(glass.density))
+                lens.setFloatUniform("colorDensity", glassDensitySaturation(glass.density))
                 lens.setFloatUniform("bevel", (a.size * 0.055f).coerceAtLeast(1f))
                 lens.setFloatUniform("incidence", light.coerceIn(-1f, 1f))
                 lens.setFloatUniform("reflectivity", 0.66f * glass.reflection)
@@ -386,7 +394,7 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
                     val gy = (base + sprite.dy + dy).roundToInt().toFloat()
                     val glyphBounds = Rect(gx, gy, gx + sprite.w, gy + sprite.h)
                     drawRefractedPatch(s, scene, stage.screenWidth, stage.screenHeight, Offset(pos.x, pos.y),
-                        glyphBounds, k, refraction, alpha * (glass.colorDetail + refraction * 0.72f).coerceIn(0f, 0.88f))
+                        glyphBounds, k, refraction, alpha * ((glass.colorDetail + refraction * 0.72f) * glassDensityWeight(glass.density)).coerceIn(0f, 0.97f), photoFilter)
                 }
             }
         } else {
@@ -404,7 +412,7 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
         all(a.fill, Color.White)
         all(a.fill, Color.White, dx = -lx * off * 2.4f, dy = off * 2.5f, blend = BlendMode.DstOut)
         drawPatch(s, reflectedPhoto, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcIn,
-            1f, shift = Offset(-lx * a.size * 0.12f, -a.size * 0.09f), k = k)
+            1f, shift = Offset(-lx * a.size * 0.12f, -a.size * 0.09f), k = k, filter = photoFilter)
     }
     if (glass.gleam > 0f) layer(alpha = glass.gleam) {
         all(a.fill, rim)
@@ -418,11 +426,11 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
 
 /** Draw inside an existing digit mask; frost is a second photo sample, never a black or white wash. */
 internal fun drawGlassWallpaperBody(scope: DrawScope, photo: ImageBitmap, blur: ImageBitmap?, screenW: Int, screenH: Int,
-    origin: Offset, bounds: Rect, pixelScale: Float, frost: Float) {
+    origin: Offset, bounds: Rect, pixelScale: Float, frost: Float, filter: ColorFilter? = null) {
     val pos = WindowPos().apply { x = origin.x; y = origin.y }
-    drawPatch(scope, photo, screenW, screenH, pos, bounds, BlendMode.SrcIn, 1f, k = pixelScale)
+    drawPatch(scope, photo, screenW, screenH, pos, bounds, BlendMode.SrcIn, 1f, k = pixelScale, filter = filter)
     if (blur != null && blur !== photo && frost > 0.003f) {
-        drawPatch(scope, blur, screenW, screenH, pos, bounds, BlendMode.SrcAtop, frost.coerceIn(0f, 1f), k = pixelScale)
+        drawPatch(scope, blur, screenW, screenH, pos, bounds, BlendMode.SrcAtop, frost.coerceIn(0f, 1f), k = pixelScale, filter = filter)
     }
 }
 
@@ -650,7 +658,7 @@ private fun drawPatch(s: DrawScope, img: ImageBitmap, screenW: Int, screenH: Int
  */
 internal fun drawRefractedPatch(
     scope: DrawScope, image: ImageBitmap, screenW: Int, screenH: Int, origin: Offset, area: Rect,
-    pixelScale: Float, amount: Float, alpha: Float,
+    pixelScale: Float, amount: Float, alpha: Float, colorFilter: ColorFilter? = null,
 ) = with(scope) {
     if (area.width <= 0f || area.height <= 0f || amount <= 0f || alpha <= 0f || pixelScale <= 0f) return@with
     val dstOffset = IntOffset((-origin.x / pixelScale).roundToInt(), (-origin.y / pixelScale).roundToInt())
@@ -668,7 +676,7 @@ internal fun drawRefractedPatch(
                 translate(left = t * t * strength * area.height * 0.023f)
             }) {
                 drawImage(image, IntOffset.Zero, IntSize(image.width, image.height), dstOffset, dstSize,
-                    alpha = alpha, filterQuality = FilterQuality.Low, blendMode = BlendMode.SrcAtop)
+                    alpha = alpha, filterQuality = FilterQuality.Low, blendMode = BlendMode.SrcAtop, colorFilter = colorFilter)
             }
         }
     }
@@ -692,6 +700,8 @@ uniform float incidence;
 uniform float reflectivity;
 uniform float reflectionSpread;
 uniform float transmission;
+uniform float densityWeight;
+uniform float colorDensity;
 float coverage(float2 p) { return float(glyphMask.eval(p).a); }
 float2 edge(float2 p, float b) {
     return float2(coverage(p - float2(b, 0.0)) - coverage(p + float2(b, 0.0)),
@@ -713,8 +723,10 @@ half4 main(float2 p) {
     float fresnel = reflectivity * radius * (0.27 + 0.73 * facing);
     float3 reflected = float3(wall.eval((q + gradient * reflectionSpread + key * reflectionSpread * 0.86) * textureScale).rgb);
     float3 color = mix(transmitted, mix(reflected, float3(1.0), facing * 0.12), fresnel);
-    float opacity = a * max(transmission, fresnel);
-    return half4(half3(color * opacity), half(opacity));
+    float grayValue = dot(color, float3(0.213, 0.715, 0.072));
+    float3 rich = clamp(mix(float3(grayValue), color, colorDensity), float3(0.0), float3(1.0));
+    float opacity = a * max(min(transmission * densityWeight, 1.0), fresnel);
+    return half4(half3(rich * opacity), half(opacity));
 }
 """
 

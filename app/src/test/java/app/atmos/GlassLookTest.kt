@@ -2,11 +2,27 @@ package app.atmos
 
 import app.atmos.ui.clock.GlassLook
 import app.atmos.ui.clock.glassMaterial
+import app.atmos.ui.clock.glassDensityWeight
+import app.atmos.ui.clock.glassDensitySaturation
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlassLookTest {
+    @Test fun densityChangesOnlyWallpaperSampleWeight() {
+        val base = GlassLook()
+        val light = glassMaterial(base.copy(density = 0f), 0.25f, 0.35f)
+        val dense = glassMaterial(base.copy(density = 1f), 0.25f, 0.35f)
+        assertTrue(glassDensityWeight(light.density) < glassDensityWeight(dense.density))
+        assertEquals(1f, glassDensityWeight(base.density), 0.0001f)
+        assertEquals(1f, glassDensityWeight(Float.NaN), 0.0001f)
+        assertEquals(1f, glassDensitySaturation(base.density), 0.0001f)
+        assertTrue(glassDensitySaturation(light.density) < 1f)
+        assertTrue(glassDensitySaturation(dense.density) > 1f)
+        assertEquals(light, dense.copy(density = light.density))
+        assertEquals(base.refractionAmount, base.copy(density = 1f).refractionAmount, 0f)
+    }
+
     @Test fun fillAndDetailControlsChangeDifferentMaterialProperties() {
         val base = glassMaterial(GlassLook(bleed = 0f, fill = 0f), 0f, 0f)
         val moreFill = glassMaterial(GlassLook(bleed = 0f, fill = 1f), 0f, 0f)
