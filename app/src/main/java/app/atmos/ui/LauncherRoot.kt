@@ -33,7 +33,7 @@ import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.atmos.atmos
 import app.atmos.core.color.AtmosPalette
-import app.atmos.core.color.surfaceColors
+import app.atmos.core.color.stationSurfaceColors
 import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.ui.common.GlideMenuOverlay
@@ -56,6 +56,7 @@ import app.atmos.ui.glass.LocalBackdrop
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.wallpaper.WallpaperSheet
 import app.atmos.ui.station.StationScreen
+import app.atmos.ui.station.LocalStationCardBacking
 import app.atmos.ui.station.WidgetPicker
 import app.atmos.ui.home.GlanceComposer
 import app.atmos.ui.home.isLateNight
@@ -65,11 +66,9 @@ import app.atmos.ui.home.warmed
 import app.atmos.ui.glass.LocalGlassBoost
 import app.atmos.ui.common.LocalLowPower
 import androidx.compose.foundation.background
-import app.atmos.ui.glass.glass
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.offset
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.foundation.Image
@@ -273,11 +272,11 @@ fun LauncherRoot(controller: LauncherController) {
                     translationX = -q * size.width * 0.22f
                 },
             )
-            // Inner cards use the resolved Station surface instead of resampling unprotected wallpaper.
+            // Resolve the ink and backing together, but only apply the material under cards.
             val station = remember(sourcePalette, settings.stationSurfaceTone, settings.stationGlassDensity) {
-                surfaceColors(sourcePalette, settings.stationSurfaceTone, settings.stationGlassDensity)
+                stationSurfaceColors(sourcePalette, settings.stationSurfaceTone, settings.stationGlassDensity)
             }
-            CompositionLocalProvider(LocalPalette provides station.palette) {
+            CompositionLocalProvider(LocalPalette provides station.palette, LocalStationCardBacking provides station.veil) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -287,11 +286,9 @@ fun LauncherRoot(controller: LauncherController) {
                             translationX = (1f - q) * size.width * 0.45f
                             alpha = (q * 1.3f).coerceIn(0f, 1f)
                         }
-                        .glass(RectangleShape, emphasis = 1.3f)
-                        .background(station.veil)
                         .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },
                 ) {
-                    CompositionLocalProvider(LocalBackdrop provides null) { StationScreen(controller) }
+                    StationScreen(controller)
                 }
             }
             CompositionLocalProvider(LocalBackdrop provides (focusBackdrop ?: backdrop)) { Drawer(controller, apps) }

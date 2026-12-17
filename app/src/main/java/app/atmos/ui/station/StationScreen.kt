@@ -246,8 +246,8 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
 
     LazyColumn(
         modifier.fillMaxSize().statusBarsPadding().imePadding().testTag("station"),
-        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 48.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
+        contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 48.dp),
+        verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         item("header") {
             Header(now, data.device?.takeUnless { Module.Device in layout.hidden },
@@ -294,7 +294,7 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
 private fun StationSection(title: String) {
     val p = LocalPalette.current
     Text(title, color = p.onGlassMuted, fontFamily = Flex.uiMedium, fontSize = 12.sp, letterSpacing = 1.sp,
-        modifier = Modifier.padding(start = 9.dp, top = 5.dp))
+        modifier = Modifier.stationSurface(RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
 }
 
 private data class StationAction(
@@ -310,7 +310,7 @@ private data class StationAction(
 private fun NowTile(action: StationAction, modifier: Modifier = Modifier, onAct: () -> Unit) {
     val p = LocalPalette.current
     val shape = RoundedCornerShape(30.dp)
-    Box(modifier.fillMaxWidth().clip(shape).glass(shape, emphasis = 1.15f).testTag("station-now")) {
+    Box(modifier.fillMaxWidth().stationSurface(shape).testTag("station-now")) {
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
             listOf(p.accent.copy(alpha = 0.17f), p.accentAlt.copy(alpha = 0.06f), Color.Transparent),
         )))
@@ -339,7 +339,7 @@ private fun Header(now: Long, d: DeviceState?, w: Weather?, editing: Boolean, mo
     val time = DateFormat.getTimeFormat(ctx).format(Date(now))
     val date = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault()).format(Date(now))
     val shape = RoundedCornerShape(30.dp)
-    Box(modifier.fillMaxWidth().clip(shape).glass(shape)) {
+    Box(modifier.fillMaxWidth().stationSurface(shape)) {
         Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
             listOf(p.accent.copy(alpha = 0.12f), Color.Transparent),
         )))
@@ -444,7 +444,7 @@ private fun MediaTile(controller: LauncherController, m: app.atmos.notify.MediaS
         }
         controller.haptics.confirm()
     }
-    Box(modifier.fillMaxWidth().clip(shape).glass(shape, emphasis = 1.2f)) {
+    Box(modifier.fillMaxWidth().stationSurface(shape)) {
         if (m.artColor != null && tintAmount > 0f) {
             Box(Modifier.matchParentSize().background(Brush.linearGradient(
                 listOf(tint.copy(alpha = 0.32f * tintAmount), tint.copy(alpha = 0.06f * tintAmount), Color.Transparent),
@@ -739,7 +739,7 @@ private fun WidgetStackTile(controller: LauncherController, stack: app.atmos.sta
         runCatching { hostView[0]?.updateAppWidgetSize(android.os.Bundle(), listOf(android.util.SizeF(sizeDp.width.toFloat(), sizeDp.height.toFloat()))) }
     }
     Column(Modifier.fillMaxWidth()) {
-        if (info == null) Box(Modifier.fillMaxWidth().glass(RoundedCornerShape(26.dp)).padding(16.dp)) { Body("Widget unavailable", muted = true) }
+        if (info == null) Box(Modifier.fillMaxWidth().stationSurface(RoundedCornerShape(26.dp)).padding(16.dp)) { Body("Widget unavailable", muted = true) }
         else {
             val colors = remember(palette) { Widgets.colorResources(palette) }
             AndroidView(

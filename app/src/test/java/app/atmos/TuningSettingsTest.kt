@@ -97,6 +97,20 @@ class TuningSettingsTest {
         assertEquals(0.82f, store.forPhoto("second", store.look.value).waterLens, 0.001f)
     }
 
+    @Test fun glassContrastAndWaterControlsSaveWithoutChangingOtherPhotos() {
+        val store = GlassClockSettings.of(RuntimeEnvironment.getApplication())
+        val defaults = store.look.value
+        val styled = defaults.copy(autoContrast = false, contrast = 0.74f, waterGloss = 0.90f, waterMotion = 0.18f, waterDye = 0.24f)
+        store.saveStudio("river", styled)
+        assertEquals(styled, store.forPhoto("river", store.look.value))
+        assertEquals(defaults, store.forPhoto("hill", store.look.value))
+        store.saveStudio(null, styled.copy(contrast = 0.45f, waterGloss = 0.23f), "hill")
+        assertEquals(styled, store.forPhoto("river", store.look.value))
+        assertEquals(0.45f, store.forPhoto("hill", store.look.value).contrast, 0f)
+        assertEquals(0.23f, store.look.value.waterGloss, 0f)
+        assertFalse(store.look.value.autoContrast)
+    }
+
     @Test fun fixedSymbolColorsDoNotForceLensBacking() {
         val app = RuntimeEnvironment.getApplication()
         val prefs = SettingsStore(app)

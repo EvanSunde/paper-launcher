@@ -23,6 +23,10 @@ data class GlassLook(
     val waterlinePosition: Float = 0.50f,
     val reflection: Float = 0.65f,
     val density: Float = 0.50f,
+    val autoContrast: Boolean = true,
+    val contrast: Float = 0.30f,
+    val waterGloss: Float = 0.60f,
+    val waterMotion: Float = 0.55f,
 ) {
     val refractionAmount: Float
         get() = if (refractWallpaper) refractionStrength.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.60f else 0f
@@ -43,6 +47,10 @@ class GlassClockSettings private constructor(context: Context) {
         disk.getInt("waterTint", 0), disk.getFloat("waterDepth", 0.60f),
         WaterlineMode.entries.getOrElse(disk.getInt("waterlineMode", 0)) { WaterlineMode.Auto },
         disk.getFloat("waterlinePosition", 0.50f), disk.getFloat("reflection", 0.65f), disk.getFloat("density", 0.50f),
+        autoContrast = disk.getBoolean("autoContrast", true),
+        contrast = disk.getFloat("contrast", 0.30f),
+        waterGloss = disk.getFloat("waterGloss", 0.60f),
+        waterMotion = disk.getFloat("waterMotion", 0.55f),
     ))
     val look = current.asStateFlow()
     private val revision = MutableStateFlow(0)
@@ -62,6 +70,11 @@ class GlassClockSettings private constructor(context: Context) {
             refractionStrength = disk.getFloat(p + "bend", global.refractionStrength),
             refractWallpaper = disk.getBoolean(p + "refract", global.refractWallpaper),
             waterLens = disk.getFloat(p + "waterLens", global.waterLens),
+            waterDye = disk.getFloat(p + "waterDye", global.waterDye),
+            autoContrast = disk.getBoolean(p + "autoContrast", global.autoContrast),
+            contrast = disk.getFloat(p + "contrast", global.contrast),
+            waterGloss = disk.getFloat(p + "waterGloss", global.waterGloss),
+            waterMotion = disk.getFloat(p + "waterMotion", global.waterMotion),
             waterTint = disk.getInt(p + "waterTint", global.waterTint),
             waterDepth = disk.getFloat(p + "waterDepth", global.waterDepth),
             waterlineMode = WaterlineMode.entries.getOrElse(disk.getInt(p + "waterlineMode", global.waterlineMode.ordinal)) { WaterlineMode.Auto },
@@ -75,7 +88,8 @@ class GlassClockSettings private constructor(context: Context) {
                 refractionStrength = look.refractionStrength, refractWallpaper = look.refractWallpaper,
                 waterLens = look.waterLens, waterDye = look.waterDye, waterTint = look.waterTint,
                 waterDepth = look.waterDepth, waterlineMode = look.waterlineMode, waterlinePosition = look.waterlinePosition,
-                reflection = look.reflection, density = look.density) }
+                reflection = look.reflection, density = look.density, autoContrast = look.autoContrast, contrast = look.contrast,
+                waterGloss = look.waterGloss, waterMotion = look.waterMotion) }
             // Make default should preview the same result after Done. Only this photo falls back;
             // other photos retain their explicit finishes.
             inheritOnCurrentPhoto?.let {
@@ -94,7 +108,9 @@ class GlassClockSettings private constructor(context: Context) {
             .putBoolean(p + "refract", look.refractWallpaper)
             .putFloat(p + "waterLens", look.waterLens).putInt(p + "waterTint", look.waterTint).putFloat(p + "waterDepth", look.waterDepth)
             .putInt(p + "waterlineMode", look.waterlineMode.ordinal)
-            .putFloat(p + "waterlinePosition", look.waterlinePosition).putFloat(p + "reflection", look.reflection).putFloat(p + "density", look.density).apply()
+            .putFloat(p + "waterlinePosition", look.waterlinePosition).putFloat(p + "reflection", look.reflection).putFloat(p + "density", look.density)
+            .putFloat(p + "waterDye", look.waterDye).putBoolean(p + "autoContrast", look.autoContrast)
+            .putFloat(p + "contrast", look.contrast).putFloat(p + "waterGloss", look.waterGloss).putFloat(p + "waterMotion", look.waterMotion).apply()
         revision.value += 1
     }
 
@@ -111,6 +127,8 @@ class GlassClockSettings private constructor(context: Context) {
             .putInt("waterTint", next.waterTint).putFloat("waterDepth", next.waterDepth)
             .putInt("waterlineMode", next.waterlineMode.ordinal)
             .putFloat("waterlinePosition", next.waterlinePosition).putFloat("reflection", next.reflection).putFloat("density", next.density)
+            .putBoolean("autoContrast", next.autoContrast).putFloat("contrast", next.contrast)
+            .putFloat("waterGloss", next.waterGloss).putFloat("waterMotion", next.waterMotion)
             .apply()
     }
 
@@ -158,4 +176,25 @@ internal fun glassDensityWeight(density: Float): Float =
 internal fun glassDensitySaturation(density: Float): Float {
     val amount = density.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.50f
     return 1f + (amount - 0.50f) * if (amount < 0.50f) 0.40f else 0.56f
+}
+
+/** This is a contour-only adjustment: the wallpaper's pixels in the body stay unchanged. */
+internal fun glassOutlineContrast(look: GlassLook, sceneDifficulty: Float, hasPhoto: Boolean): Float =
+    if (look.autoContrast) {
+        val difficulty = sceneDifficulty.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f
+        (0.46f + difficulty * 0.47f + if (hasPhoto) 0f else 0.16f).coerceAtMost(0.94f)
+    } else look.contrast.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0.30f
+
+/** Coordinate the ridge and ripple displacement, and settle to the exact resting pose. */
+internal fun waterRippleMotion(seconds: Float, strength: Float): Float {
+    if (!seconds.isFinite() || !strength.isFinite() || seconds <= 0f || seconds >= 5f) return 0f
+    val envelope = (seconds * 3f).coerceAtMost(1f) * (1f - seconds / 5f).let { it * it }
+    return strength.coerceIn(0f, 1f) * envelope
+}
+
+internal fun waterlineFraction(mode: WaterlineMode, photoLine: Float?, manual: Float): Float? = when (mode) {
+    WaterlineMode.Hidden -> null
+    WaterlineMode.Manual -> manual.takeIf(Float::isFinite)?.coerceIn(0.04f, 0.94f) ?: 0.50f
+    // A clock on an ordinary photo still has a water surface; distant horizons are not forced into it.
+    WaterlineMode.Auto -> photoLine?.takeIf { it in 0.20f..0.72f } ?: 0.44f
 }

@@ -55,6 +55,16 @@ import kotlinx.coroutines.launch
  * [tint] washes the card in a color (Needs you, Live, media), so what matters stands out at a glance.
  * Presses give a gentle spring; size changes animate.
  */
+/** The bounded contrast backing belongs to readable islands, never to the entire screen. */
+internal val LocalStationCardBacking = androidx.compose.runtime.staticCompositionLocalOf<Color?> { null }
+
+@Composable
+internal fun Modifier.stationSurface(shape: androidx.compose.ui.graphics.Shape): Modifier {
+    val backing = LocalStationCardBacking.current
+    return if (backing == null) glass(shape, emphasis = 1.3f)
+    else glass(shape, emphasis = 0.85f, backing = backing)
+}
+
 @Composable
 fun Tile(
     title: String,
@@ -75,7 +85,7 @@ fun Tile(
     Column(
         modifier
             .graphicsLayer { val s = 1f - 0.022f * press.value; scaleX = s; scaleY = s }
-            .glass(shape, emphasis = 1.3f)
+            .stationSurface(shape)
             .then(if (tint != null) Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(tint.copy(alpha = 0.14f), tint.copy(alpha = 0.08f)))) else Modifier)
             .then(
                 if (onTap != null) Modifier.pointerInput(Unit) {

@@ -49,23 +49,24 @@ val LocalGlassBoost = compositionLocalOf { 1f }
  * Implemented as a Modifier.Node: no recomposition, no state objects, nothing allocated per frame.
  * Moving (scrolling, sliding drawers) only re-draws the one bitmap patch.
  */
-fun Modifier.glass(shape: Shape, emphasis: Float = 1f, backdropFilter: ColorFilter? = null): Modifier =
-    this.clip(shape).then(GlassElement(shape, emphasis, backdropFilter))
+fun Modifier.glass(shape: Shape, emphasis: Float = 1f, backdropFilter: ColorFilter? = null, backing: Color? = null): Modifier =
+    this.clip(shape).then(GlassElement(shape, emphasis, backdropFilter, backing))
 
-private data class GlassElement(val shape: Shape, val emphasis: Float, val backdropFilter: ColorFilter?) : ModifierNodeElement<GlassNode>() {
-    override fun create() = GlassNode(shape, emphasis, backdropFilter)
+private data class GlassElement(val shape: Shape, val emphasis: Float, val backdropFilter: ColorFilter?, val backing: Color?) : ModifierNodeElement<GlassNode>() {
+    override fun create() = GlassNode(shape, emphasis, backdropFilter, backing)
     override fun update(node: GlassNode) {
-        if (node.shape != shape || node.emphasis != emphasis || node.backdropFilter != backdropFilter) {
+        if (node.shape != shape || node.emphasis != emphasis || node.backdropFilter != backdropFilter || node.backing != backing) {
             node.shape = shape
             node.emphasis = emphasis
             node.backdropFilter = backdropFilter
+            node.backing = backing
             node.cacheKey = null
             node.invalidateDraw()
         }
     }
 }
 
-private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilter: ColorFilter?) :
+private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilter: ColorFilter?, var backing: Color?) :
     Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, CompositionLocalConsumerModifierNode {
 
     private var originX = 0f
@@ -121,7 +122,7 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
                 alpha = (0.92f * emphasis).coerceAtMost(1f), filterQuality = FilterQuality.Low, colorFilter = backdropFilter,
             )
         }
-        drawRect(tint)
+        drawRect(backing ?: tint)
         sheen?.let { drawRect(it) }
         drawContent()
         val o = outline; val e = edge

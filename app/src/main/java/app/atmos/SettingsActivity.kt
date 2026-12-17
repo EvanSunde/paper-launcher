@@ -66,6 +66,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.ui.text.font.FontWeight
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.surfaceColors
+import app.atmos.core.color.stationSurfaceColors
 import app.atmos.data.SurfaceTone
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.runtime.Composable
@@ -178,8 +179,8 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged style editor live preview"),
         SettingMatch("Perspective wrap", Page.Clock, "Defaults", "scene wrapping curvature tilt depth angle lane road flat"),
         SettingMatch("Clock color", Page.Clock, "Defaults", "ink tint neutral pigment"),
-        SettingMatch("Liquid Glass clock", Page.Clock, null, "reflection refraction lens bend wallpaper sheen lit edge bleed fill frosted occlusion finish"),
-        SettingMatch("Submerged clock", Page.Clock, null, "water dye density lens refraction aquarium waterline finish"),
+        SettingMatch("Liquid Glass clock", Page.Clock, null, "reflection refraction lens bend wallpaper sheen lit edge contrast bleed fill frosted occlusion finish"),
+        SettingMatch("Submerged clock", Page.Clock, null, "water ripple motion gloss reflective dye density lens refraction aquarium waterline finish"),
         SettingMatch("Spatial wallpaper depth", Page.Spatial, "Depth Anything", "depth anything parallax foreground model layers geometry"),
         SettingMatch("Window perspective", Page.Spatial, "Camera motion", "window camera tilt depth parallax"),
         SettingMatch("Depth focus in the drawer", Page.Spatial, "Drawer focus", "drawer selective focus defocus blur near far foreground distance"),
@@ -448,13 +449,13 @@ class SettingsActivity : ComponentActivity() {
     private fun SurfacesPage(wallpaper: AtmosPalette) {
         val store = atmos.settings
         val s by store.settings.collectAsStateWithLifecycle()
-        Section("Backdrop")
+        Section("Cards")
         val station = remember(wallpaper, s.stationSurfaceTone, s.stationGlassDensity) {
-            surfaceColors(wallpaper, s.stationSurfaceTone, s.stationGlassDensity)
+            stationSurfaceColors(wallpaper, s.stationSurfaceTone, s.stationGlassDensity)
         }
-        SurfacePreview("Station", "Your tools and suggestions", station)
+        SurfacePreview("Station card", "Wallpaper stays visible between cards", station)
         Choice("Station tone", SurfaceTone.entries, s.stationSurfaceTone, { it.label }) { v -> store.update { it.copy(stationSurfaceTone = v) } }
-        TuningSlider("Station backdrop density", s.stationGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
+        TuningSlider("Station card backing", s.stationGlassDensity, 0f..1f, 19, { "${(it * 100).roundToInt()}%" }) {
             value -> store.update { it.copy(stationGlassDensity = value) }
         }
         Toggle("One column for Station cards", s.stationSingleColumn) { v -> store.update { it.copy(stationSingleColumn = v) } }

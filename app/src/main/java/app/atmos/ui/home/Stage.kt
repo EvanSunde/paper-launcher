@@ -1037,6 +1037,16 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                                 StudioSlider("Reflection", finish.reflection) { e.finishDraft = finish.copy(reflection = it) }
                                 StudioSlider("Bend", finish.refractionAmount) { e.finishDraft = finish.copy(refractionStrength = it, refractWallpaper = it > 0f) }
                                 StudioSlider("Glass density", finish.density) { e.finishDraft = finish.copy(density = it) }
+                                StudioStrip {
+                                    item {
+                                        EditChip("Auto contrast", selected = finish.autoContrast, announceSelection = true) {
+                                            e.finishDraft = finish.copy(autoContrast = !finish.autoContrast)
+                                        }
+                                    }
+                                }
+                                if (!finish.autoContrast) {
+                                    StudioSlider("Edge contrast", finish.contrast) { e.finishDraft = finish.copy(contrast = it) }
+                                }
                                 StudioSlider("Color bleed", finish.bleed) { e.finishDraft = finish.copy(bleed = it) }
                                 StudioStrip {
                                     item { EditChip(if (detailedFinish) "Less" else "More finish controls", selected = detailedFinish) { detailedFinish = !detailedFinish } }
@@ -1057,6 +1067,8 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                                         item { EditChip(name, selected = finish.waterTint == tint, announceSelection = true) { e.finishDraft = finish.copy(waterTint = tint) } }
                                     }
                                 }
+                                StudioSlider("Gloss and reflection", finish.waterGloss) { e.finishDraft = finish.copy(waterGloss = it) }
+                                StudioSlider("Ripple motion", finish.waterMotion) { e.finishDraft = finish.copy(waterMotion = it) }
                                 StudioSlider("Water depth", finish.waterDepth) { e.finishDraft = finish.copy(waterDepth = it) }
                                 StudioSlider("Bend through water", finish.waterLens) { e.finishDraft = finish.copy(waterLens = it) }
                                 StudioStrip {
@@ -1069,6 +1081,7 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                                 if (finish.waterlineMode == WaterlineMode.Manual) StudioSlider("Line height", finish.waterlinePosition, 0.04f..0.94f) {
                                     e.finishDraft = finish.copy(waterlinePosition = it)
                                 }
+                                StudioHint("Ripples settle after Home opens. Paper photos add reflected detail; reduced motion keeps the water still.")
                             }
                             else -> StudioHint("Choose Liquid Glass or Submerged for adjustable optical finishes.")
                         }

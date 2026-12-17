@@ -1,6 +1,10 @@
 package app.atmos
 
 import app.atmos.ui.clock.GlassLook
+import app.atmos.ui.clock.WaterlineMode
+import app.atmos.ui.clock.glassOutlineContrast
+import app.atmos.ui.clock.waterlineFraction
+import app.atmos.ui.clock.waterRippleMotion
 import app.atmos.ui.clock.glassMaterial
 import app.atmos.ui.clock.glassDensityWeight
 import app.atmos.ui.clock.glassDensitySaturation
@@ -9,6 +13,31 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class GlassLookTest {
+    @Test fun glassContrastAdaptsOnlyWhenAutoIsOn() {
+        val automatic = GlassLook()
+        val manual = automatic.copy(autoContrast = false, contrast = 0.82f)
+        assertTrue(glassOutlineContrast(automatic, 0.9f, true) > glassOutlineContrast(automatic, 0.05f, true))
+        assertEquals(0.82f, glassOutlineContrast(manual, 0.95f, true), 0f)
+        assertEquals(0.82f, glassOutlineContrast(manual, 0.05f, false), 0f)
+        assertEquals(glassMaterial(automatic, 0.3f, 0.4f), glassMaterial(manual, 0.3f, 0.4f))
+    }
+
+    @Test fun waterKeepsAVisibleSurfaceWithoutAHorizonUnlessHidden() {
+        assertEquals(0.44f, waterlineFraction(WaterlineMode.Auto, null, 0.5f)!!, 0f)
+        assertEquals(0.44f, waterlineFraction(WaterlineMode.Auto, -1f, 0.5f)!!, 0f)
+        assertEquals(0.60f, waterlineFraction(WaterlineMode.Auto, 0.60f, 0.5f)!!, 0f)
+        assertEquals(0.72f, waterlineFraction(WaterlineMode.Manual, 0.45f, 0.72f)!!, 0f)
+        org.junit.Assert.assertNull(waterlineFraction(WaterlineMode.Hidden, 0.50f, 0.50f))
+    }
+
+    @Test fun rippleStrengthScalesMovementAndSettlesExactlyAtRest() {
+        assertEquals(0f, waterRippleMotion(0f, 1f), 0f)
+        assertEquals(0f, waterRippleMotion(1f, 0f), 0f)
+        assertTrue(waterRippleMotion(0.6f, 0.9f) > waterRippleMotion(0.6f, 0.24f))
+        assertTrue(waterRippleMotion(1f, 1f) > waterRippleMotion(4f, 1f))
+        assertEquals(0f, waterRippleMotion(5f, 1f), 0f)
+    }
+
     @Test fun densityChangesOnlyWallpaperSampleWeight() {
         val base = GlassLook()
         val light = glassMaterial(base.copy(density = 0f), 0.25f, 0.35f)

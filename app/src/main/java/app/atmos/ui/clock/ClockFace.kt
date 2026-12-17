@@ -15,7 +15,7 @@ enum class ClockFace(val label: String, val blurb: String) {
     Monolith("Monolith", "Carved 3D blocks that turn as you tilt"),
     Glass("Liquid glass", "Digits bend light from the wallpaper"),
     Cloud("Cloud", "Soft digits floating in the sky"),
-    Water("Submerged", "Soft refraction below the waterline"),
+    Water("Submerged", "Moving refraction and reflections below the waterline"),
     Lane("Perspective", "Wraps the time around the scene’s perspective"),
     Board("Flip board", "Split-flap tiles lined up like a departures board"),
     Neon("Neon", "Glowing tubes for night scenes"),

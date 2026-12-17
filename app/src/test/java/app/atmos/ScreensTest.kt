@@ -42,6 +42,7 @@ import app.atmos.data.AppEntry
 import app.atmos.data.AppIcon
 import app.atmos.data.ChipKind
 import app.atmos.data.ClockMode
+import app.atmos.ui.clock.GlassClockSettings
 import app.atmos.data.ClockLayer
 import app.atmos.data.DockAlignment
 import app.atmos.data.GlanceState
@@ -532,6 +533,24 @@ class ScreensTest {
         org.junit.Assert.assertEquals(0.30f, preview.v, 0.035f)
         compose.onNodeWithText("Done", substring = false).performClick()
         org.junit.Assert.assertEquals(preview, compose.runOnIdle { app.clockTweaks.tweakFor(sc.profile).sceneAnchor })
+    }
+
+    @Test fun studioExposesGlassManualContrast() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse, face = "Glass")
+        val app = compose.activity.atmos
+        val sc = app.wallpapers.scene.value!!
+        val setup = ClockSetup(sc, sc.profile, ClockFace.Glass, ClockFace.Poster, ClockMode.Balanced,
+            ClockPlacement(0.1f, 0f, false, 1f, null), app.palette.palette.value, null, app.wallpapers.depthStatus.value)
+        compose.runOnUiThread { c.editClock(setup) }
+        compose.onNodeWithText("Finish", substring = false).performClick()
+        compose.onNodeWithText("Edge contrast", substring = false).assertDoesNotExist()
+        compose.onNodeWithText("Auto contrast", substring = false).performClick()
+        compose.onNodeWithText("Edge contrast", substring = false).assertExists()
+        compose.onNodeWithText("Done", substring = false).performClick()
+        org.junit.Assert.assertFalse(compose.runOnIdle {
+            val store = GlassClockSettings.of(compose.activity)
+            store.forPhoto(sc.profile.id, store.look.value).autoContrast
+        })
     }
 
     @Test fun explicitAutoFaceAndCanceledResetPreserveGlobalFace() {

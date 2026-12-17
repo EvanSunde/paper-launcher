@@ -12,8 +12,8 @@ android {
         applicationId = "app.atmos.launcher.preview"
         minSdk = 31
         targetSdk = 35
-        versionCode = 20
-        versionName = "0.15.0-preview"
+        versionCode = 21
+        versionName = "0.16.0-preview"
         // Use the ARM package for the Realme preview without packaging emulator ABIs.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
