@@ -88,7 +88,7 @@ class LiquidField {
 
     /** A quick tilt nudges the liquid the way the phone turned. */
     fun tilt(dx: Float, dy: Float) {
-        if (amount <= 0f || !app.atmos.ui.MotionBudget.stirsGlass(dx, dy)) return
+        if (amount <= 0f) return
         vx += dx * 520f * density * amount; vy += dy * 520f * density * amount
         wake.trySend(Unit)
     }

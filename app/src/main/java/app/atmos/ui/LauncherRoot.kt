@@ -295,8 +295,15 @@ fun LauncherRoot(controller: LauncherController) {
                 if (!liquidOn) { liquid.tiltX.floatValue = 0f; return@LaunchedEffect }
                 var last = motion.tilt.value
                 androidx.compose.runtime.snapshotFlow { motion.tilt.value }.collect { t ->
-                    liquid.tiltX.floatValue = t.x
-                    liquid.tilt(t.x - last.x, t.y - last.y); last = t
+                    val light = liquid.tiltX
+                    light.floatValue = MotionBudget.glassLight(t.x, light.floatValue)
+                    val delta = t - last
+                    if (MotionBudget.stirsGlass(delta.x, delta.y)) {
+                        liquid.tilt(delta.x, delta.y)
+                        last = t
+                    } else if (t == androidx.compose.ui.geometry.Offset.Zero) {
+                        last = t
+                    }
                 }
             }
             val liveSetup = rememberClockSetup(controller, settings)

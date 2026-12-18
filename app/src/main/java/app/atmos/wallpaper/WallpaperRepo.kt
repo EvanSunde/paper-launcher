@@ -15,11 +15,13 @@ import android.util.LruCache
 import android.view.WindowManager
 import androidx.compose.runtime.Immutable
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.atmos.core.color.OkLch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
@@ -132,7 +134,9 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     private var lastScan = 0L
     private var lastReportAt = 0L
     private var loadJob: Job? = null
-    private val thumbs = LruCache<String, ImageBitmap>(16)
+    private val thumbs = object : LruCache<String, ImageBitmap>(6 * 1024 * 1024) {
+        override fun sizeOf(key: String, value: ImageBitmap) = value.asAndroidBitmap().allocationByteCount
+    }
     internal fun trimMemory() = thumbs.evictAll()
 
     val keptToday: Boolean get() = keepUntil > System.currentTimeMillis()
@@ -143,12 +147,6 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         scope.launch(io) {
             load()
             currentId?.let { id -> _entries.value[id]?.let { loadScene(it) } }
-        }
-        // The moment Play services finishes the model download, run the depth pass on what's on screen.
-        scope.launch {
-            DepthModel.state.collect { st ->
-                if (st == DepthModel.State.Ready && _scene.value?.profile?.segmented == false) _scene.value?.entry?.let { loadScene(it) }
-            }
         }
     }
 
@@ -429,11 +427,18 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
             if (!fast.segmented) {
                 _depth.value = DepthStatus.Finding
                 if (!DepthModel.ensure(context)) {
-                    _depth.value = if (DepthModel.state.value == DepthModel.State.Unavailable) DepthStatus.ModelUnavailable else DepthStatus.ModelDownloading
-                    return@launch // re-run automatically when the model is ready (see init)
+                    // Resume this job with the already decoded photo. A wallpaper change
+                    // cancels the wait along with the rest of this load.
+                    _depth.value = DepthStatus.ModelDownloading
+                    val state = DepthModel.state.first { it == DepthModel.State.Ready || it == DepthModel.State.Unavailable }
+                    if (state != DepthModel.State.Ready) {
+                        _depth.value = DepthStatus.ModelUnavailable
+                        return@launch
+                    }
+                    _depth.value = DepthStatus.Finding
                 }
             }
-            val deep = analyzer.analyze(e.id, bmp, deep = true)
+            val deep = if (fast.segmented) fast else analyzer.analyze(e.id, bmp, deep = true)
             if (currentId == e.id) {
                 _depth.value = when {
                     !deep.segmented -> DepthStatus.ModelUnavailable

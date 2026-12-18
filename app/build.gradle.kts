@@ -12,8 +12,8 @@ android {
         applicationId = "app.paper.launcher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 24
-        versionName = "0.18.1"
+        versionCode = 25
+        versionName = "0.18.2"
         // Ship one APK for 32-bit and 64-bit ARM devices.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
@@ -38,6 +38,8 @@ android {
         unitTests.all {
             it.systemProperty("robolectric.dependency.repo.url", "https://maven-central.storage-download.googleapis.com/maven2/")
             it.maxHeapSize = "3g"
+            // Robolectric needs the file descriptor accessor when closing Android SharedMemory.
+            it.jvmArgs("--add-exports=java.base/jdk.internal.access=ALL-UNNAMED")
             it.systemProperty("roborazzi.test.record", "true")
         }
     }

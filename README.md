@@ -6,6 +6,23 @@ Paper Launcher uses the color, lighting and depth of your wallpaper to style the
 
 [Download releases](https://github.com/EvanSunde/paper-launcher/releases) · [Build and sign an APK](RELEASING.md)
 
+## Paper Launcher 0.18.2
+
+Depth Anything, subject detection and image labeling run in a private `:vision` process.
+It exits after 12 seconds without a bound client. Wallpaper pixels and confidence values
+pass through shared memory. Cached photos can skip inference, and the first photo stays
+on screen while Play services downloads the subject model.
+
+Home filters small tilt changes before redrawing glass. The Submerged clock slows after
+its opening animation and pauses under the drawer. Wallpaper thumbnails have a 6 MiB
+budget and clock glyphs have an 8 MiB cache. Home drops reusable images when hidden.
+
+To check a phone with Android Platform Tools, run `adb shell sh < tools/profile-paper.sh`
+from the repository. Sample Home after a minute at rest, then repeat with another app
+covering Home. Compare total PSS and the later CPU samples using the same wallpaper,
+clock and power settings. The script also reports the vision worker so you can check
+that it exits after photo processing, including any prefetch jobs, finishes.
+
 ## Paper Launcher 0.18.1
 
 **Press and hold.** The menu grows out of the icon you pressed, with a gel overshoot, and

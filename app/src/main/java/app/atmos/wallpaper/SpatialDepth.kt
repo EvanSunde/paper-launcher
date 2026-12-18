@@ -23,13 +23,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
-import org.tensorflow.lite.DataType
-import org.tensorflow.lite.Interpreter
 import java.io.File
 import java.io.FileOutputStream
 import java.net.URL
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 import kotlin.math.abs
@@ -408,37 +404,12 @@ class SpatialDepth(
         } finally { part.delete() }
     }
 
-    /** Bounded CPU-only inference, called on a worker and not from either rendering path. */
-    private fun infer(crop: Bitmap): SpatialMap? {
+    /** Runs the model in the separate vision process (see [app.atmos.vision.VisionService]). Throws if it can't. */
+    private suspend fun infer(crop: Bitmap): SpatialMap? {
         val m = _model.value
-        val INPUT_W = m.inputW
-        val INPUT_H = m.inputH
-        val scaled = Bitmap.createScaledBitmap(crop, INPUT_W, INPUT_H, true)
-        val pixels = IntArray(INPUT_W * INPUT_H)
-        scaled.getPixels(pixels, 0, INPUT_W, 0, 0, INPUT_W, INPUT_H)
-        if (scaled !== crop) scaled.recycle()
-        val input = ByteBuffer.allocateDirect(pixels.size * 3 * 4).order(ByteOrder.nativeOrder())
-        for (ch in 0..2) {
-            val shift = 16 - ch * 8
-            for (p in pixels) input.putFloat((((p ushr shift) and 255) / 255f - MEAN[ch]) / STD[ch])
-        }
-        input.rewind()
-        val output = ByteBuffer.allocateDirect(pixels.size * 4).order(ByteOrder.nativeOrder())
-        Interpreter(model, Interpreter.Options().setNumThreads(m.threads)).use { interpreter ->
-            check(interpreter.getInputTensor(0).dataType() == DataType.FLOAT32)
-            check(interpreter.getInputTensor(0).shape().contentEquals(intArrayOf(1, 3, INPUT_H, INPUT_W)))
-            check(interpreter.getOutputTensor(0).dataType() == DataType.FLOAT32)
-            val out = interpreter.getOutputTensor(0).shape()
-            check(out.fold(1) { a, b -> a * b } == INPUT_H * INPUT_W && out.last() == INPUT_W)
-            interpreter.run(input, output)
-        }
-        output.rewind()
-        val raw = FloatArray(pixels.size)
-        output.asFloatBuffer().get(raw)
-        // V3 outputs distance; Paper works in nearness (inverse distance), like V2's output.
-        if (m.outputsDistance) for (i in raw.indices) raw[i] = 1f / raw[i].coerceAtLeast(1e-3f)
+        val raw = app.atmos.vision.Vision.depth(context, crop, model, m.inputW, m.inputH, m.threads, m.outputsDistance)
         val h = (CACHE_W * crop.height.toFloat() / crop.width).roundToInt().coerceIn(80, 560)
-        return normalizeDepth(raw, INPUT_W, INPUT_H, CACHE_W, h)
+        return normalizeDepth(raw, m.inputW, m.inputH, CACHE_W, h)
     }
 
     private fun readMap(file: File): SpatialMap? {
@@ -496,8 +467,6 @@ class SpatialDepth(
         private const val TAG = "PaperSpatial"
         private const val CACHE_BYTES = 24L * 1024 * 1024
         private const val CACHE_W = 180
-        private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
-        private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)
         private fun digest(bytes: ByteArray) = MessageDigest.getInstance("SHA-256").digest(bytes).hex()
         private fun ByteArray.hex() = joinToString("") { "%02x".format(it.toInt() and 255) }
 

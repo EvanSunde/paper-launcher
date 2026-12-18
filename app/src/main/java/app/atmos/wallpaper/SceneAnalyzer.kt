@@ -8,13 +8,9 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Rect
 import android.util.Log
-import com.google.mlkit.vision.common.InputImage
-import com.google.mlkit.vision.label.ImageLabeling
-import com.google.mlkit.vision.label.defaults.ImageLabelerOptions
-import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
-import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
+import app.atmos.vision.Vision
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
@@ -77,30 +73,18 @@ class SceneAnalyzer(private val context: Context, private val inference: Mutex =
     }
 
     private suspend fun deepAnalyze(id: String, bitmap: Bitmap, base: SceneProfile): SceneProfile {
-        val small = scaled(bitmap, 540)
-        val labels = runCatching {
-            ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS).use { client ->
-                client.process(InputImage.fromBitmap(small, 0)).await()
+        val input = scaled(bitmap, 1080)
+        return try {
+            Vision.segment(context, input) { labels, mask ->
+                fromConfidence(id, bitmap, base.copy(labels = labels ?: base.labels), mask, input.width, input.height)
             }
-                .filter { it.confidence > 0.55f }.sortedByDescending { it.confidence }.take(8).map { it.text to it.confidence }
-        }.onFailure { Log.w(TAG, "labeling unavailable: ${it.message}") }.getOrDefault(base.labels)
-
-        // Segment at (up to) full screen width: the mask edge is what makes depth look real, and a
-        // half-resolution mask upscaled 2x leaves a soft, haloed outline around the subject.
-        val segInput = scaled(bitmap, 1080)
-        val client = runCatching {
-            SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
-        }.getOrElse {
-            Log.w(TAG, "segmentation unavailable: ${it.message}")
-            return base.copy(labels = labels, segmented = false)
-        }
-        return client.use {
-            val seg = runCatching {
-                client.process(InputImage.fromBitmap(segInput, 0)).await().foregroundConfidenceMask
-            }.onFailure { Log.w(TAG, "segmentation unavailable: ${it.message}") }.getOrNull()
-            if (seg == null) return@use base.copy(labels = labels, segmented = false)
-            // Consume the confidence buffer directly while the client owns it.
-            fromConfidence(id, bitmap, base.copy(labels = labels), seg, segInput.width, segInput.height)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.w(TAG, "Segmentation unavailable", e)
+            base.copy(segmented = false)
+        } finally {
+            if (input !== bitmap) input.recycle()
         }
     }
 

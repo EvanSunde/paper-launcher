@@ -116,6 +116,12 @@
             <meta-data android:name="android.service.wallpaper" android:resource="@xml/atmos_wallpaper" />
         </service>
 
+        <!-- Depth and ML Kit run here, in a process that ends shortly after each job. -->
+        <service
+            android:name=".vision.VisionService"
+            android:exported="false"
+            android:process=":vision" />
+
         <service
             android:name=".AtmosAccessibilityService"
             android:exported="true"

@@ -55,6 +55,7 @@ class AtmosApp : Application() {
     @Suppress("DEPRECATION")
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
+        if (getProcessName() == "$packageName:vision") return
         val hidden = level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
         if (!hidden && level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
         // Compose and the wallpaper service still own the displayed scene. Drop reusable items only.
@@ -67,6 +68,7 @@ class AtmosApp : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        if (getProcessName() == "$packageName:vision") return
         usage.keyForPackage = { pkg -> apps.keyForPackage(pkg) }
         // Needs-you preferences follow settings.
         scope.launch {
