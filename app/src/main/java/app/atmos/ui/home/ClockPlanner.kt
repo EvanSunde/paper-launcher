@@ -126,7 +126,8 @@ object ClockPlanner {
                 lower.depth > sky.depth + 0.23f && upperLuma > 0.22) return ClockFace.Cloud
             if (mode != ClockMode.Subtle && lower.surface.confidence > 0.55f &&
                 maxOf(kotlin.math.abs(lower.surface.down), kotlin.math.abs(lower.surface.across)) > 0.18f) return ClockFace.Lane
-            return if (mode == ClockMode.Subtle) ClockFace.Glass else ClockFace.Poster
+            // Depth adds evidence; it does not replace the picture's own reading below (water,
+            // night lights, a carved subject, a detailed picture shown through the digits...).
         }
         val labels = p.labels.map { it.first.lowercase() }
         fun any(vararg k: String) = labels.any { l -> k.any { l.contains(it) } }
@@ -304,6 +305,17 @@ object ClockPlanner {
             InkPlan(lightWorst <= darkWorst, (contrastCost * 1.25f).coerceIn(0f, 1f)))
     }
 
+    /** Prefer one consistent depth plane behind the time, a little farther away. Never overrides legibility. */
+    private fun planeCost(inp: Input, x: Float, y: Float, w: Float, h: Float): Float {
+        val map = inp.spatial ?: return 0f
+        var lo = 1f; var hi = 0f; var sum = 0f
+        for (i in 0..2) for (j in 0..2) {
+            val d = map.near((x + w * (i + 0.5f) / 3f) / inp.screenW, (y + h * (j + 0.5f) / 3f) / inp.screenH)
+            lo = min(lo, d); hi = max(hi, d); sum += d
+        }
+        return (hi - lo) * 0.12f + (sum / 9f) * 0.045f
+    }
+
     internal fun allowsOcclusion(loss: Float, upper: Float, lower: Float): Boolean =
         loss <= 0.31f && max(upper, lower) <= 0.59f
 
@@ -331,12 +343,15 @@ object ClockPlanner {
         val maxScale = min((W - margin * 2) / (size.w * fitScale),
             (dockTop - glanceRoom - top).coerceAtLeast(1f) / (size.h * fitScale)).coerceAtLeast(0.01f)
         val requested = inp.tweak.scale.takeIf { inp.tweak.manualScale || abs(it - 1f) > 0.01f }
+        // Sizes the clock may take, largest first. Auto prefers the larger ones only gently: the place
+        // where the time reads best wins, not the biggest pose that still passes (that was 0.13-0.16).
         val modeLimit = when (inp.mode) {
-            ClockMode.Expressive -> 1.50f
-            ClockMode.Balanced -> 1.31f
-            ClockMode.Subtle -> 1.12f
+            ClockMode.Expressive -> 1.12f
+            ClockMode.Balanced -> 1.0f
+            ClockMode.Subtle -> 0.94f
         }
         val scales = ClockFit.rungs(maxScale, modeLimit, requested)
+        val largest = scales.first()
 
         class Cand(val cost: Float, val x: Float, val y: Float, val s: Float, val depth: Boolean)
         val shortlist = Array(scales.size * 2) { mutableListOf<Cand>() }
@@ -364,6 +379,7 @@ object ClockPlanner {
             if (fixedX == null) cost += when { bias < 0.02f -> 0f; abs(bias - 0.5f) < 0.02f -> 0.015f; bias > 0.98f -> 0.03f; else -> 0.05f }
             if (fixedX == null) inp.positionPrior?.x?.let { cost += abs(bias - it) * 0.035f }
             if (fixedY == null) inp.positionPrior?.y?.let { cost += abs(y / H - it) * 0.055f }
+            if (requested == null) cost += (largest - s) / largest.coerceAtLeast(0.01f) * 0.45f
             if (!depth && comparison != null) {
                 val row = ((y - top) / (dockTop - glanceRoom - top).coerceAtLeast(1f) * 4.5f).toInt().coerceIn(0, 2)
                 val col = (((x + w / 2f) / W) * 3f).toInt().coerceIn(0, 2)
@@ -382,10 +398,10 @@ object ClockPlanner {
             val w = size.w * s * fitScale; val h = size.h * s * fitScale
             val xs = if (anchor != null) listOf(anchor.x(W, w, margin))
                 else if (fixedX != null) listOf(margin + fixedX * (W - 2 * margin - w).coerceAtLeast(0f))
-                else (0..18).map { margin + it / 18f * (W - 2 * margin - w).coerceAtLeast(0f) }
+                else (0..24).map { margin + it / 24f * (W - 2 * margin - w).coerceAtLeast(0f) }
             val ys = if (anchor != null) listOf(anchor.y(H, h, top, dockTop - glanceRoom))
                 else if (fixedY != null) listOf((fixedY * H).coerceIn(top, (dockTop - glanceRoom - h).coerceAtLeast(top)))
-                else { val lo = top; val hi = (dockTop - glanceRoom - h).coerceAtLeast(lo); (0..28).map { lo + it / 28f * (hi - lo) } }
+                else { val lo = top; val hi = (dockTop - glanceRoom - h).coerceAtLeast(lo); (0..40).map { lo + it / 40f * (hi - lo) } }
             for (x in xs) for (y in ys) {
                 consider(x, y, s, rung, false)
                 if (canDepth) consider(x, y, s, rung, true)
@@ -396,16 +412,17 @@ object ClockPlanner {
             .distinctBy { listOf(it.x, it.y, it.s, it.depth) }.mapNotNull { c ->
             val read = glyphRead(inp, glyphs, c.x, c.y, size.w * c.s * fitScale,
                 size.h * c.s * fitScale, c.depth, face.stacked(inp.mode), face == ClockFace.Board)
-            if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f), read?.ink)
+            if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f) +
+                planeCost(inp, c.x, c.y, size.w * c.s * fitScale, size.h * c.s * fitScale), read?.ink)
         }
         val samples = if (inp.anchorUsesDepth) finalists.filter { it.first.depth }.ifEmpty { finalists } else finalists
-        val best = ClockFit.choose(samples, scale = { it.first.s }, cost = { it.second })
+        val best = samples.minByOrNull { it.second }
         val b = best?.first ?: shortlist[0].first()
         val w = size.w * b.s * fitScale; val h = size.h * b.s * fitScale
 
         // Split composition uses independent occlusion and ink for each half.
         val splitFace = face.supportsSplit
-        val split = if (splitFace && (inp.tweak.split == true || ((hasSubject || geometry != null) && inp.mode != ClockMode.Subtle)) && fixedX == null && fixedY == null &&
+        val split = if (splitFace && (inp.tweak.split == true || (hasSubject && inp.mode != ClockMode.Subtle)) && fixedX == null && fixedY == null &&
             inp.tweak.split != false && (inp.splitAuto || inp.tweak.split == true))
             planSplit(inp, face, glyphs, geometry, canDepth, best?.second ?: b.cost, force = inp.tweak.split == true)
         else null

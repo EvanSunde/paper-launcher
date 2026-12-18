@@ -36,6 +36,7 @@ import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollToIndex
+import androidx.compose.ui.test.performScrollToNode
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.OkLch
 import app.atmos.data.AppEntry
@@ -485,7 +486,11 @@ class ScreensTest {
 
     @Test fun faceMonolith() { setUp(rockDusk(), ClockMode.Expressive, subject = ::rock, sceneLabels = listOf("Rock", "Mountain")); shot("20_face_monolith_auto") }
     @Test fun faceGlass() { setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse, face = "Glass"); shot("21_face_glass") }
-    @Test fun faceWater() { setUp(shore(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Sea", "Beach"), face = "Water"); shot("22_face_water") }
+    @Test fun faceWater() {
+        // Continuous flow never idles; the screenshot uses the settled surface.
+        compose.activity.atmos.settings.update { it.copy(waterFlow = false, waterMotion = false) }
+        setUp(shore(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Sea", "Beach"), face = "Water"); shot("22_face_water")
+    }
     @Test fun faceLane() { setUp(road(), ClockMode.Expressive, scene = true, sceneLabels = listOf("Road", "Asphalt")); shot("23_face_lane_auto") }
     @Test fun facePerspectiveWithoutRoad() {
         setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse, face = "Lane")
@@ -651,7 +656,9 @@ class ScreensTest {
         compose.runOnUiThread { c.openStation() }
         compose.mainClock.advanceTimeBy(1500)
         compose.waitForIdle()
-        compose.onNodeWithText("Edit").performClick()
+        // Edit now lives at the end of the Station (no title bar).
+        compose.onNodeWithTag("station").performScrollToNode(androidx.compose.ui.test.hasText("Edit Station"))
+        compose.onNodeWithText("Edit Station").performClick()
         compose.mainClock.advanceTimeBy(1000)
         compose.waitForIdle()
         compose.onNodeWithTag("station").performScrollToIndex(1)

@@ -10,6 +10,7 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.layout.size
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -113,6 +114,14 @@ fun SceneClock(
     /** 0..1: a soft contrasting glow behind the digits, for when the background alone isn't enough. */
     halo: Float = 0f,
     glassLook: GlassLook = GlassLook(),
+    /** Liquid Glass finish: 0 = clear and refracting, 1 = frosted (soft blurry reflection). */
+    glassFinish: Float = 0.25f,
+    /** Submerged: water keeps flowing while Home is visible (false: settles after each reveal). */
+    waterFlow: Boolean = true,
+    /** Submerged: the water sloshes when the phone moves. */
+    waterReacts: Boolean = true,
+    /** False while the drawer, Station or another app covers the clock: motion loops pause. */
+    active: () -> Boolean = { true },
     perspectiveStrength: Float = 0.70f,
     perspectiveSurface: app.atmos.ui.home.SpatialClockSurface? = null,
 ) {
@@ -170,19 +179,33 @@ fun SceneClock(
     val launcherMotion = LocalMotionScale.current
     val waterMotion = glassLook.waterMotion.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f
     var waterTime by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(face, revealKey, lowPower, waterMotion, launcherMotion) {
-        waterTime = 0f
-        if (face != ClockFace.Water || waterMotion == 0f || lowPower || launcherMotion <= 0f) return@LaunchedEffect
+    var slosh by remember { mutableFloatStateOf(0f) }
+    var sloshPhase by remember { mutableFloatStateOf(0f) }
+    val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
+    val resumed by lifecycle.currentStateFlow.collectAsState()
+    val running = resumed.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    LaunchedEffect(face, revealKey, lowPower, waterMotion, launcherMotion, waterFlow, waterReacts, running) {
+        if (face != ClockFace.Water || waterMotion == 0f || lowPower || launcherMotion <= 0f || !running) return@LaunchedEffect
         val start = withFrameNanos { it }
         var last = start
+        var lastTilt = tilt()
         while (true) {
             val tick = withFrameNanos { it }
             val t = (tick - start) / 1e9f
-            if (t >= 5f) break
-            // The ripple is imperceptibly slow at 30Hz; there is no idle render loop.
-            if (tick - last >= 30_000_000L) { waterTime = t; last = tick }
+            if (!waterFlow && t >= 5f) break
+            if (!active()) { kotlinx.coroutines.delay(250); last = withFrameNanos { it }; continue }
+            val dt = ((tick - last) / 1e9f).coerceIn(0f, 0.1f)
+            last = tick
+            // Moving the phone stirs the surface; it settles again within a couple of seconds.
+            if (waterReacts) {
+                val now = tilt()
+                val move = kotlin.math.abs(now.x - lastTilt.x) + kotlin.math.abs(now.y - lastTilt.y)
+                slosh = (slosh * (1f - 1.4f * dt) + move * 5f).coerceIn(0f, 1f)
+                sloshPhase += (now.x - lastTilt.x) * 3f + dt * slosh * 4f
+                lastTilt = now
+            }
+            waterTime = t
         }
-        waterTime = 0f
     }
 
     val geo = remember(atlas, shown, face, align) { geometry(atlas, shown, face, align) }
@@ -214,13 +237,14 @@ fun SceneClock(
             .onGloballyPositioned { val p = it.positionInWindow(); pos.x = p.x; pos.y = p.y },
     ) {
         val r = reveal()
-        if (halo > 0.02f && face != ClockFace.Window && face != ClockFace.Lane && face != ClockFace.Glass) {
+        if (halo > 0.02f && face != ClockFace.Window && face != ClockFace.Lane) {
             // Readability: a soft glow in the opposite tone, as wide as the background needs.
             val hc = if (ink.isLight) Color.White else Color.Black
             val dd = DrawCtx(this, atlas, geo, previous, roll.value, stacked)
             if (k != 1f) drawContext.transform.scale(k, k, Offset.Zero)
             val spread = atlas.size * 0.025f
-            dd.all(atlas.soft, hc, alpha = 0.42f * halo)
+            val haloK = if (face == ClockFace.Glass) 0.6f else 1f
+            dd.all(atlas.soft, hc, alpha = 0.42f * halo * haloK)
             // A fine opposing keyline preserves the stroke on a split light/dark scene without a plate.
             dd.all(atlas.line, hc, alpha = 0.44f * halo)
             dd.all(atlas.soft, hc, alpha = 0.28f * halo, dx = spread, dy = spread)
@@ -234,12 +258,14 @@ fun SceneClock(
             ClockFace.Poster -> drawPoster(d, ink, mode)
             ClockFace.Monolith -> drawMonolith(d, ink, tilt(), r, stage?.lightSide ?: 0f, lowPower)
             ClockFace.Glass -> drawGlass(d, ink, stage, pos, stage?.lightSide ?: 0f, k, glass, lens, glassRefraction, photoDensityFilter,
-                glassOutlineContrast(glassLook, halo, stage?.scene != null))
+                glassOutlineContrast(glassLook, halo, stage?.scene != null), glassFinish)
             ClockFace.Cloud -> drawCloud(d, ink, r, time)
             ClockFace.Water -> {
                 val seconds = if (lowPower || launcherMotion <= 0f) 0f else waterTime
-                drawWater(d, ink, stage, pos, lens, k, density.density, glassLook,
-                    waterRippleMotion(seconds, waterMotion), seconds * 2.4f)
+                // A gentle continuous flow, a swell after each reveal, and slosh when the phone moves.
+                val flow = if (waterFlow && seconds > 0f) 0.32f * waterMotion else 0f
+                val ripple = (max(waterRippleMotion(seconds, waterMotion), flow) + slosh * 0.7f * waterMotion).coerceIn(0f, 1.2f)
+                drawWater(d, ink, stage, pos, lens, k, density.density, glassLook, ripple, seconds * 1.6f + sloshPhase + tilt().x * 1.2f)
             }
             ClockFace.Lane -> drawPerspective(d, ink, stage, pos, k, perspectiveStrength, perspectiveSurface)
             ClockFace.Board -> drawBoard(d, ink, r)
@@ -376,7 +402,7 @@ private fun drawMonolith(d: DrawCtx, ink: AtmosPalette, tilt: Offset, r: Float, 
 }
 
 /** The body is the photo itself. Use a shaped edge, not contrasting ink, for legibility. */
-private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float, photoFilter: ColorFilter?, contrast: Float) = with(d) {
+private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float, photoFilter: ColorFilter?, contrast: Float, finish: Float = 0.25f) = with(d) {
     val darkInk = ink.isLight
     val edgeInk = if (darkInk) Color.Black else Color.White
     all(a.soft, if (darkInk) Color.White else Color.Black, alpha = 0.32f * contrast, dy = a.size * 0.018f)
@@ -385,8 +411,10 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
         val scene = stage?.sceneImage
         val photo = scene ?: stage?.blur
         if (photo != null && stage != null) {
+            // Finish: Clear shows the sharp picture through the glass; Frosted is the soft, blurry
+            // reflection of what is behind it (the pre-0.13 look). Colour always comes from the photo.
             drawGlassWallpaperBody(s, photo, stage.blur, stage.screenWidth, stage.screenHeight,
-                Offset(pos.x, pos.y), bounds, k, glass.photoFrost, photoFilter)
+                Offset(pos.x, pos.y), bounds, k, max(glass.photoFrost, finish.coerceIn(0f, 1f)), photoFilter)
             if (Build.VERSION.SDK_INT >= 33 && lens != null && scene != null) {
                 lens.alignScene(stage, pos, k)
                 val travel = (a.size * k * 0.16f).coerceIn(3f, 30f)
@@ -403,7 +431,7 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
                     if (alpha <= 0.003f) return@each
                     val gx = (x + glyph.dx).roundToInt().toFloat()
                     val gy = (base + glyph.dy + dy).roundToInt().toFloat()
-                    lens.setInputShader("glyphMask", BitmapShader(glyph.image.asAndroidBitmap(), Shader.TileMode.DECAL, Shader.TileMode.DECAL))
+                    lens.setInputShader("glyphMask", glyph.maskShader)
                     lens.setFloatUniform("glyphOrigin", gx, gy)
                     lens.setFloatUniform("glyphSize", glyph.w.toFloat(), glyph.h.toFloat())
                     s.drawRect(ShaderBrush(lens), Offset(gx, gy), Size(glyph.w.toFloat(), glyph.h.toFloat()),
@@ -421,6 +449,15 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
                     drawRefractedPatch(s, scene, stage.screenWidth, stage.screenHeight, Offset(pos.x, pos.y),
                         glyphBounds, k, refraction, alpha * ((glass.colorDetail + refraction * 0.72f) * glassDensityWeight(glass.density)).coerceIn(0f, 0.97f), photoFilter)
                 }
+            }
+            // A light glaze from the wallpaper's own colours gives the frosted finish body, so the digits
+            // read on busy photos without turning into flat paint.
+            val glaze = glass.pigment * (0.10f + 0.40f * finish.coerceIn(0f, 1f))
+            if (glaze > 0.01f) {
+                val top = lerp(ink.onWallpaper, ink.accent, 0.35f + glass.chromaticRim)
+                val bottom = lerp(ink.onWallpaper, ink.accentAlt, 0.30f + glass.chromaticRim * 0.65f)
+                s.drawRect(Brush.verticalGradient(0f to top.copy(alpha = glaze), 1f to bottom.copy(alpha = glaze * 0.8f),
+                    startY = 0f, endY = g.height), bounds.topLeft, bounds.size, blendMode = BlendMode.SrcAtop)
             }
         } else {
             // Android may not expose the system wallpaper's pixels. Let that wallpaper show
@@ -455,9 +492,12 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
 internal fun drawGlassWallpaperBody(scope: DrawScope, photo: ImageBitmap, blur: ImageBitmap?, screenW: Int, screenH: Int,
     origin: Offset, bounds: Rect, pixelScale: Float, frost: Float, filter: ColorFilter? = null) {
     val pos = WindowPos().apply { x = origin.x; y = origin.y }
-    drawPatch(scope, photo, screenW, screenH, pos, bounds, BlendMode.SrcIn, 1f, k = pixelScale, filter = filter)
     if (blur != null && blur !== photo && frost > 0.003f) {
-        drawPatch(scope, blur, screenW, screenH, pos, bounds, BlendMode.SrcAtop, frost.coerceIn(0f, 1f), k = pixelScale, filter = filter)
+        // Frost first, then the sharp photo over it: more frost, less of the sharp picture.
+        drawPatch(scope, blur, screenW, screenH, pos, bounds, BlendMode.SrcIn, 1f, k = pixelScale, filter = filter)
+        drawPatch(scope, photo, screenW, screenH, pos, bounds, BlendMode.SrcAtop, (1f - frost.coerceIn(0f, 1f)).coerceIn(0.05f, 1f), k = pixelScale, filter = filter)
+    } else {
+        drawPatch(scope, photo, screenW, screenH, pos, bounds, BlendMode.SrcIn, 1f, k = pixelScale, filter = filter)
     }
 }
 

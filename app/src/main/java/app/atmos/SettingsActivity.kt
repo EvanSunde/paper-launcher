@@ -164,6 +164,7 @@ class SettingsActivity : ComponentActivity() {
         Wallpaper("Wallpaper & Spatial", "Photos, theme colors, depth and parallax", "▧"),
         Spatial("Spatial depth", "3D motion, layers and depth-guided clock", "◈"),
         Look("Icons & Glass", "Wallpaper-colored symbols, icon bases and menus", "✦"),
+        Effects("Glass & effects", "Frosted panes, icon lenses, background, water and glass clock", "❖"),
         Motion("Motion & accessibility", "Drawer timing, animation speed and visibility", "〰"),
         Home("Home & Dock", "Suggestions, dock and gestures", "⌂"),
         Drawer("Drawer & Search", "Frost, icon lenses, tint and layout", "▦"),
@@ -189,6 +190,12 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Atmos wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous"),
+        SettingMatch("Frosted glass panes", Page.Effects, "Frosted glass", "frost blur darkness clarity vibrancy grain edge light drawer station dock cards auto manual"),
+        SettingMatch("Icon glass lens", Page.Effects, "Icon glass", "bead lens refraction frost rim tint icon glass glow diffusion symbol size"),
+        SettingMatch("Icon pack", Page.Effects, "Icon glass", "icon pack lawnicons arcticons adw nova third party line"),
+        SettingMatch("Background effect", Page.Effects, "Background", "blur dim zoom behind drawer station wallpaper focus"),
+        SettingMatch("Glass clock and water", Page.Effects, "Clock glass and water", "liquid glass frosted clear finish submerged water flow motion slosh"),
+        SettingMatch("Widget card background", Page.Effects, "Station and widgets", "widget card glass tinted none background"),
         SettingMatch("Dock position and size", Page.Home, "Dock", "alignment center right maximum apps adaptive dock icon mis tap suggestions"),
         SettingMatch("Dock icon glass", Page.Look, "Dock icons", "frosted dock icons glass tint sheen reflection opacity strength no base wallpaper color"),
         SettingMatch("Date and status placement", Page.Home, "Date and status", "battery headphones sound notification chips glance center bottom date"),
@@ -283,6 +290,7 @@ class SettingsActivity : ComponentActivity() {
                                 Page.Spatial -> SpatialPage()
                                 Page.Surfaces -> SurfacesPage(wallpaper)
                                 Page.Look -> LookPage()
+                                Page.Effects -> EffectsPage()
                                 Page.Motion -> MotionPage()
                                 Page.Home -> HomePage()
                                 Page.Drawer -> DrawerPage()
@@ -327,7 +335,7 @@ class SettingsActivity : ComponentActivity() {
         if (!atmos.wallpapers.isActive()) OutlinedButton(onClick = { open(Page.Wallpaper) }, modifier = Modifier.fillMaxWidth()) { Text("Turn on Atmos wallpapers") }
         listOf(
             "Launcher" to listOf(Page.Home, Page.Drawer, Page.Surfaces),
-            "Customize" to listOf(Page.Clock, Page.Wallpaper, Page.Look, Page.Motion),
+            "Customize" to listOf(Page.Clock, Page.Wallpaper, Page.Effects, Page.Look, Page.Motion),
             "Notifications and data" to listOf(Page.Notifications, Page.Ai, Page.Privacy),
         ).forEach { (group, entries) ->
             Section(group)
@@ -582,6 +590,71 @@ class SettingsActivity : ComponentActivity() {
         }
         Toggle("Night mood from 22:00 to 06:00", s.autoNightMood) { v -> store.update { it.copy(autoNightMood = v) } }
         Toggle("Dim and warm late at night", s.nightDim) { v -> store.update { it.copy(nightDim = v) } }
+    }
+
+    /** Every glass and effect in one place. Auto by default; each slider is a tweak, with a reset per section. */
+    @Composable
+    private fun EffectsPage() {
+        val store = atmos.settings
+        val s by store.settings.collectAsStateWithLifecycle()
+        fun pct(v: Float) = "${(v * 100).roundToInt()}%"
+        val defaults = remember { app.atmos.data.AtmosSettings() }
+
+        Section("Frosted glass")
+        Hint("One material for the drawer, Station, dock, search and cards: the same blur, light and grain everywhere.")
+        Toggle("Darkness from the wallpaper (Auto)", s.glassAutoDarkness) { v -> store.update { it.copy(glassAutoDarkness = v) } }
+        if (s.glassAutoDarkness) {
+            TuningSlider("Clarity (how much picture shows)", s.glassClarity, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glassClarity = v) } }
+            Hint("Auto keeps text readable over whatever is behind each pane; clarity lets more of the picture through.")
+        } else {
+            TuningSlider("Darkness", s.glassDarkness, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glassDarkness = v) } }
+        }
+        TuningSlider("Blur", s.glassBlur, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glassBlur = v) } }
+        TuningSlider("Colour (vibrancy)", s.glassVibrancy, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glassVibrancy = v) } }
+        TuningSlider("Edge light", s.glassEdgeLight, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glassEdgeLight = v) } }
+        TuningSlider("Thick edge (refraction)", s.glassThickness, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glassThickness = v) } }
+        TuningSlider("Grain", s.glassGrain, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glassGrain = v) } }
+        TextButton(onClick = { store.update { it.copy(glassAutoDarkness = defaults.glassAutoDarkness, glassDarkness = defaults.glassDarkness,
+            glassClarity = defaults.glassClarity, glassBlur = defaults.glassBlur, glassVibrancy = defaults.glassVibrancy,
+            glassEdgeLight = defaults.glassEdgeLight, glassThickness = defaults.glassThickness, glassGrain = defaults.glassGrain) } }) { Text("Reset frosted glass") }
+
+        Section("Icon glass")
+        Hint("Lens icons are small glass beads that bend the wallpaper behind them (Android 13+). Choose Lens under Icons & Glass for dock or drawer.")
+        TuningSlider("Refraction", s.lensRefraction, 0f..1f, 19, ::pct) { v -> store.update { it.copy(lensRefraction = v) } }
+        TuningSlider("Frost inside the bead", s.lensFrost, 0f..1f, 19, ::pct) { v -> store.update { it.copy(lensFrost = v) } }
+        TuningSlider("Rim light and glint", s.lensRim, 0f..1f, 19, ::pct) { v -> store.update { it.copy(lensRim = v) } }
+        TuningSlider("Tint (for symbol contrast)", s.lensTint, 0f..1f, 19, ::pct) { v -> store.update { it.copy(lensTint = v) } }
+        TuningSlider("Symbol size", s.iconSymbolScale, 0.6f..1.4f, 15, ::pct) { v -> store.update { it.copy(iconSymbolScale = v) } }
+        TuningSlider("Glow diffusion", s.glowDiffusion, 0f..1f, 19, ::pct) { v -> store.update { it.copy(glowDiffusion = v) } }
+        val packs = remember { atmos.icons.packs.installed() }
+        val packOptions = listOf("") + packs.map { it.pkg }
+        Choice("Icon pack", packOptions, s.iconPack.takeIf { it in packOptions } ?: "",
+            { pkg -> if (pkg.isEmpty()) "App icons" else packs.first { it.pkg == pkg }.let { it.label + if (it.line) " (line)" else "" } }) { v ->
+            store.update { it.copy(iconPack = v) }; atmos.icons.clear()
+        }
+        Hint(if (packs.isEmpty()) "No icon packs installed. Lawnicons and Arcticons (line icons) work best: they become glowing, wallpaper-tinted symbols."
+            else "Line packs (Lawnicons, Arcticons) become Paper's glowing, wallpaper-tinted symbols. Apps the pack doesn't cover keep their own icon.")
+        TextButton(onClick = { store.update { it.copy(lensRefraction = defaults.lensRefraction, lensFrost = defaults.lensFrost,
+            lensRim = defaults.lensRim, lensTint = defaults.lensTint, iconSymbolScale = defaults.iconSymbolScale, glowDiffusion = defaults.glowDiffusion) } }) { Text("Reset icon glass") }
+
+        Section("Background")
+        Hint("What the wallpaper does while the drawer or Station is open.")
+        TuningSlider("Blur", s.bgBlur, 0f..1f, 19, ::pct) { v -> store.update { it.copy(bgBlur = v) } }
+        TuningSlider("Dim", s.bgDim, 0f..1f, 19, ::pct) { v -> store.update { it.copy(bgDim = v) } }
+        TuningSlider("Zoom", s.bgZoom, 0f..1f, 19, ::pct) { v -> store.update { it.copy(bgZoom = v) } }
+        Toggle("Drawer springs when it opens", s.drawerBounce) { v -> store.update { it.copy(drawerBounce = v) } }
+
+        Section("Clock glass and water")
+        TuningSlider("Liquid Glass finish (clear → frosted)", s.clockGlassFrost, 0f..1f, 19,
+            { if (it < 0.15f) "Clear" else if (it > 0.85f) "Frosted" else pct(it) }) { v -> store.update { it.copy(clockGlassFrost = v) } }
+        Hint("Clear bends the sharp picture through the digits. Frosted shows a soft, blurry reflection of what is behind them.")
+        Toggle("Submerged water keeps flowing", s.waterFlow) { v -> store.update { it.copy(waterFlow = v) } }
+        Toggle("Water sloshes when the phone moves", s.waterMotion) { v -> store.update { it.copy(waterMotion = v) } }
+        Hint("Flow runs only while Home is on screen, and stops in battery saver.")
+
+        Section("Station and widgets")
+        Choice("Widget card", listOf("Glass", "Tinted", "None"), s.widgetBackground, { it }) { v -> store.update { it.copy(widgetBackground = v) } }
+        TuningSlider("Album art lighting on the media card", s.mediaArtTint, 0f..1f, 19, ::pct) { v -> store.update { it.copy(mediaArtTint = v) } }
     }
 
     @Composable

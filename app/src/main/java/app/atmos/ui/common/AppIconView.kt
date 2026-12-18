@@ -87,7 +87,7 @@ fun AppIconView(
     val palette = LocalPalette.current
     val settings = LocalSettings.current
     val px = with(LocalDensity.current) { size.roundToPx() }
-    val icon by produceState(cache.peek(app.key, px), app.key, px) { value = cache.get(app, px) }
+    val icon by produceState(cache.peek(app.key, px), app.key, px, settings.iconPack) { value = cache.get(app, px) }
 
     val glowColor = if (LocalLowPower.current) null else when (settings.glowSource) {
         GlowSource.Wallpaper -> palette.glow
@@ -113,7 +113,7 @@ fun AppIconView(
             val coordinates = remember { mutableStateOf(Offset.Zero) }
             val window = LocalWindowInfo.current.containerSize
             Modifier.onGloballyPositioned { coordinates.value = it.positionInRoot() }
-                .wallpaperIconBase(wallpaper, window, { coordinates.value }, palette.isLight, palette.accent, glassAmount, base, clearLens)
+                .wallpaperIconBase(wallpaper, window, { coordinates.value }, palette.isLight, palette.accent, glassAmount, base, clearLens, settings)
         }
         clearLens -> Modifier.clearLensRim(glassAmount)
         else -> Modifier.glass(CircleShape, emphasis = glassAmount * if (onGlass) 0.8f else 1f)
@@ -122,18 +122,18 @@ fun AppIconView(
         IconInkStyle.White -> Color.White
         IconInkStyle.Black -> Color.Black
         IconInkStyle.Wallpaper -> drawerInk ?: palette.accent
-        IconInkStyle.Auto -> if (onGlass || drawerWallpaper != null || clearLens) palette.onGlass else palette.accent
+        IconInkStyle.Auto -> if (onGlass) palette.onGlass else palette.accent
     }
     // A narrow, cached contrast halo follows only the symbol, not the lens disc. This
     // keeps clear optics legible over bright and dark patches without hiding the photo.
-    val contrastHalo = (inkStyle.isFixed || (clearLens && wallpaper != null)) &&
+    val contrastHalo = inkStyle.isFixed &&
         settings.iconStyle == IconStyle.Line && icon?.line != null
     val contrastColor = if (ink.luminance() >= 0.42f) Color.Black else Color.White
-    val fullHasBase = hasBase && (baseStyle != null || drawerWallpaper != null)
+    val fullHasBase = hasBase && baseStyle != null
     val glow = Modifier.drawWithCache {
         val r = this.size.minDimension / 2f
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
-        val light = if (hasBase && !clearLens && icon != null && glowColor != null && glowAlpha > 0.01f) Brush.radialGradient(
+        val light = if (icon != null && glowColor != null && glowAlpha > 0.01f) Brush.radialGradient(
             0f to glowColor.copy(alpha = glowAlpha * 0.55f), 0.55f to glowColor.copy(alpha = glowAlpha * 0.18f), 1f to Color.Transparent,
             center = c + Offset(0f, r * 0.12f), radius = r * 0.98f,
         ) else null
@@ -154,7 +154,20 @@ fun AppIconView(
         }
     }
 
-    Box(modifier = modifier.size(size), contentAlignment = Alignment.Center) {
+    // Diffusion: the glow breathes softly past the disc, like light through frosted glass. Drawn on the
+    // outer box, outside the disc's clip.
+    val spread = settings.glowDiffusion.coerceIn(0f, 1f)
+    val bloom = Modifier.drawWithCache {
+        val r = this.size.minDimension / 2f
+        val c = Offset(this.size.width / 2f, this.size.height / 2f)
+        val outer = r * (1.05f + 0.45f * spread)
+        val brush = if (spread > 0.02f && icon != null && glowColor != null && glowAlpha > 0.01f) Brush.radialGradient(
+            0f to glowColor.copy(alpha = glowAlpha * 0.32f * spread), 0.62f to glowColor.copy(alpha = glowAlpha * 0.10f * spread),
+            1f to Color.Transparent, center = c, radius = outer,
+        ) else null
+        onDrawBehind { if (brush != null) drawCircle(brush, radius = outer, center = c) }
+    }
+    Box(modifier = modifier.size(size).then(bloom), contentAlignment = Alignment.Center) {
         val i = icon ?: return@Box
         val line = i.line
         when {
@@ -165,7 +178,7 @@ fun AppIconView(
                 Image(
                     bitmap = line,
                     contentDescription = app.label,
-                    modifier = Modifier.size(size * (if (i.lineIsNative) 0.96f else 0.84f)),
+                    modifier = Modifier.size(size * (if (i.lineIsNative) 0.96f else 0.84f) * settings.iconSymbolScale),
                     colorFilter = ColorFilter.tint(ink),
                     filterQuality = FilterQuality.Medium,
                 )
@@ -175,10 +188,10 @@ fun AppIconView(
                 Modifier.size(size).then(frost).then(glow),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * if (hasBase) 0.70f else 0.92f), filterQuality = FilterQuality.Medium)
+                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (hasBase) 0.70f else 0.92f) * settings.iconSymbolScale), filterQuality = FilterQuality.Medium)
             }
             else -> Box(Modifier.size(size).then(if (fullHasBase) frost else Modifier).then(glow), contentAlignment = Alignment.Center) {
-                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (fullHasBase) 0.74f else 0.92f)), filterQuality = FilterQuality.Medium)
+                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (fullHasBase) 0.74f else 0.92f) * settings.iconSymbolScale), filterQuality = FilterQuality.Medium)
             }
         }
     }
@@ -195,7 +208,8 @@ private fun Modifier.clearLensRim(amount: Float): Modifier = drawWithCache {
 
 /** Two texture samples of the actual patch behind this icon. Scroll updates coordinates, not composition. */
 private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, position: () -> Offset,
-    light: Boolean, accent: Color, amount: Float, base: IconBaseStyle, clearLens: Boolean): Modifier = clip(CircleShape).drawWithCache {
+    light: Boolean, accent: Color, amount: Float, base: IconBaseStyle, clearLens: Boolean,
+    settings: AtmosSettings = AtmosSettings()): Modifier = clip(CircleShape).drawWithCache {
     val isLens = base == IconBaseStyle.Lens
     val wallpaper = if (isLens) backdrop.lens else backdrop.blur
     val radius = size.minDimension / 2f
@@ -226,6 +240,17 @@ private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, posi
             drawImage(wallpaper, srcOffset = IntOffset(x, y), srcSize = IntSize(w, h),
                 dstOffset = offset, dstSize = target, alpha = (strength * if (clearLens) 0.95f else 1.8f).coerceAtMost(1f), filterQuality = FilterQuality.Low)
         }
+        // Android 13+: a real glass bead (IconLens). Older phones keep the two-sample lens below.
+        if (isLens && with(IconLens) {
+                // Auto contrast: each bead is tinted just enough that its symbol reads over what is behind it.
+                val (lo, mean, hi) = app.atmos.ui.glass.FrostProgram.behind(backdrop, pos.x, pos.y, size.width, size.height)
+                val tl = 0.2126f * tint.red + 0.7152f * tint.green + 0.0722f * tint.blue
+                val need = if (!light) { val bg = hi * 0.5f + mean * 0.5f; (bg - 0.34f) / (bg - tl).coerceAtLeast(0.05f) }
+                    else { val bg = lo * 0.5f + mean * 0.5f; (0.74f - bg) / (tl - bg).coerceAtLeast(0.05f) }
+                val tintAmount = maxOf(settings.lensTint * (if (clearLens) 0.45f else 1f) * (0.7f + 0.3f * strength), need.coerceIn(0f, 0.82f))
+                drawBead(backdrop, pos.x, pos.y, screen.width, screen.height, settings.lensRefraction * (0.5f + 0.5f * strength),
+                    settings.lensFrost, settings.lensRim, tint, tintAmount)
+            }) return@onDrawBehind
         if (isLens) {
             // At the rounded shoulder the sample broadens and turns inward. The center magnifies.
             withTransform({ scale(-1f, 1f, center) }) {

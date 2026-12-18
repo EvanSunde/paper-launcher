@@ -5,6 +5,42 @@ and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 68
 
 Full spec: see the "Atmos launcher spec" doc.
 
+## Paper Preview 0.17.0
+
+**Restored.** The long-press menu has its original full-colour wallpaper glass and highlight again
+(Light/Dark tones keep the contrast-managed look). Clock placement chooses the pose where the time
+reads best, not the largest one that still passes. It prefers one depth plane behind the time,
+searches a finer grid, and splits only around a real subject. With a depth map, Auto can again
+pick any face; depth adds evidence for Perspective and Cloud.
+
+**One glass material.** The drawer, Station cards, dock, search and widget cards share one frosted
+glass with consistent blur, colour lift, fine grain, a thick refracting edge and light along the
+edges. Darkness is Auto (just dark or light enough for text over what is behind each pane) or
+Manual. The drawer frost no longer mixes in half-sharp photo patches.
+
+**Icons.** Lens icons are real glass beads (Android 13+): they magnify and bend the wallpaper, add
+a caustic and a glint, and tint themselves just enough to keep the symbol readable. The glow can
+diffuse past the disc, the symbol size is adjustable, and icon packs are supported (Lawnicons and
+Arcticons become glowing, wallpaper-tinted line symbols). Drawer icons have their accent colour
+and glow back.
+
+**Clock.** Liquid Glass has a Clear to Frosted finish, a light glaze from the wallpaper's colours
+and its readability halo. Submerged water keeps flowing while Home is visible and sloshes when the
+phone moves.
+
+**Motion and background.** The drawer rises from the bottom edge with the finger and settles on
+a spring that carries the release speed, with an optional liquid overshoot. Its apps trail in
+behind the pane. Behind an open drawer or Station, the wallpaper blurs, dims and zooms gently;
+each is adjustable. Sheets move on springs with a scrim. Launches grow from the icon everywhere,
+and returning to Home settles in without a jump.
+
+**Station.** The title bar is gone (Edit Station is at the end). Section labels are quiet text,
+cards have their emphasis back, the media card is lit by the album art again, and widget cards
+can be Glass, Tinted or None.
+
+**Settings → Glass & effects** has every control in one place: frosted glass, icon glass and icon
+pack, background, clock glass and water, Station and widgets. Each section has a reset.
+
 ## Paper Preview 0.15.0
 
 - In Clock Studio → Size & position, tap **Pick scene anchor** and then your wallpaper.

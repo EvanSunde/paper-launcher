@@ -121,7 +121,11 @@ class LauncherController(private val activity: ComponentActivity) {
     var pickImages: () -> Unit = {}
     /** Pixels of finger travel that take the drawer from closed to open. Set from layout. */
     var travelPx = 1600f
-    val drawerTravelPx: Float get() = minOf(travelPx, 210f * dp).coerceAtLeast(1f)
+    /** The drawer rises from the bottom edge and follows the finger 1:1 over most of the screen. */
+    val drawerTravelPx: Float get() = (travelPx / 0.62f * 0.86f).coerceAtLeast(1f)
+    /** How far the drawer has sprung past open (0..~0.05): opening ends with a soft liquid settle. */
+    var drawerStretch by mutableFloatStateOf(0f)
+        private set
 
     private val dockModel = DockModel(DOCK_SLOTS)
     private var settleJob: Job? = null
@@ -145,6 +149,7 @@ class LauncherController(private val activity: ComponentActivity) {
 
     fun onDragStart(x: Float = 0f, fromDrawer: Boolean = drawerProgress > 0f) {
         settleJob?.cancel()
+        drawerStretch = 0f
         downDrag = 0f; shadeOpened = false; crossedHalf = drawerProgress >= 0.5f
         dragFromRight = widthPx > 0f && x > widthPx / 2f
         dragOnDrawer = fromDrawer
@@ -189,16 +194,22 @@ class LauncherController(private val activity: ComponentActivity) {
 
     private fun animateTo(target: Float, velocity: Float, fromGesture: Boolean = false) {
         settleJob?.cancel()
-        val start = drawerProgress
-        val path = DrawerMotion.settle(start, target, velocity, settings.settings.value.motionScale, fromGesture)
-        if (path.millis == 0) {
-            setProgress(target)
-            return
+        val start = drawerProgress + drawerStretch
+        val s = settings.settings.value
+        val scale = s.motionScale
+        if (scale <= 0f || kotlin.math.abs(target - start) < 0.001f && kotlin.math.abs(velocity) < 0.01f) {
+            drawerStretch = 0f; setProgress(target); return
         }
+        // A real spring carrying the finger's release speed: opening may spring a touch past open
+        // and settle like liquid; closing is quick and calm.
+        val spec = if (target >= 1f) androidx.compose.animation.core.spring(if (s.drawerBounce) 0.74f else 0.92f, 420f * scale, 0.0005f)
+            else androidx.compose.animation.core.spring(0.95f, 560f * scale, 0.0005f)
         settleJob = uiScope.launch {
-            animate(start, target, animationSpec = tween(path.millis, easing = Easing(path::fraction))) { v, _ ->
+            animate(start, target, velocity.coerceIn(-14f, 14f), spec) { v, _ ->
+                drawerStretch = (v - 1f).coerceIn(0f, 0.06f)
                 setProgress(v, finishClosing = false)
             }
+            drawerStretch = 0f
             setProgress(target)
         }
     }

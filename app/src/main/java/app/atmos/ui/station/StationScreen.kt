@@ -249,9 +249,12 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        item("header") {
-            Header(now, data.device?.takeUnless { Module.Device in layout.hidden },
-                data.weather?.takeUnless { Module.Weather in layout.hidden }, editing, Modifier.animateItem().stationItem(progress, 0)) { editing = !editing }
+        // No title bar: the Station opens straight onto what matters. Editing lives at the end (and Done
+        // stays at the top while editing).
+        if (editing) item("edit-done") {
+            Box(Modifier.fillMaxWidth().animateItem()) {
+                Box(Modifier.align(AbsoluteAlignment.CenterRight)) { ActionChip("Done", Glyphs.Check, strong = true) { editing = false } }
+            }
         }
         if (editing) item("edit") { EditPanel(controller, Modifier.animateItem()) }
         if (editing) {
@@ -287,14 +290,22 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
                 }
             }
         }
+        if (!editing) item("edit-station") {
+            Box(Modifier.fillMaxWidth().animateItem().stationItem(progress, rows.size + 1), contentAlignment = Alignment.Center) {
+                ActionChip("Edit Station", Glyphs.Edit) { editing = true; controller.haptics.tick() }
+            }
+        }
     }
 }
 
 @Composable
 private fun StationSection(title: String) {
     val p = LocalPalette.current
-    Text(title, color = p.onGlassMuted, fontFamily = Flex.uiMedium, fontSize = 12.sp, letterSpacing = 1.sp,
-        modifier = Modifier.stationSurface(RoundedCornerShape(12.dp)).padding(horizontal = 10.dp, vertical = 5.dp))
+    // A quiet label, not a button: soft shadow for legibility over the wallpaper.
+    Text(title.uppercase(), fontFamily = Flex.uiMedium, fontSize = 11.5.sp, letterSpacing = 1.4.sp,
+        style = TextStyle(color = p.onGlassMuted, shadow = androidx.compose.ui.graphics.Shadow(
+            if (p.isLight) Color.White.copy(alpha = 0.6f) else Color.Black.copy(alpha = 0.55f), blurRadius = 8f)),
+        modifier = Modifier.padding(start = 9.dp, top = 5.dp))
 }
 
 private data class StationAction(
@@ -382,9 +393,9 @@ private fun LiveTile(controller: LauncherController, item: LiveItem, now: Long, 
         if (item.text.isNotBlank()) Body(item.text, muted = true, lines = 2)
         item.chronometerBase?.let { base ->
             var t by remember { mutableLongStateOf(System.currentTimeMillis()) }
-            LaunchedEffect(base) { while (true) { t = System.currentTimeMillis(); delay(1000) } }
+            LaunchedEffect(base, controller.stationVisible) { while (controller.stationVisible) { t = System.currentTimeMillis(); delay(1000) } }
             val s = kotlin.math.abs(t - base) / 1000
-            Big("%d:%02d".format(s / 60, s % 60), 26.sp)
+            Big(if (s >= 3600) "%d:%02d:%02d".format(s / 3600, s / 60 % 60, s % 60) else "%d:%02d".format(s / 60, s % 60), 26.sp)
         }
         item.progress?.let { Spacer(Modifier.height(10.dp)); Progress(it) }
     }
@@ -434,7 +445,9 @@ private fun MediaTile(controller: LauncherController, m: app.atmos.notify.MediaS
     val palette = LocalPalette.current
     val tintAmount = LocalSettings.current.mediaArtTint.coerceIn(0f, 1f)
     val tint = m.artColor?.let { lerp(palette.accent, it, 0.78f) } ?: palette.accent
-    val onArt = palette.onGlass
+    // Ink follows the lit card: dark on bright artwork, light on dark artwork.
+    val artLit = m.artBlur != null && m.artColor != null && tintAmount > 0.3f
+    val onArt = if (artLit) (if (m.artColor!!.luminance() > 0.5f) Color(0xFF14151B) else Color.White) else palette.onGlass
     val shape = RoundedCornerShape(28.dp)
     fun toggle() {
         hub.media()?.let { c ->
@@ -445,9 +458,13 @@ private fun MediaTile(controller: LauncherController, m: app.atmos.notify.MediaS
         controller.haptics.confirm()
     }
     Box(modifier.fillMaxWidth().stationSurface(shape)) {
+        // The album art lights the card: its blurred colours behind, washed toward the art's main colour.
+        m.artBlur?.takeIf { tintAmount > 0f }?.let { blur ->
+            Image(blur, null, Modifier.matchParentSize(), contentScale = ContentScale.Crop, alpha = (0.30f + 0.55f * tintAmount).coerceAtMost(0.85f))
+        }
         if (m.artColor != null && tintAmount > 0f) {
             Box(Modifier.matchParentSize().background(Brush.linearGradient(
-                listOf(tint.copy(alpha = 0.32f * tintAmount), tint.copy(alpha = 0.06f * tintAmount), Color.Transparent),
+                listOf(tint.copy(alpha = 0.40f * tintAmount), tint.copy(alpha = 0.15f * tintAmount), Color.Transparent),
             )))
         }
         Column(Modifier.padding(18.dp)) {
@@ -742,6 +759,14 @@ private fun WidgetStackTile(controller: LauncherController, stack: app.atmos.sta
         if (info == null) Box(Modifier.fillMaxWidth().stationSurface(RoundedCornerShape(26.dp)).padding(16.dp)) { Body("Widget unavailable", muted = true) }
         else {
             val colors = remember(palette) { Widgets.colorResources(palette) }
+            // Widget card: Glass (the shared material), Tinted (with the wallpaper accent) or None.
+            val bgStyle = LocalSettings.current.widgetBackground
+            val card = when (bgStyle) {
+                "None" -> Modifier
+                "Tinted" -> Modifier.stationSurface(RoundedCornerShape(26.dp)).background(palette.accent.copy(alpha = 0.14f)).padding(6.dp)
+                else -> Modifier.stationSurface(RoundedCornerShape(26.dp)).padding(6.dp)
+            }
+            Box(Modifier.fillMaxWidth().then(card)) {
             AndroidView(
                 factory = { c ->
                     FrameLayout(c).apply {
@@ -759,6 +784,7 @@ private fun WidgetStackTile(controller: LauncherController, stack: app.atmos.sta
                     .clip(RoundedCornerShape(24.dp))
                     .onSizeChanged { with(density) { sizeDp = androidx.compose.ui.unit.IntSize(it.width.toDp().value.toInt(), it.height.toDp().value.toInt()) } },
             )
+            }
         }
         Row(Modifier.fillMaxWidth().height(30.dp).padding(horizontal = 6.dp), verticalAlignment = Alignment.CenterVertically) {
             Row(Modifier.weight(1f)) {

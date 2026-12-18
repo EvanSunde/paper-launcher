@@ -8,6 +8,7 @@ import android.graphics.Rect
 import android.graphics.Typeface
 import android.util.LruCache
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import app.atmos.R
 import app.atmos.wallpaper.SceneAnalyzer
@@ -22,7 +23,13 @@ class Glyph(
     /** Drawn size (the soft variant is stored at 1/4 and scaled up). */
     val w: Int, val h: Int,
     val advance: Float,
-)
+) {
+    /** The mask as a shader, made once: lens faces sample it every frame. */
+    val maskShader: android.graphics.BitmapShader by lazy {
+        android.graphics.BitmapShader(image.asAndroidBitmap(),
+            android.graphics.Shader.TileMode.DECAL, android.graphics.Shader.TileMode.DECAL)
+    }
+}
 
 /** Roboto Flex settings for one clock face. YTFI = figure height (taller digits), a Flex parametric axis. */
 data class FontSpec(val weight: Int, val width: Float, val grade: Int = 0, val figureHeight: Int = 738) {

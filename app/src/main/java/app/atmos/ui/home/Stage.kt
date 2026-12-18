@@ -429,8 +429,11 @@ fun StageBack(
     setup: ClockSetup, motion: DepthMotion, editing: Boolean, depthOn: Boolean,
     blurBackground: Boolean = false, dim: Boolean = false,
     spatial: SpatialWarp? = null, drawer: () -> Float = { 0f }, drawerFocus: Boolean = true,
+    /** Background effect while a panel (drawer, Station) is open, 0..1 each: blur, dim and a gentle zoom. */
+    panelBlur: Float = 0.6f, panelDim: Float = 0.3f, panelZoom: Float = 0.5f,
 ) {
     val scene = setup.scene ?: return
+    val softImage = scene.blur
     val img = remember(scene.bitmap) { scene.bitmap.asImageBitmap() }
     var current by remember { mutableStateOf(img) }
     var previous by remember { mutableStateOf<ImageBitmap?>(null) }
@@ -474,7 +477,8 @@ fun StageBack(
     ) {
         view.getLocationOnScreen(loc)
         val t = motion.tilt.value
-        val z = DepthReveal.zoom(motion.reveal.floatValue)
+        val panel = drawer().coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
+        val z = DepthReveal.zoom(motion.reveal.floatValue) * (1f + 0.05f * panelZoom * panel)
         val bgShift = Offset(t.x * bg, t.y * bg)
         val zc = z * cover(bgShift)
         sceneLayer(bgShift, zc) {
@@ -485,10 +489,14 @@ fun StageBack(
                 spatialMesh.draw(this, scene.bitmap, loc, t, reveal, alpha)
                 val soft = spatial.scene.farBlur
                 val p = if (drawerFocus) drawer().coerceIn(0f, 1f) else 0f
-                val blur = maxOf(p * p * (3f - 2f * p) * 0.8f, blurA * reveal * 0.52f)
+                val blur = maxOf(p * p * (3f - 2f * p) * (0.35f + 0.6f * panelBlur), blurA * reveal * 0.52f)
                 if (soft != null && blur > 0.01f) spatialMesh.draw(this, soft, loc, t, reveal, blur * alpha)
             } else {
                 drawImage(current, dstOffset = IntOffset(-loc[0], -loc[1]), alpha = alpha)
+                // The wallpaper softens behind an open drawer or Station, for every photo (not only with depth).
+                val b = panel * panelBlur * 0.9f
+                if (softImage != null && b > 0.01f) drawImage(softImage, dstOffset = IntOffset(-loc[0], -loc[1]),
+                    dstSize = IntSize(current.width, current.height), alpha = b * alpha, filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
             }
             val plate = scene.plate
             if (showDepth && previous == null && plate != null && plateAt != null) {
@@ -497,6 +505,7 @@ fun StageBack(
             }
         }
         if (dimA > 0f) drawRect(Color.Black.copy(alpha = dimA))
+        if (panel > 0f && panelDim > 0f) drawRect(Color.Black.copy(alpha = 0.45f * panelDim * panel))
     }
     if (showDepth) Canvas(Modifier.fillMaxSize()) {
         view.getLocationOnScreen(loc)
@@ -685,7 +694,7 @@ fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMo
             SceneClock(
                 now = now, mode = setup.mode, face = setup.face, scale = asc, ink = ink, stage = setup.stage,
                 tilt = { motion.tilt.value }, reveal = { motion.reveal.floatValue }, revealKey = motion.revealKey.value,
-                lowPower = controller.lowPower, align = ax, maxWidth = clockMaxW, halo = halo, glassLook = setup.glassLook,
+                lowPower = controller.lowPower, align = ax, glassFinish = LocalSettings.current.clockGlassFrost, waterFlow = LocalSettings.current.waterFlow, waterReacts = LocalSettings.current.waterMotion, active = { controller.drawerProgress < 0.05f && controller.stationProgress < 0.05f }, maxWidth = clockMaxW, halo = halo, glassLook = setup.glassLook,
                 perspectiveStrength = LocalSettings.current.clockPerspectiveStrength, perspectiveSurface = setup.placement.surface,
                 modifier = Modifier
                     .onSizeChanged { clockH = it.height }
@@ -785,7 +794,7 @@ private fun SplitHomeClock(
                             SceneClock(
                                 now = now, mode = setup.mode, face = setup.face, scale = at.scale, ink = partInk,
                                 stage = setup.stage, tilt = { motion.tilt.value }, reveal = { motion.reveal.floatValue },
-                                revealKey = motion.revealKey.value, lowPower = controller.lowPower,
+                                revealKey = motion.revealKey.value, lowPower = controller.lowPower, glassFinish = LocalSettings.current.clockGlassFrost, waterFlow = LocalSettings.current.waterFlow, waterReacts = LocalSettings.current.waterMotion, active = { controller.drawerProgress < 0.05f && controller.stationProgress < 0.05f },
                                 part = if (index == 0) ClockPart.Hours else ClockPart.Minutes,
                                 halo = at.ink?.halo ?: 0f, maxWidth = maxWidth, glassLook = setup.glassLook,
                                 perspectiveStrength = LocalSettings.current.clockPerspectiveStrength, perspectiveSurface = setup.placement.surface,

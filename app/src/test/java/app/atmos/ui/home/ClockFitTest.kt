@@ -13,7 +13,7 @@ class ClockFitTest {
     @Test fun candidatesStayInsideSafeFitAndReachSmallerClearings() {
         val sizes = ClockFit.rungs(.9f, 1.5f)
         assertEquals(.9f, sizes.first(), .001f)
-        assertTrue(sizes.last() < .5f)
+        assertTrue(sizes.last() < .6f)
     }
 
     @Test fun preferSizeOnlyWhenLegibilityIsComparable() {

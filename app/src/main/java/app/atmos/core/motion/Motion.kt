@@ -42,11 +42,13 @@ object Fling {
     }
 }
 
-/** Popup surfaces use a bounded transition, not a long overshooting spring tail. */
+/**
+ * Popup surfaces (sheets, pickers) move on springs: opening is fluid with a barely-there settle,
+ * closing is quick and fully damped. Short remaining distances finish proportionally sooner.
+ */
+@Suppress("UNUSED_PARAMETER")
 internal fun <T> popupSpec(opening: Boolean, motionScale: Float, remaining: Float = 1f): FiniteAnimationSpec<T> {
     if (motionScale <= 0f) return snap()
-    val duration = ((if (opening) 172f else 122f) *
-        (0.38f + 0.62f * remaining.coerceIn(0f, 1f)) / motionScale.coerceIn(0.65f, 1.40f)).toInt()
-    return androidx.compose.animation.core.tween(duration, easing = if (opening)
-        androidx.compose.animation.core.FastOutSlowInEasing else androidx.compose.animation.core.FastOutLinearInEasing)
+    return if (opening) androidx.compose.animation.core.spring(0.84f, 400f * motionScale.coerceIn(0.5f, 1.6f))
+    else androidx.compose.animation.core.spring(1f, 640f * motionScale.coerceIn(0.5f, 1.6f))
 }

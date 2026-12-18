@@ -102,8 +102,8 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
     /** Launches with the system "grow from the icon" animation, starting at [bounds] (window pixels). */
     fun launch(app: AppEntry, view: View, bounds: Rect?, revealFromDrawer: Boolean = false): Boolean {
         val opts = bounds?.let {
-            (if (revealFromDrawer) ActivityOptions.makeClipRevealAnimation(view, it.left, it.top, it.width(), it.height())
-            else ActivityOptions.makeScaleUpAnimation(view, it.left, it.top, it.width(), it.height())).toBundle()
+            // One consistent motion from the dock and the drawer: the app grows out of its icon.
+            ActivityOptions.makeScaleUpAnimation(view, it.left, it.top, it.width(), it.height()).toBundle()
         }
         return runCatching { launcherApps.startMainActivity(app.component, app.user, bounds, opts) }.isSuccess
     }

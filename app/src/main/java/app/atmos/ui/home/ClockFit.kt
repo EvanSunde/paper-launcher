@@ -4,7 +4,7 @@ internal object ClockFit {
     fun rungs(max: Float, modeLimit: Float, requested: Float? = null): List<Float> {
         if (requested != null) return listOf(requested.coerceIn(0.01f, max.coerceAtLeast(0.01f)))
         val top = minOf(max, modeLimit).coerceAtLeast(0.01f)
-        return listOf(1f, .87f, .74f, .61f, .48f).map { (top * it).coerceAtLeast(0.01f) }.distinct()
+        return listOf(1f, .88f, .76f, .64f).map { (top * it).coerceAtLeast(0.01f) }.distinct()
     }
 
     /** Choose the largest pose that gives up only a small amount of the best legibility score. */

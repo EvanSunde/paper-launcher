@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.layout.boundsInRoot
@@ -93,7 +94,10 @@ fun WallpaperSheet(controller: LauncherController) {
     val slide = remember { Animatable(1f) }
     val sheetPx = with(LocalDensity.current) { 640.dp.toPx() }
     LaunchedEffect(Unit) { slide.animateTo(0f, popupSpec(true, motion)) }
+    val closing = androidx.compose.runtime.remember { booleanArrayOf(false) }
     fun dismiss() = scope.launch {
+        if (closing[0]) return@launch
+        closing[0] = true
         slide.animateTo(1f, popupSpec(false, motion, 1f - slide.value)); controller.closeSheet()
     }
     BackHandler { dismiss() }
@@ -103,7 +107,9 @@ fun WallpaperSheet(controller: LauncherController) {
     val active = controller.wallpaperActive
 
     CompositionLocalProvider(LocalPalette provides palette) {
-    Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { dismiss() } }) {
+    // A soft scrim follows the sheet, so Home recedes as it rises.
+    Box(Modifier.fillMaxSize().drawBehind { drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.24f * (1f - slide.value))) }
+        .pointerInput(Unit) { detectTapGestures { dismiss() } }) {
         Column(
             Modifier
                 .align(Alignment.BottomCenter)

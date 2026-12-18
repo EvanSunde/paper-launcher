@@ -207,6 +207,7 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
         CompositionLocalProvider(LocalPalette provides glancePalette, LocalGlanceShadow provides glanceShadow) {
             val placement = if (atBottom) {
                 Modifier.align(Alignment.BottomCenter).padding(bottom = with(density) { bottomPx.toDp() })
+                    .graphicsLayer { translationX = tilt.x * float * 0.5f; translationY = tilt.y * float * 0.5f }
             } else Modifier.offset { IntOffset(0, layout.clockBottom + with(density) { 6.dp.roundToPx() }) }
                 .graphicsLayer { translationX = tilt.x * float; translationY = tilt.y * float }
             Column(

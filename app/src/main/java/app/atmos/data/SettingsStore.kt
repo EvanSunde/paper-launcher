@@ -42,7 +42,7 @@ data class AtmosSettings(
     val autoKeyboard: Boolean = true,
     val showStatusChips: Boolean = true,
     val bottomGlance: Boolean = false,
-    val mediaArtTint: Float = 0.28f,
+    val mediaArtTint: Float = 0.6f,
     /** Compositor blur behind the drawer, only where the phone supports it. Off by default on low-end GPUs. */
     val systemBlur: Boolean = false,
     /** Depth clock: the wallpaper's subject drawn above the digits (Atmos wallpaper only). */
@@ -124,7 +124,35 @@ data class AtmosSettings(
     val menuGlassDensity: Float = 0.54f,
     val clockInkTint: Float = 1f,
     val clockPerspectiveStrength: Float = 0.70f,
+    // ---- 0.17: shared glass, icon lens, background, water, icon packs (0..1 unless noted)
+    val drawerBounce: Boolean = true,
+    val glassAutoDarkness: Boolean = true,
+    val glassDarkness: Float = 0.55f,
+    val glassClarity: Float = 0.5f,
+    val glassVibrancy: Float = 0.55f,
+    val glassBlur: Float = 0.5f,
+    val glassEdgeLight: Float = 0.7f,
+    val glassGrain: Float = 0.45f,
+    val glassThickness: Float = 0.6f,
+    val lensRefraction: Float = 0.6f,
+    val lensFrost: Float = 0.3f,
+    val lensRim: Float = 0.7f,
+    val lensTint: Float = 0.35f,
+    val iconSymbolScale: Float = 1f,
+    val glowDiffusion: Float = 0.5f,
+    val iconPack: String = "",
+    val bgBlur: Float = 0.6f,
+    val bgDim: Float = 0.3f,
+    val bgZoom: Float = 0.5f,
+    val clockGlassFrost: Float = 0.25f,
+    val waterFlow: Boolean = true,
+    val waterMotion: Boolean = true,
+    val widgetBackground: String = "Glass",
 ) {
+    val glassSpec: app.atmos.ui.glass.GlassSpec get() = app.atmos.ui.glass.GlassSpec(
+        darkness = if (glassAutoDarkness) null else glassDarkness, clarity = glassClarity, vibrancy = glassVibrancy,
+        blur = glassBlur, edgeLight = glassEdgeLight, grain = glassGrain, thickness = glassThickness,
+    )
     val dockIconMaterial: Float get() = iconGlassAmount(dockIconBaseStyle?.let { it != IconBaseStyle.None } ?: dockIconGlass, dockIconGlassStrength)
     val drawerIconMaterial: Float get() = iconGlassAmount(drawerIconBaseStyle?.let { it != IconBaseStyle.None } ?: drawerIconGlass, drawerIconGlassStrength)
 }
@@ -164,6 +192,29 @@ class SettingsStore(context: Context) {
     private fun read() = AtmosSettings(
         iconStyle = enumOr(prefs.getString("iconStyle", null), IconStyle.Line),
         glowSource = enumOr(prefs.getString("glowSource", null), GlowSource.Wallpaper),
+        drawerBounce = prefs.getBoolean("drawerBounce", true),
+        glassAutoDarkness = prefs.getBoolean("glassAutoDarkness", true),
+        glassDarkness = prefs.getFloat("glassDarkness", 0.55f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.55f,
+        glassClarity = prefs.getFloat("glassClarity", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
+        glassVibrancy = prefs.getFloat("glassVibrancy", 0.55f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.55f,
+        glassBlur = prefs.getFloat("glassBlur", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
+        glassEdgeLight = prefs.getFloat("glassEdgeLight", 0.7f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.7f,
+        glassGrain = prefs.getFloat("glassGrain", 0.45f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.45f,
+        glassThickness = prefs.getFloat("glassThickness", 0.6f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.6f,
+        lensRefraction = prefs.getFloat("lensRefraction", 0.6f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.6f,
+        lensFrost = prefs.getFloat("lensFrost", 0.3f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.3f,
+        lensRim = prefs.getFloat("lensRim", 0.7f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.7f,
+        lensTint = prefs.getFloat("lensTint", 0.35f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.35f,
+        iconSymbolScale = prefs.getFloat("iconSymbolScale", 1f).takeIf { it.isFinite() }?.coerceIn(0.6f, 1.4f) ?: 1f,
+        glowDiffusion = prefs.getFloat("glowDiffusion", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
+        iconPack = prefs.getString("iconPack", null) ?: "",
+        bgBlur = prefs.getFloat("bgBlur", 0.6f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.6f,
+        bgDim = prefs.getFloat("bgDim", 0.3f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.3f,
+        bgZoom = prefs.getFloat("bgZoom", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
+        clockGlassFrost = prefs.getFloat("clockGlassFrost", 0.25f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.25f,
+        waterFlow = prefs.getBoolean("waterFlow", true),
+        waterMotion = prefs.getBoolean("waterMotion", true),
+        widgetBackground = prefs.getString("widgetBackground", null) ?: "Glass",
         glowIntensity = prefs.getFloat("glowIntensity", 0.6f),
         clockMode = enumOr(prefs.getString("clockMode", null), ClockMode.Balanced),
         animateAppTransitions = prefs.getBoolean("animateAppTransitions", true),
@@ -171,7 +222,7 @@ class SettingsStore(context: Context) {
         motionScale = prefs.getFloat("motionScale", 1f),
         autoKeyboard = prefs.getBoolean("autoKeyboard", true),
         bottomGlance = prefs.getBoolean("bottomGlance", false),
-        mediaArtTint = prefs.getFloat("mediaArtTint", 0.28f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.28f,
+        mediaArtTint = prefs.getFloat("mediaArtTint", 0.6f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.28f,
         showStatusChips = prefs.getBoolean("showStatusChips", true),
         systemBlur = prefs.getBoolean("systemBlur", false),
         depthEffect = prefs.getBoolean("depthEffect", true),
@@ -307,6 +358,29 @@ class SettingsStore(context: Context) {
             .putString("menuSurfaceTone", s.menuSurfaceTone.name)
             .putFloat("menuGlassDensity", s.menuGlassDensity)
             .putFloat("clockInkTint", s.clockInkTint.coerceIn(0f, 1f))
+            .putBoolean("drawerBounce", s.drawerBounce)
+            .putBoolean("glassAutoDarkness", s.glassAutoDarkness)
+            .putFloat("glassDarkness", s.glassDarkness)
+            .putFloat("glassClarity", s.glassClarity)
+            .putFloat("glassVibrancy", s.glassVibrancy)
+            .putFloat("glassBlur", s.glassBlur)
+            .putFloat("glassEdgeLight", s.glassEdgeLight)
+            .putFloat("glassGrain", s.glassGrain)
+            .putFloat("glassThickness", s.glassThickness)
+            .putFloat("lensRefraction", s.lensRefraction)
+            .putFloat("lensFrost", s.lensFrost)
+            .putFloat("lensRim", s.lensRim)
+            .putFloat("lensTint", s.lensTint)
+            .putFloat("iconSymbolScale", s.iconSymbolScale)
+            .putFloat("glowDiffusion", s.glowDiffusion)
+            .putString("iconPack", s.iconPack)
+            .putFloat("bgBlur", s.bgBlur)
+            .putFloat("bgDim", s.bgDim)
+            .putFloat("bgZoom", s.bgZoom)
+            .putFloat("clockGlassFrost", s.clockGlassFrost)
+            .putBoolean("waterFlow", s.waterFlow)
+            .putBoolean("waterMotion", s.waterMotion)
+            .putString("widgetBackground", s.widgetBackground)
             .apply()
     }
 

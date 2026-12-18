@@ -6,6 +6,7 @@ import app.atmos.wallpaper.buildSpatialFocusPlate
 import app.atmos.wallpaper.SpatialMap
 import app.atmos.wallpaper.FocusPlane
 import androidx.compose.ui.graphics.ImageBitmap
+import kotlinx.coroutines.launch
 import androidx.compose.runtime.produceState
 import android.graphics.Bitmap
 import androidx.compose.ui.unit.dp
@@ -53,6 +54,7 @@ import app.atmos.ui.common.LocalSettings
 import app.atmos.ui.drawer.Drawer
 import app.atmos.ui.glass.Backdrop
 import app.atmos.ui.glass.LocalBackdrop
+import app.atmos.ui.glass.LocalGlassSpec
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.wallpaper.WallpaperSheet
 import app.atmos.ui.station.StationScreen
@@ -142,10 +144,21 @@ fun LauncherRoot(controller: LauncherController) {
     val outdoor by rememberOutdoor(settings.outdoorGlass)
     val homeReturn = remember { Animatable(1f) }
     val returnEpoch = controller.appReturnEpoch
+    // While another app covers Home, quietly pose it slightly zoomed out; on return it settles in.
+    // Posing at stop time (not on resume) avoids the visible jump of 0.16.
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    val returnScope = androidx.compose.runtime.rememberCoroutineScope()
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner, settings.animateAppTransitions, controller.lowPower) {
+        val obs = androidx.lifecycle.LifecycleEventObserver { _, e ->
+            if (e == androidx.lifecycle.Lifecycle.Event.ON_STOP && settings.animateAppTransitions && settings.motionScale > 0f && !controller.lowPower)
+                returnScope.launch { homeReturn.snapTo(0.94f) }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(obs) }
+    }
     LaunchedEffect(returnEpoch) {
         if (returnEpoch > 0 && settings.animateAppTransitions && settings.motionScale > 0f && !controller.lowPower) {
-            homeReturn.snapTo(0.977f)
-            homeReturn.animateTo(1f, Springs.Fluid.spec(settings.motionScale, 0.001f))
+            homeReturn.animateTo(1f, androidx.compose.animation.core.spring(0.82f, 300f * settings.motionScale, 0.0005f))
         } else homeReturn.snapTo(1f)
     }
     val backdrop = scene?.takeIf { active }?.let { s ->
@@ -176,6 +189,7 @@ fun LauncherRoot(controller: LauncherController) {
         LocalMotionScale provides settings.motionScale,
         LocalIconCache provides app.icons,
         LocalBackdrop provides backdrop,
+        LocalGlassSpec provides settings.glassSpec,
         LocalGlassBoost provides if (outdoor) 1.6f else 1f,
         LocalLowPower provides controller.lowPower,
     ) {
@@ -229,20 +243,16 @@ fun LauncherRoot(controller: LauncherController) {
             }
             val drawerFocusAllowed = spatialEnabled && spatialPrefs.drawerFocus && !editingClock && !controller.lowPower &&
                 spatialPrefs.drawerFocusStrength > 0.005f
-            val focusRequest = if (drawerFocusAllowed && settings.drawerFrost) {
-                val currentDepth = depthAsset?.takeIf { it.bitmap === liveSetup.scene?.bitmap }
-                if (currentDepth != null && backdrop != null)
-                    DrawerFocusRequest(currentDepth.bitmap, currentDepth.map, backdrop.blur, spatialPrefs.drawerFocusPlane, spatialPrefs.drawerFocusStrength)
-                else null
-            } else null
-            val focusBackdrop = rememberFocusedDrawer(focusRequest, backdrop)
+            // The drawer frost uses the same clean blur as every pane; depth focus acts on the wallpaper behind it.
             val matchingScene = setup.scene?.bitmap === liveSetup.scene?.bitmap
             val depthOn = (settings.depthEffect || setup.chosenLayer.hasForeground) && setup.placement.hasOcclusion && matchingScene
             StageBack(
                 liveSetup, motion, editing = controller.clockEdit != null,
                 depthOn = depthOn || (settings.depthEffect && settings.depthBlur && matchingScene),
                 blurBackground = settings.depthBlur, dim = setup.face == ClockFace.Window,
-                spatial = spatial, drawer = { controller.drawerProgress }, drawerFocus = drawerFocusAllowed && focusBackdrop == null,
+                spatial = spatial, drawer = { maxOf(controller.drawerProgress, controller.stationProgress) },
+                drawerFocus = drawerFocusAllowed || spatial != null,
+                panelBlur = settings.bgBlur, panelDim = settings.bgDim, panelZoom = settings.bgZoom,
             )
             controller.previewImage?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             // Late at night the wallpaper dims a little, so Home is easy on the eyes in the dark.
@@ -291,7 +301,7 @@ fun LauncherRoot(controller: LauncherController) {
                     StationScreen(controller)
                 }
             }
-            CompositionLocalProvider(LocalBackdrop provides (focusBackdrop ?: backdrop)) { Drawer(controller, apps) }
+            CompositionLocalProvider(LocalBackdrop provides backdrop) { Drawer(controller, apps) }
             if (controller.sheet == Sheet.Wallpaper) WallpaperSheet(controller)
             if (controller.sheet == Sheet.Widgets) WidgetPicker(controller)
             controller.pause?.let { MindfulPause(it, onResolve = controller::resolvePause) }

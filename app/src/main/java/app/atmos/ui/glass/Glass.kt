@@ -49,13 +49,14 @@ val LocalGlassBoost = compositionLocalOf { 1f }
  * Implemented as a Modifier.Node: no recomposition, no state objects, nothing allocated per frame.
  * Moving (scrolling, sliding drawers) only re-draws the one bitmap patch.
  */
-fun Modifier.glass(shape: Shape, emphasis: Float = 1f, backdropFilter: ColorFilter? = null, backing: Color? = null): Modifier =
-    this.clip(shape).then(GlassElement(shape, emphasis, backdropFilter, backing))
+fun Modifier.glass(shape: Shape, emphasis: Float = 1f, backdropFilter: ColorFilter? = null, backing: Color? = null, classic: Boolean = false): Modifier =
+    this.clip(shape).then(GlassElement(shape, emphasis, backdropFilter, backing, classic))
 
-private data class GlassElement(val shape: Shape, val emphasis: Float, val backdropFilter: ColorFilter?, val backing: Color?) : ModifierNodeElement<GlassNode>() {
-    override fun create() = GlassNode(shape, emphasis, backdropFilter, backing)
+private data class GlassElement(val shape: Shape, val emphasis: Float, val backdropFilter: ColorFilter?, val backing: Color?, val classic: Boolean) : ModifierNodeElement<GlassNode>() {
+    override fun create() = GlassNode(shape, emphasis, backdropFilter, backing, classic)
     override fun update(node: GlassNode) {
-        if (node.shape != shape || node.emphasis != emphasis || node.backdropFilter != backdropFilter || node.backing != backing) {
+        if (node.shape != shape || node.emphasis != emphasis || node.backdropFilter != backdropFilter || node.backing != backing || node.classic != classic) {
+            node.classic = classic
             node.shape = shape
             node.emphasis = emphasis
             node.backdropFilter = backdropFilter
@@ -66,7 +67,7 @@ private data class GlassElement(val shape: Shape, val emphasis: Float, val backd
     }
 }
 
-private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilter: ColorFilter?, var backing: Color?) :
+private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilter: ColorFilter?, var backing: Color?, var classic: Boolean) :
     Modifier.Node(), DrawModifierNode, GlobalPositionAwareModifierNode, CompositionLocalConsumerModifierNode {
 
     private var originX = 0f
@@ -77,6 +78,9 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
     private var sheen: Brush? = null
     private var edge: Brush? = null
     private var edgePx = 1f
+    private var frostKey: Any? = null
+    private var frostTint = Color.Transparent
+    private var frostAmount = 0.5f
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         val p = coordinates.positionInWindow()
@@ -108,6 +112,30 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
                 1f to palette.glassEdge.copy(alpha = palette.glassEdge.alpha * 0.25f * emphasis),
             )
             edgePx = 0.8.dp.toPx() * 2f // stroke is centered on the clipped edge: half of it shows
+        }
+        // The shared frosted material (Android 13+): same blur, light and grain as every other pane.
+        if (backdrop != null && !classic && backdropFilter == null) {
+            val o = outline
+            val radii = when (o) {
+                is androidx.compose.ui.graphics.Outline.Rounded -> o.roundRect.topLeftCornerRadius.x to o.roundRect.bottomLeftCornerRadius.x
+                is androidx.compose.ui.graphics.Outline.Rectangle -> 0f to 0f
+                else -> null
+            }
+            if (radii != null) {
+                val spec = currentValueOf(LocalGlassSpec)
+                val bucket = listOf((originX / 24f).toInt(), (originY / 24f).toInt(), size, backdrop, spec, palette, emphasis, backing)
+                if (bucket != frostKey) {
+                    frostKey = bucket
+                    val t = backing ?: palette.glassTint
+                    val tl = 0.2126f * t.red + 0.7152f * t.green + 0.0722f * t.blue
+                    frostTint = t.copy(alpha = 1f)
+                    frostAmount = autoTint(spec, palette.isLight, tl, FrostProgram.behind(backdrop, originX, originY, size.width, size.height), emphasis * boost)
+                }
+                if (drawFrost(backdrop, spec, originX, originY, radii.first, radii.second, frostTint, frostAmount, palette.isLight)) {
+                    drawContent()
+                    return
+                }
+            }
         }
         if (backdrop != null) {
             val sx = backdrop.blur.width.toFloat() / backdrop.screenWidth

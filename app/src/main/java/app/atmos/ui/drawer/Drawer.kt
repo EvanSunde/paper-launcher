@@ -95,6 +95,7 @@ import app.atmos.data.DrawerTintMode
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.OkLch
 import app.atmos.ui.glass.LocalBackdrop
+import app.atmos.ui.glass.drawFrost
 import app.atmos.ui.glass.Backdrop
 import kotlinx.coroutines.delay
 import androidx.compose.ui.draw.clip
@@ -257,16 +258,24 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                     .offset { if (drawerProgress() > 0f) IntOffset.Zero else IntOffset(0, 100_000) }
                     .graphicsLayer {
                         val p = drawerProgress()
-                        val zoom = 0.985f + 0.015f * p
-                        translationY = (1f - p) * controller.drawerTravelPx
-                        scaleX = zoom
-                        scaleY = zoom
-                        transformOrigin = TransformOrigin(0.5f, 0f)
-                        alpha = (p * (2f - p)).coerceIn(0f, 1f)
+                        val stretch = controller.drawerStretch
+                        if (stretch > 0f) {
+                            // Past open: the pane stretches up from the bottom and settles back, like liquid.
+                            translationY = 0f; scaleX = 1f
+                            scaleY = 1f + stretch * 0.2f
+                            transformOrigin = TransformOrigin(0.5f, 1f)
+                        } else {
+                            // Rises from the bottom edge with the finger; a slight scale gives it weight.
+                            val zoom = 0.97f + 0.03f * p
+                            translationY = (1f - p) * controller.drawerTravelPx
+                            scaleX = zoom; scaleY = zoom
+                            transformOrigin = TransformOrigin(0.5f, 0f)
+                        }
+                        alpha = (p * 5f).coerceIn(0f, 1f)
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                     .clip(shape)
-                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress) { controller.drawerTravelPx }
+                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec) { controller.drawerTravelPx }
                     .then(if (openForAccessibility) Modifier else Modifier.semantics { hideFromAccessibility() })
                     .testTag("paper-drawer")
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
@@ -338,7 +347,12 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                     val sections = remember(entries) {
                         entries.withIndex().mapNotNull { (index, cell) -> (cell as? Cell.Header)?.let { it.letter to index } }.toMap()
                     }
-                    Box(Modifier.weight(1f)) {
+                    Box(Modifier.weight(1f).graphicsLayer {
+                        // The apps trail the pane slightly and arrive last: one fluid motion, not a slab.
+                        val p = drawerProgress()
+                        translationY = (1f - p) * (1f - p) * 64.dp.toPx()
+                        alpha = ((p - 0.12f) / 0.45f).coerceIn(0f, 1f)
+                    }) {
                         val badge = { a: AppEntry -> a.packageName in badges }
                         val isNew = { a: AppEntry -> a.firstInstallTime > newCutoff }
                         if (settings.drawerList) {
@@ -513,6 +527,7 @@ private fun Modifier.drawerVeil(
     shape: Shape,
     reactive: Boolean,
     progress: () -> Float,
+    spec: app.atmos.ui.glass.GlassSpec = app.atmos.ui.glass.GlassSpec(),
     travel: () -> Float,
 ): Modifier = drawWithCache {
     fun surface(c: Color) = c.copy(alpha = when {
@@ -537,7 +552,20 @@ private fun Modifier.drawerVeil(
         0.67f to appearance.palette.onGlass.copy(alpha = if (reactive) 0.08f else 0.02f),
     )
     val stroke = Stroke(1.3.dp.toPx())
+    val behind = backdrop?.let { app.atmos.ui.glass.FrostProgram.behind(it, 0f, 0f, it.screenWidth.toFloat(), it.screenHeight.toFloat()) }
+    val tintColor = appearance.middle.copy(alpha = 1f)
+    val tintLuma = 0.2126f * tintColor.red + 0.7152f * tintColor.green + 0.0722f * tintColor.blue
+    val radius = 28.dp.toPx()
     onDrawWithContent {
+        // The shared frosted material: the same blur, light and grain as the Station, dock and cards.
+        if (backdrop != null && reactive && behind != null) {
+            val p = progress().coerceIn(0f, 1f)
+            val amount = app.atmos.ui.glass.autoTint(spec, appearance.palette.isLight, tintLuma, behind, 1.15f)
+            if (drawFrost(backdrop, spec, 0f, (1f - p) * travel(), radius, 0f, tintColor, amount, appearance.palette.isLight)) {
+                drawContent()
+                return@onDrawWithContent
+            }
+        }
         if (backdrop != null) {
             val rise = travel()
             // Counter-translate the cached wallpaper under the moving panel. The glass travels,

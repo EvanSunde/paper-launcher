@@ -30,7 +30,7 @@ class AtmosApp : Application() {
     val settings by lazy { SettingsStore(this) }
     val palette by lazy { PaletteEngine(this, scope).also { it.start() } }
     val apps by lazy { AppRepository(this, scope).also { it.start() } }
-    val icons by lazy { IconCache(this, apps) }
+    val icons by lazy { IconCache(this, apps) { settings.settings.value.iconPack } }
     val usage by lazy { UsageModel(this, scope) }
     val status by lazy { StatusMonitor(this) }
     val wallpapers by lazy { WallpaperRepo(this, scope) }

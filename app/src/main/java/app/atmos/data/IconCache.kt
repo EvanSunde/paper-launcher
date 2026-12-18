@@ -33,19 +33,25 @@ class AppIcon(
  * Renders icons once per size and keeps them in a memory-bounded cache (about 12 MB).
  * Line masks are ALPHA_8 bitmaps: a quarter of the memory of a color icon.
  */
-class IconCache(private val context: Context, private val repo: AppRepository) {
+class IconCache(private val context: Context, private val repo: AppRepository, private val pack: () -> String = { "" }) {
+    val packs by lazy { IconPacks(context) }
+
+    /** Forget rendered icons, e.g. after the icon pack changes. */
+    fun clear() = cache.evictAll()
+
     private val cache = object : LruCache<String, AppIcon>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: AppIcon): Int =
             value.full.width * value.full.height * 4 + (value.line?.let { it.width * it.height } ?: 0) + (value.halo?.let { it.width * it.height } ?: 0)
     }
 
     @androidx.annotation.VisibleForTesting
-    fun prime(key: String, sizePx: Int, icon: AppIcon) { cache.put("$key@$sizePx", icon) }
+    fun prime(key: String, sizePx: Int, icon: AppIcon) { cache.put("$key@$sizePx@${pack()}", icon) }
 
-    fun peek(key: String, sizePx: Int): AppIcon? = cache.get("$key@$sizePx")
+    fun peek(key: String, sizePx: Int): AppIcon? = cache.get("$key@$sizePx@${pack()}")
 
     suspend fun get(app: AppEntry, sizePx: Int): AppIcon? {
-        val cacheKey = "${app.key}@$sizePx"
+        val packName = pack()
+        val cacheKey = "${app.key}@$sizePx@$packName"
         cache.get(cacheKey)?.let { return it }
         return withContext(Dispatchers.Default) {
             val info = repo.info(app.key) ?: return@withContext null
@@ -53,8 +59,11 @@ class IconCache(private val context: Context, private val repo: AppRepository) {
             val drawable = runCatching {
                 if (app.isWork) info.getBadgedIcon(density) else info.getIcon(density)
             }.getOrNull() ?: return@withContext null
-            val full = render(drawable, sizePx)
-            val (line, native) = lineMask(drawable, sizePx)
+            // An icon pack's icon, if the chosen pack has one for this app.
+            val packed = if (packName.isNotBlank() && !app.isWork) runCatching { packs.drawable(packName, app.component, density) }.getOrNull() else null
+            val full = render(packed ?: drawable, sizePx)
+            val (line, native) = if (packed != null && packs.isLinePack(packName)) packMask(packed, sizePx) to true
+                else lineMask(drawable, sizePx)
             val icon = AppIcon(full.asImageBitmap(), line?.asImageBitmap(), native, brandColor(full), halo(line ?: full))
             cache.put(cacheKey, icon)
             icon
@@ -84,6 +93,16 @@ class IconCache(private val context: Context, private val repo: AppRepository) {
         val mask = layerMask(fg, size)
         // A foreground covering most of the safe zone is a picture, not a logo: a silhouette would be a blob.
         return if (coverage(mask) < 0.55f) mask to false else null to false
+    }
+
+    /** A line pack's drawing as an alpha mask: its strokes become Paper's tinted, glowing symbol. */
+    private fun packMask(d: Drawable, size: Int): Bitmap {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ALPHA_8)
+        val c = Canvas(bmp)
+        val inset = (size * 0.06f).toInt()
+        d.setBounds(inset, inset, size - inset, size - inset)
+        d.draw(c)
+        return bmp
     }
 
     /** Adaptive layers are 108 dp with a 72 dp visible area: draw at 150% so the visible part fills the bitmap. */

@@ -222,8 +222,12 @@ fun GlideMenuOverlay(state: GlideMenuState, wallpaper: AtmosPalette) {
     val backdropFilter = remember {
         ColorFilter.colorMatrix(ColorMatrix().apply { setToSaturation(POPUP_BACKDROP_CHROMA) })
     }
-    val palette = material.palette
-    val danger = material.danger
+    // Match wallpaper (the default) is the original menu: the full-colour wallpaper glass and the
+    // launcher palette, with no grey backing behind labels. Light/Dark keep the contrast-managed tone.
+    val original = settings.menuSurfaceTone == app.atmos.data.SurfaceTone.Wallpaper
+    val palette = if (original) LocalPalette.current else material.palette
+    val danger = if (original) Color(0xFFFF7A7A) else material.danger
+    val labelBacking = if (original) Color.Transparent else material.labelBacking
     val origin = remember { floatArrayOf(0.5f, 0f) }
     // Dwell: pausing on an item with a second level opens it, so gliding never has to lift.
     LaunchedEffect(state.highlighted, state.page) {
@@ -233,7 +237,7 @@ fun GlideMenuOverlay(state: GlideMenuState, wallpaper: AtmosPalette) {
     }
     val margin = with(LocalDensity.current) { 12.dp.roundToPx() }
 
-    CompositionLocalProvider(LocalPalette provides palette, LocalLabelBacking provides material.labelBacking) {
+    CompositionLocalProvider(LocalPalette provides palette, LocalLabelBacking provides labelBacking) {
     Box(
         Modifier
             .fillMaxSize()
@@ -269,7 +273,7 @@ fun GlideMenuOverlay(state: GlideMenuState, wallpaper: AtmosPalette) {
                             transformOrigin = TransformOrigin(origin[0], origin[1])
                         }
                         .onGloballyPositioned { state.panel = it.boundsInRoot() }
-                        .glass(RoundedCornerShape(26.dp), emphasis = 1.7f, backdropFilter = backdropFilter)
+                        .glass(RoundedCornerShape(26.dp), emphasis = 1.7f, backdropFilter = if (original) null else backdropFilter, classic = true)
                         .padding(vertical = 8.dp),
                 ) {
                     if (req.quick.isNotEmpty() && state.pageTitle == req.title) {
@@ -329,7 +333,7 @@ private fun MenuRow(state: GlideMenuState, i: Int, item: MenuItem, danger: Color
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(androidx.compose.animation.animateColorAsState(if (hi) palette.accent.copy(alpha = 0.12f) else palette.accent.copy(alpha = 0f), spring(1f, 1400f), label = "hi").value)
+            .background(androidx.compose.animation.animateColorAsState(if (hi) palette.accent.copy(alpha = if (LocalLabelBacking.current == Color.Transparent) 0.24f else 0.12f) else palette.accent.copy(alpha = 0f), spring(1f, 1400f), label = "hi").value)
             .onGloballyPositioned { state.bounds[i] = it.boundsInRoot() }
             .padding(horizontal = 12.dp, vertical = if (item.subtitle != null) 8.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
