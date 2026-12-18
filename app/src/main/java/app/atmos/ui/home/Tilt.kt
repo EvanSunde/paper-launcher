@@ -16,6 +16,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.atmos.ui.MotionBudget
 import kotlin.math.PI
 
 /**
@@ -34,6 +35,7 @@ fun rememberTilt(enabled: Boolean): State<Offset> {
         val power = ctx.getSystemService(PowerManager::class.java)
         val rot = FloatArray(9); val angles = FloatArray(3)
         var base: FloatArray? = null
+        var filtered = Offset.Zero
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
                 SensorManager.getRotationMatrixFromVector(rot, e.values)
@@ -43,17 +45,19 @@ fun rememberTilt(enabled: Boolean): State<Offset> {
                 b[0] += (pitch - b[0]) * 0.02f; b[1] += (roll - b[1]) * 0.02f
                 val range = (PI / 9).toFloat() // 20 degrees reaches the full offset
                 val target = Offset(((roll - b[1]) / range).coerceIn(-1f, 1f), ((pitch - b[0]) / range).coerceIn(-1f, 1f))
-                tilt.value = tilt.value + (target - tilt.value) * 0.25f
+                filtered += (target - filtered) * 0.25f
+                val previous = tilt.value
+                val next = Offset(MotionBudget.axis(filtered.x, previous.x), MotionBudget.axis(filtered.y, previous.y))
+                if (next != previous) tilt.value = next
             }
             override fun onAccuracyChanged(s: Sensor?, a: Int) = Unit
         }
         fun start() { if (enabled && sensor != null && !power.isPowerSaveMode) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI) }
-        fun stop() { sm.unregisterListener(listener); tilt.value = Offset.Zero; base = null }
+        fun stop() { sm.unregisterListener(listener); tilt.value = Offset.Zero; filtered = Offset.Zero; base = null }
         val obs = LifecycleEventObserver { _, ev ->
             when (ev) { Lifecycle.Event.ON_RESUME -> start(); Lifecycle.Event.ON_PAUSE -> stop(); else -> Unit }
         }
         owner.lifecycle.addObserver(obs)
-        if (owner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) start()
         onDispose { owner.lifecycle.removeObserver(obs); stop() }
     }
     return tilt

@@ -15,8 +15,11 @@ import com.google.mlkit.vision.segmentation.subject.SubjectSegmentation
 import com.google.mlkit.vision.segmentation.subject.SubjectSegmenterOptions
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.tasks.await
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.nio.FloatBuffer
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -27,7 +30,7 @@ import kotlin.math.pow
  * and (with Google Play services) the subject mask for the depth clock and scene labels.
  * Results live in cache/scenes/<id>/ and are reused until the image changes.
  */
-class SceneAnalyzer(private val context: Context) {
+class SceneAnalyzer(private val context: Context, private val inference: Mutex = Mutex()) {
     private val root = File(context.cacheDir, "scenes")
 
     fun dir(id: String) = File(root, id)
@@ -66,7 +69,9 @@ class SceneAnalyzer(private val context: Context) {
                 lightSide = light, labels = emptyList(), aesthetic = aesthetic(bright, busy), segmented = false,
             )
         }
-        val profile = if (deep) deepAnalyze(id, bitmap, base) else base
+        val profile = if (deep) inference.withLock {
+            cached(id)?.takeIf { it.segmented } ?: deepAnalyze(id, bitmap, base)
+        } else base
         profileFile(id).writeText(profile.toJson().toString())
         profile
     }
@@ -74,29 +79,36 @@ class SceneAnalyzer(private val context: Context) {
     private suspend fun deepAnalyze(id: String, bitmap: Bitmap, base: SceneProfile): SceneProfile {
         val small = scaled(bitmap, 540)
         val labels = runCatching {
-            ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS).process(InputImage.fromBitmap(small, 0)).await()
+            ImageLabeling.getClient(ImageLabelerOptions.DEFAULT_OPTIONS).use { client ->
+                client.process(InputImage.fromBitmap(small, 0)).await()
+            }
                 .filter { it.confidence > 0.55f }.sortedByDescending { it.confidence }.take(8).map { it.text to it.confidence }
         }.onFailure { Log.w(TAG, "labeling unavailable: ${it.message}") }.getOrDefault(base.labels)
 
         // Segment at (up to) full screen width: the mask edge is what makes depth look real, and a
         // half-resolution mask upscaled 2x leaves a soft, haloed outline around the subject.
         val segInput = scaled(bitmap, 1080)
-        val seg = runCatching {
-            val client = SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
-            client.process(InputImage.fromBitmap(segInput, 0)).await().foregroundConfidenceMask
-        }.onFailure { Log.w(TAG, "segmentation unavailable: ${it.message}") }.getOrNull()
-
-        // Segmentation usually fails only while Play services is still downloading the model: retry next pass.
-        if (seg == null) return base.copy(labels = labels, segmented = false)
-        seg.rewind()
-        val sw = segInput.width; val sh = segInput.height
-        val conf = FloatArray(sw * sh) { seg.get() }
-        return fromConfidence(id, bitmap, base.copy(labels = labels), conf, sw, sh)
+        val client = runCatching {
+            SubjectSegmentation.getClient(SubjectSegmenterOptions.Builder().enableForegroundConfidenceMask().build())
+        }.getOrElse {
+            Log.w(TAG, "segmentation unavailable: ${it.message}")
+            return base.copy(labels = labels, segmented = false)
+        }
+        return client.use {
+            val seg = runCatching {
+                client.process(InputImage.fromBitmap(segInput, 0)).await().foregroundConfidenceMask
+            }.onFailure { Log.w(TAG, "segmentation unavailable: ${it.message}") }.getOrNull()
+            if (seg == null) return@use base.copy(labels = labels, segmented = false)
+            // Consume the confidence buffer directly while the client owns it.
+            fromConfidence(id, bitmap, base.copy(labels = labels), seg, segInput.width, segInput.height)
+        }
     }
 
     /** Turns a subject-confidence map (at [sw] x [sh]) into the depth layer, subject grid and box. */
-    fun fromConfidence(id: String, bitmap: Bitmap, base: SceneProfile, conf: FloatArray, sw: Int, sh: Int): SceneProfile {
-        val mask = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+    fun fromConfidence(id: String, bitmap: Bitmap, base: SceneProfile, conf: FloatArray, sw: Int, sh: Int): SceneProfile =
+        fromConfidence(id, bitmap, base, FloatBuffer.wrap(conf), sw, sh)
+
+    private fun fromConfidence(id: String, bitmap: Bitmap, base: SceneProfile, conf: FloatBuffer, sw: Int, sh: Int): SceneProfile {
         val cells = FloatArray(SceneProfile.COLS * SceneProfile.ROWS)
         val cellCounts = IntArray(cells.size)
         val fine = FloatArray(SceneProfile.FINE_COLS * SceneProfile.FINE_ROWS)
@@ -113,8 +125,6 @@ class SceneAnalyzer(private val context: Context) {
             fine[f] += a; fineCounts[f]++
             if (a > 0.5f) { minX = min(minX, x); minY = min(minY, y); maxX = max(maxX, x); maxY = max(maxY, y) }
         }
-        // The cut-out uses the raw confidence (upscaled, then sharpened at full resolution, see saveCutout).
-        mask.setPixels(IntArray(sw * sh) { i -> ((conf[i].coerceIn(0f, 1f) * 255).toInt() shl 24) or 0xFFFFFF }, 0, sw, 0, 0, sw, sh)
         for (i in cells.indices) cells[i] = if (cellCounts[i] == 0) 0f else cells[i] / cellCounts[i]
         for (i in fine.indices) fine[i] = if (fineCounts[i] == 0) 0f else fine[i] / fineCounts[i]
         val coverage = cells.average()
@@ -123,7 +133,22 @@ class SceneAnalyzer(private val context: Context) {
             val s = bitmap.width.toFloat() / sw
             Rect((minX * s).toInt(), (minY * s).toInt(), ((maxX + 1) * s).toInt().coerceAtMost(bitmap.width), ((maxY + 1) * s).toInt().coerceAtMost(bitmap.height))
         }
-        if (box != null) saveDepthLayers(id, bitmap, mask, box) else { cutoutFile(id).delete(); plateFile(id).delete() }
+        if (box != null) {
+            val mask = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888)
+            try {
+                val row = IntArray(sw)
+                for (y in 0 until sh) {
+                    for (x in row.indices) row[x] = ((conf[y * sw + x].coerceIn(0f, 1f) * 255).toInt() shl 24) or 0xFFFFFF
+                    mask.setPixels(row, 0, sw, 0, y, sw, 1)
+                }
+                saveDepthLayers(id, bitmap, mask, box)
+            } finally {
+                mask.recycle()
+            }
+        } else {
+            cutoutFile(id).delete()
+            plateFile(id).delete()
+        }
         val profile = base.copy(subject = cells, subjectFine = fine, subjectBox = box, segmented = true)
         runCatching { File(dir(id), "profile.json").writeText(profile.toJson().toString()) }
         return profile
@@ -144,34 +169,53 @@ class SceneAnalyzer(private val context: Context) {
         val sx = confMask.width.toFloat() / full.width
         val src = Rect((region.left * sx).toInt(), (region.top * sx).toInt(), (region.right * sx).toInt().coerceAtMost(confMask.width), (region.bottom * sx).toInt().coerceAtMost(confMask.height))
         val up = Bitmap.createBitmap(rw, rh, Bitmap.Config.ARGB_8888)
-        Canvas(up).drawBitmap(confMask, src, Rect(0, 0, rw, rh), Paint(Paint.FILTER_BITMAP_FLAG))
-        val conf = IntArray(rw * rh).also { up.getPixels(it, 0, rw, 0, 0, rw, rh) }
-        up.recycle()
-        val orig = IntArray(rw * rh).also { full.getPixels(it, 0, rw, region.left, region.top, rw, rh) }
+        try {
+            Canvas(up).drawBitmap(confMask, src, Rect(0, 0, rw, rh), Paint(Paint.FILTER_BITMAP_FLAG))
+            writeLayers(id, full, box, region, up)
+        } finally {
+            up.recycle()
+        }
+    }
 
-        // Cut-out: the box part of the region.
+    private fun writeLayers(id: String, full: Bitmap, box: Rect, region: Rect, up: Bitmap) {
+        val rw = region.width(); val rh = region.height()
+        // Work one row at a time. Only the output and the upsampled mask need full resolution.
+        val alpha = IntArray(rw)
+        val pixels = IntArray(rw)
         val bw = box.width(); val bh = box.height()
         val ox = box.left - region.left; val oy = box.top - region.top
-        val cut = IntArray(bw * bh)
-        for (y in 0 until bh) for (x in 0 until bw) {
-            val i = (y + oy) * rw + (x + ox)
-            val c = (conf[i] ushr 24) / 255f
-            val t = ((c - 0.47f) / 0.16f).coerceIn(0f, 1f)
-            val a = (t * t * (3f - 2f * t) * 255f).toInt()
-            cut[y * bw + x] = (a shl 24) or (orig[i] and 0x00FFFFFF)
-        }
-        Bitmap.createBitmap(cut, bw, bh, Bitmap.Config.ARGB_8888).also { b ->
-            cutoutFile(id).outputStream().use { b.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, it) }
-            b.recycle()
+        val cut = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+        try {
+            for (y in 0 until bh) {
+                up.getPixels(alpha, 0, bw, ox, oy + y, bw, 1)
+                full.getPixels(pixels, 0, bw, box.left, box.top + y, bw, 1)
+                for (x in 0 until bw) {
+                    val c = (alpha[x] ushr 24) / 255f
+                    val t = ((c - 0.47f) / 0.16f).coerceIn(0f, 1f)
+                    val a = (t * t * (3f - 2f * t) * 255f).toInt()
+                    pixels[x] = (a shl 24) or (pixels[x] and 0x00FFFFFF)
+                }
+                cut.setPixels(pixels, 0, bw, 0, y, bw, 1)
+            }
+            cutoutFile(id).outputStream().use { cut.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, it) }
+        } finally {
+            cut.recycle()
         }
 
-        // Plate: fill the subject (slightly dilated) from the surrounding background at 1/4 resolution.
+        // Plate: sample directly into a quarter-resolution buffer for inpainting.
         val q = 4
         val qw = max(1, rw / q); val qh = max(1, rh / q)
-        val qOrig = Bitmap.createScaledBitmap(Bitmap.createBitmap(orig, rw, rh, Bitmap.Config.ARGB_8888), qw, qh, true)
-        val qPx = IntArray(qw * qh).also { qOrig.getPixels(it, 0, qw, 0, 0, qw, qh) }
-        val qConf = Bitmap.createScaledBitmap(Bitmap.createBitmap(conf, rw, rh, Bitmap.Config.ARGB_8888), qw, qh, true)
-        val qc = IntArray(qw * qh).also { qConf.getPixels(it, 0, qw, 0, 0, qw, qh) }
+        fun sample(source: Bitmap, area: Rect): IntArray {
+            val small = Bitmap.createBitmap(qw, qh, Bitmap.Config.ARGB_8888)
+            try {
+                Canvas(small).drawBitmap(source, area, Rect(0, 0, qw, qh), Paint(Paint.FILTER_BITMAP_FLAG))
+                return IntArray(qw * qh).also { small.getPixels(it, 0, qw, 0, 0, qw, qh) }
+            } finally {
+                small.recycle()
+            }
+        }
+        val qPx = sample(full, region)
+        val qc = sample(up, Rect(0, 0, rw, rh))
         val hole = BooleanArray(qw * qh) { (qc[it] ushr 24) > 40 }
         // Dilate by one quarter-pixel so the subject's soft edge is filled too.
         val holeD = BooleanArray(hole.size) { i ->
@@ -179,20 +223,21 @@ class SceneAnalyzer(private val context: Context) {
             hole[i] || (x > 0 && hole[i - 1]) || (x < qw - 1 && hole[i + 1]) || (y > 0 && hole[i - qw]) || (y < qh - 1 && hole[i + qw])
         }
         val filled = pullPush(qPx, holeD, qw, qh)
-        val plate = IntArray(rw * rh)
-        for (y in 0 until rh) for (x in 0 until rw) {
-            val i = y * rw + x
-            val c = (conf[i] ushr 24) / 255f
-            val t = ((c - 0.12f) / 0.25f).coerceIn(0f, 1f)
-            val h = t * t * (3f - 2f * t)
-            val f = sampleBilinear(filled, qw, qh, (x + 0.5f) / q - 0.5f, (y + 0.5f) / q - 0.5f)
-            plate[i] = if (h <= 0f) orig[i] else mix(orig[i], f, h)
+        // Overwrite each consumed mask row with the finished plate.
+        for (y in 0 until rh) {
+            up.getPixels(alpha, 0, rw, 0, y, rw, 1)
+            full.getPixels(pixels, 0, rw, region.left, region.top + y, rw, 1)
+            for (x in 0 until rw) {
+                val c = (alpha[x] ushr 24) / 255f
+                if (c <= 0.12f) continue
+                val t = ((c - 0.12f) / 0.25f).coerceIn(0f, 1f)
+                val h = t * t * (3f - 2f * t)
+                val f = sampleBilinear(filled, qw, qh, (x + 0.5f) / q - 0.5f, (y + 0.5f) / q - 0.5f)
+                pixels[x] = mix(pixels[x], f, h)
+            }
+            up.setPixels(pixels, 0, rw, 0, y, rw, 1)
         }
-        Bitmap.createBitmap(plate, rw, rh, Bitmap.Config.ARGB_8888).also { b ->
-            plateFile(id).outputStream().use { b.compress(Bitmap.CompressFormat.WEBP_LOSSY, 92, it) }
-            b.recycle()
-        }
-        qOrig.recycle(); qConf.recycle()
+        plateFile(id).outputStream().use { up.compress(Bitmap.CompressFormat.WEBP_LOSSY, 92, it) }
     }
 
     /** Pull-push inpainting: holes take the weighted average of ever coarser neighbourhoods. */

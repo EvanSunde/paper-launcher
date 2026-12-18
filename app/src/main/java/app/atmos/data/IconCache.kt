@@ -38,6 +38,7 @@ class IconCache(private val context: Context, private val repo: AppRepository, p
 
     /** Forget rendered icons, e.g. after the icon pack changes. */
     fun clear() = cache.evictAll()
+    fun trimMemory() = cache.trimToSize(cache.maxSize() / 2)
 
     private val cache = object : LruCache<String, AppIcon>(12 * 1024 * 1024) {
         override fun sizeOf(key: String, value: AppIcon): Int =

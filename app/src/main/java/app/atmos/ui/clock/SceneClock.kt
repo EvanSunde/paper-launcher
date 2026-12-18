@@ -1,5 +1,10 @@
 package app.atmos.ui.clock
 
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.snapshotFlow
+import app.atmos.ui.MotionBudget
+import kotlinx.coroutines.flow.first
+
 import android.graphics.BitmapShader
 import android.graphics.RuntimeShader
 import android.graphics.Shader
@@ -200,18 +205,24 @@ fun SceneClock(
     val lifecycle = androidx.lifecycle.compose.LocalLifecycleOwner.current.lifecycle
     val resumed by lifecycle.currentStateFlow.collectAsState()
     val running = resumed.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)
+    val isActive by rememberUpdatedState(active)
     LaunchedEffect(face, revealKey, lowPower, waterMotion, launcherMotion, waterFlow, waterReacts, running) {
         if (face != ClockFace.Water || waterMotion == 0f || lowPower || launcherMotion <= 0f || !running) return@LaunchedEffect
-        val start = withFrameNanos { it }
-        var last = start
+        var last = withFrameNanos { it }
         var lastTilt = tilt()
-        while (true) {
+        var t = 0f
+        slosh = 0f
+        while (waterFlow || t < 5f) {
+            if (!isActive()) {
+                snapshotFlow { isActive() }.first { it }
+                last = withFrameNanos { it }
+                lastTilt = tilt()
+            }
+            kotlinx.coroutines.delay(MotionBudget.waterDelayMs(t, slosh))
             val tick = withFrameNanos { it }
-            val t = (tick - start) / 1e9f
-            if (!waterFlow && t >= 5f) break
-            if (!active()) { kotlinx.coroutines.delay(250); last = withFrameNanos { it }; continue }
             val dt = ((tick - last) / 1e9f).coerceIn(0f, 0.1f)
             last = tick
+            t += dt
             // Moving the phone stirs the surface; it settles again within a couple of seconds.
             if (waterReacts) {
                 val now = tilt()
@@ -246,13 +257,14 @@ fun SceneClock(
     val glowFace = face == ClockFace.Glass || face == ClockFace.Water
     val vibAmount = if (glowFace) glassVibrancy.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f else 0f
     val glowAmount = if (glowFace && !lowPower) glassGlow.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f else 0f
-    var glowBuilt by remember { mutableStateOf<Pair<DigitAtlas, GlowAtlas>?>(null) }
-    LaunchedEffect(atlas, glowAmount > 0f) {
-        if (glowAmount <= 0f || GlowAtlas.cached(atlas) != null) return@LaunchedEffect
-        val built = runCatching { withContext(Dispatchers.Default) { GlowAtlas.of(atlas) } }.getOrNull() ?: return@LaunchedEffect
-        glowBuilt = atlas to built
+    var glowMasks by remember(atlas, glowAmount > 0f) {
+        mutableStateOf(if (glowAmount > 0f) GlowAtlas.cached(atlas) else null)
     }
-    val glowMasks = if (glowAmount > 0f) glowBuilt?.takeIf { it.first === atlas }?.second ?: GlowAtlas.cached(atlas) else null
+    LaunchedEffect(atlas, glowAmount > 0f) {
+        if (glowAmount <= 0f || glowMasks != null) return@LaunchedEffect
+        val built = runCatching { withContext(Dispatchers.Default) { GlowAtlas.of(atlas) } }.getOrNull() ?: return@LaunchedEffect
+        glowMasks = built
+    }
     val caustics = remember(face, glowAmount > 0f) {
         if (face == ClockFace.Water && glowAmount > 0f && Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(CAUSTIC_AGSL) }.getOrNull() else null
     }

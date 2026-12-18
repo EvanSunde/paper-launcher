@@ -59,7 +59,21 @@ class DigitAtlas(
 
     companion object {
         const val CHARS = "0123456789:"
-        private val cache = LruCache<String, DigitAtlas>(6)
+        // A large clock can cost several MiB per size. Budget pixels, not font variations.
+        private val cache = object : LruCache<String, DigitAtlas>(8 * 1024 * 1024) {
+            override fun sizeOf(key: String, value: DigitAtlas): Int =
+                listOf(value.fill, value.line, value.soft).sumOf { layer ->
+                    layer.values.sumOf { it.image.asAndroidBitmap().allocationByteCount }
+                }
+        }
+
+        internal fun trimMemory() {
+            cache.evictAll()
+            faces.evictAll()
+            planningGlyphs.evictAll()
+            GlowAtlas.trimMemory()
+        }
+
         @Volatile private var fontFile: File? = null
 
         fun cached(spec: FontSpec, sizePx: Float): DigitAtlas? = cache.get(key(spec, sizePx))
@@ -69,7 +83,7 @@ class DigitAtlas(
         /** Builds (or returns) the atlas. Call off the main thread: ~10–30 ms for a large face. */
         fun get(context: Context, spec: FontSpec, sizePx: Float): DigitAtlas {
             cache.get(key(spec, sizePx))?.let { return it }
-            val tf = typeface(context, spec)
+            val tf = cachedFace(context, spec)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = tf; textSize = sizePx; color = android.graphics.Color.WHITE }
             val stroke = Paint(paint).apply { style = Paint.Style.STROKE; strokeWidth = max(1.5f, sizePx * spec.stroke); strokeJoin = Paint.Join.ROUND }
             val pad = (sizePx * 0.14f).toInt().coerceAtLeast(6)
@@ -106,7 +120,7 @@ class DigitAtlas(
 
         fun planningGlyphs(context: Context, spec: FontSpec): List<FloatArray> {
             planningGlyphs.get(spec)?.let { return it }
-            val font = synchronized(faces) { faces.getOrPut(spec.variation()) { typeface(context, spec) } }
+            val font = cachedFace(context, spec)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 typeface = font
                 textSize = 44f
@@ -145,14 +159,19 @@ class DigitAtlas(
             return result
         }
 
-        private val faces = HashMap<String, Typeface>()
+        private val faces = LruCache<String, Typeface>(24)
+
+        private fun cachedFace(context: Context, spec: FontSpec): Typeface = synchronized(faces) {
+            val key = spec.variation()
+            faces.get(key) ?: typeface(context, spec).also { faces.put(key, it) }
+        }
 
         /**
          * Width of [text] and the digits' cap height, in px, for this font and size, without rendering
          * anything: used to plan where the clock goes before it is drawn.
          */
         fun measure(context: Context, spec: FontSpec, sizePx: Float, text: String): Pair<Float, Float> {
-            val tf = synchronized(faces) { faces.getOrPut(spec.variation()) { typeface(context, spec) } }
+            val tf = cachedFace(context, spec)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { typeface = tf; textSize = sizePx }
             val b = Rect().also { paint.getTextBounds("0", 0, 1, it) }
             return paint.measureText(text) to (-b.top).toFloat()
@@ -160,7 +179,7 @@ class DigitAtlas(
 
         /** Envelope for any time, including the widest digit and cap-height combination. */
         fun clockEnvelope(context: Context, spec: FontSpec, sizePx: Float, digits: Int, separator: Boolean): Pair<Float, Float> {
-            val tf = synchronized(faces) { faces.getOrPut(spec.variation()) { typeface(context, spec) } }
+            val tf = cachedFace(context, spec)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = tf; textSize = sizePx }
             val b = Rect()
             var width = 0f

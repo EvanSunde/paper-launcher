@@ -105,6 +105,21 @@ class ClockGlowTest {
         assertTrue(px.any { (it ushr 24) > 40 })
     }
 
+    @Test fun trimDropsCachedMasksWithoutRecyclingTheActiveClock() {
+        val spec = FontSpec(720, 100f)
+        val atlas = DigitAtlas.get(RuntimeEnvironment.getApplication(), spec, 120f)
+        val glow = GlowAtlas.of(atlas)
+        assertSame(atlas, DigitAtlas.cached(spec, 120f))
+        assertSame(glow, GlowAtlas.cached(atlas))
+        DigitAtlas.trimMemory()
+        assertEquals(null, DigitAtlas.cached(spec, 120f))
+        assertEquals(null, GlowAtlas.cached(atlas))
+        val image = glow.inner.getValue('8').image
+        val pixels = IntArray(image.width * image.height)
+        image.readPixels(pixels)
+        assertTrue(pixels.any { (it ushr 24) > 40 })
+    }
+
     @Test fun vibrancyAndGlowPersistAtTheEnd() {
         val ctx = RuntimeEnvironment.getApplication()
         val store = SettingsStore(ctx)

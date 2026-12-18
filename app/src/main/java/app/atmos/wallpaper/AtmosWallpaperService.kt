@@ -47,7 +47,7 @@ class AtmosWallpaperService : WallpaperService() {
 
         // Depth reveal: the scene settles from a slight zoom, in lock-step with the launcher (see DepthReveal).
         private var zoom = 1f
-        private var lastFrame = 0L
+        private var surfaceReady = false
         private var animating = false
 
         private val receiver = object : BroadcastReceiver() {
@@ -69,8 +69,12 @@ class AtmosWallpaperService : WallpaperService() {
             scope.launch {
                 repo.scene.collectLatest { s ->
                     val b = s?.bitmap ?: return@collectLatest
-                    if (shown == null || !visible) { shown = b; incoming = null; draw() }
-                    else if (b !== shown) { incoming = b; fadeStart = 0L; startFrames() }
+                    if (shown == null || !visible || !surfaceReady) {
+                        shown = b
+                        incoming = null
+                        if (visible && surfaceReady) draw()
+                    }
+                    else if (b !== (incoming ?: shown)) { incoming = b; fadeStart = 0L; startFrames() }
                 }
             }
             scope.launch { DepthReveal.start.collect { if (it != 0L && !isPreview) startFrames() } }
@@ -81,7 +85,7 @@ class AtmosWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             scope.cancel()
-            Choreographer.getInstance().removeFrameCallback(this)
+            stopFrames()
             if (!isPreview) runCatching { applicationContext.unregisterReceiver(receiver) }
             super.onDestroy()
         }
@@ -90,34 +94,65 @@ class AtmosWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(v: Boolean) {
             visible = v
-            if (v) {
-                incoming?.let { shown = it; incoming = null }
-                draw()
-            }
+            if (v) refresh() else stopFrames()
+        }
+
+        override fun onSurfaceCreated(holder: SurfaceHolder) {
+            super.onSurfaceCreated(holder)
+            surfaceReady = true
+        }
+
+        override fun onSurfaceDestroyed(holder: SurfaceHolder) {
+            surfaceReady = false
+            stopFrames()
+            super.onSurfaceDestroyed(holder)
+        }
+
+        private fun refresh() {
+            if (!visible || !surfaceReady) return
+            zoom = if (isPreview) 1f else DepthReveal.zoom(DepthReveal.progress())
+            draw()
+            if (zoom != 1f) startFrames()
+        }
+
+        private fun stopFrames() {
+            Choreographer.getInstance().removeFrameCallback(this)
+            animating = false
+            incoming?.let { shown = it }
+            incoming = null
+            fadeStart = 0L
+            zoom = 1f
         }
 
         override fun onSurfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
-            super.onSurfaceChanged(holder, format, width, height); draw()
+            super.onSurfaceChanged(holder, format, width, height); refresh()
         }
 
         override fun onSurfaceRedrawNeeded(holder: SurfaceHolder) { draw() }
 
         private fun startFrames() {
-            if (animating) return
-            animating = true; lastFrame = 0L
+            if (animating || !visible || !surfaceReady) return
+            animating = true
             Choreographer.getInstance().postFrameCallback(this)
         }
 
         override fun doFrame(frameTimeNanos: Long) {
-            lastFrame = frameTimeNanos
+            if (!animating || !visible || !surfaceReady) return
             zoom = if (isPreview) 1f else DepthReveal.zoom(DepthReveal.progress())
             if (fadeStart == 0L && incoming != null) fadeStart = frameTimeNanos
+            // End the fade even when the system temporarily cannot provide a canvas.
+            if (incoming != null && frameTimeNanos - fadeStart >= 700_000_000L) {
+                shown = incoming
+                incoming = null
+                fadeStart = 0L
+            }
             draw(frameTimeNanos)
-            val zoomDone = zoom == 1f
-            if (zoomDone && incoming == null) { animating = false; draw() } else Choreographer.getInstance().postFrameCallback(this)
+            animating = zoom != 1f || incoming != null
+            if (animating) Choreographer.getInstance().postFrameCallback(this)
         }
 
-        private fun draw(frameTimeNanos: Long = 0L) {
+        private fun draw(frameTimeNanos: Long = System.nanoTime()) {
+            if (!surfaceReady) return
             val holder = surfaceHolder ?: return
             val canvas: Canvas = runCatching { holder.lockHardwareCanvas() }.getOrNull() ?: return
             try {
@@ -129,7 +164,6 @@ class AtmosWallpaperService : WallpaperService() {
                     val t = ((frameTimeNanos - fadeStart) / 700_000_000f).coerceIn(0f, 1f)
                     val e = t * t * (3 - 2 * t)
                     drawCover(canvas, inc, w, h, (e * 255).toInt())
-                    if (t >= 1f) { shown = inc; incoming = null }
                 }
             } finally {
                 holder.unlockCanvasAndPost(canvas)

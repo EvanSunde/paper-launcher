@@ -13,7 +13,9 @@ import app.atmos.R
  */
 @OptIn(ExperimentalTextApi::class)
 object Flex {
-    private val cache = HashMap<String, FontFamily>()
+    private val cache = object : LinkedHashMap<String, FontFamily>(48, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, FontFamily>) = size > 48
+    }
 
     fun family(weight: Int, width: Float = 100f, opticalSize: Float = 14f, grade: Int = 0): FontFamily {
         val key = "$weight/$width/$opticalSize/$grade"

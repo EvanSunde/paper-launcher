@@ -61,6 +61,8 @@ object DepthModel {
             started = false
             _state.value = State.Unavailable
             false
+        } finally {
+            segmenter.close()
         }
     }
 

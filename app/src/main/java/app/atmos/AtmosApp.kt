@@ -30,10 +30,12 @@ class AtmosApp : Application() {
     val settings by lazy { SettingsStore(this) }
     val palette by lazy { PaletteEngine(this, scope).also { it.start() } }
     val apps by lazy { AppRepository(this, scope).also { it.start() } }
-    val icons by lazy { IconCache(this, apps) { settings.settings.value.iconPack } }
+    private val iconDelegate = lazy { IconCache(this, apps) { settings.settings.value.iconPack } }
+    val icons by iconDelegate
     val usage by lazy { UsageModel(this, scope) }
     val status by lazy { StatusMonitor(this) }
-    val wallpapers by lazy { WallpaperRepo(this, scope) }
+    private val wallpaperDelegate = lazy { WallpaperRepo(this, scope) }
+    val wallpapers by wallpaperDelegate
     val clockTweaks by lazy { ClockCorrections(this) }
     val notifications by lazy { NotificationHub(this, scope) }
     val reminders by lazy { Reminders(this) }
@@ -49,6 +51,19 @@ class AtmosApp : Application() {
     val glanceDismissals by lazy { app.atmos.data.GlanceDismissals(getSharedPreferences("atmos_glance", MODE_PRIVATE)) }
     /** App shortcuts you start, by time and situation. */
     val actions by lazy { app.atmos.data.ActionPredictor(getSharedPreferences("atmos_actions", MODE_PRIVATE)) }
+
+    @Suppress("DEPRECATION")
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        val hidden = level == android.content.ComponentCallbacks2.TRIM_MEMORY_UI_HIDDEN
+        if (!hidden && level < android.content.ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW) return
+        // Compose and the wallpaper service still own the displayed scene. Drop reusable items only.
+        if (wallpaperDelegate.isInitialized()) wallpapers.trimMemory()
+        if (iconDelegate.isInitialized()) {
+            if (hidden) icons.trimMemory() else icons.clear()
+        }
+        app.atmos.ui.clock.DigitAtlas.trimMemory()
+    }
 
     override fun onCreate() {
         super.onCreate()

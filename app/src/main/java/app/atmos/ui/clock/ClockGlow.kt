@@ -117,6 +117,8 @@ internal class GlowAtlas(val bloom: Map<Char, Glyph>, val inner: Map<Char, Glyph
     companion object {
         private val cache = WeakHashMap<DigitAtlas, GlowAtlas>()
 
+        fun trimMemory() = synchronized(cache) { cache.clear() }
+
         fun cached(a: DigitAtlas): GlowAtlas? = synchronized(cache) { cache[a] }
 
         fun of(a: DigitAtlas): GlowAtlas {

@@ -285,7 +285,10 @@ fun LauncherRoot(controller: LauncherController) {
             val spatialPrefs by ctxApp.wallpapers.spatial.preferences.collectAsStateWithLifecycle()
             val still = spatialEnabled && spatialPrefs.strength.fraction == 0f
             val motionAllowed = !editingClock && !controller.lowPower && !still && settings.motionScale > 0.05f
-            val motion = rememberDepthMotion(settings.tiltParallax && controller.wallpaperActive, animate = motionAllowed)
+            val covered by remember(controller) {
+                derivedStateOf { controller.drawerProgress >= 0.995f || controller.stationProgress >= 0.995f }
+            }
+            val motion = rememberDepthMotion(settings.tiltParallax && controller.wallpaperActive && !covered, animate = motionAllowed)
             // The light on glass edges follows the same tilt as the wallpaper's parallax, and a quick
             // turn of the phone sloshes the layers a little.
             LaunchedEffect(motion, liquidOn) {

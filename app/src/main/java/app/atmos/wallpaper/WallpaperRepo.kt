@@ -105,8 +105,11 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     private val file = File(context.filesDir, "wallpapers.json")
     private val wallsDir = File(context.filesDir, "walls").apply { mkdirs() }
     private val io = Dispatchers.IO.limitedParallelism(1)
-    val analyzer = SceneAnalyzer(context)
-    val spatial = SpatialDepth(context, scope)
+    // ML Kit and Depth Anything can each need a large native working set.
+    // Serialize model work, while allowing the fast first frame to render immediately.
+    private val inference = kotlinx.coroutines.sync.Mutex()
+    val analyzer = SceneAnalyzer(context, inference)
+    val spatial = SpatialDepth(context, scope, inference)
     val taste = TasteModel(context)
 
     private val _config = MutableStateFlow(WallConfig())
@@ -129,7 +132,8 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     private var lastScan = 0L
     private var lastReportAt = 0L
     private var loadJob: Job? = null
-    private val thumbs = LruCache<String, ImageBitmap>(48)
+    private val thumbs = LruCache<String, ImageBitmap>(16)
+    internal fun trimMemory() = thumbs.evictAll()
 
     val keptToday: Boolean get() = keepUntil > System.currentTimeMillis()
     val current: String? get() = currentId
@@ -344,8 +348,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
             if (analyzer.cached(id)?.segmented == true) continue
             val e = _entries.value[id] ?: continue
             val bmp = runCatching { decodeCover(e, w, h) }.getOrNull() ?: continue
-            analyzer.analyze(id, bmp, deep = true)
-            bmp.recycle()
+            try { analyzer.analyze(id, bmp, deep = true) } finally { bmp.recycle() }
             done++
         }
         prefetchDepth(4)
@@ -419,7 +422,8 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
             val (w, h) = screen()
             val bmp = runCatching { decodeCover(e, w, h) }.onFailure { Log.w(TAG, "decode failed", it) }.getOrNull() ?: return@launch
             val fast = analyzer.analyze(e.id, bmp, deep = false)
-            _scene.value = Scene(e, bmp, fast, loadBlur(e.id), null)
+            val blur = loadBlur(e.id)
+            _scene.value = Scene(e, bmp, fast, blur, null)
             maybeReportColors(force = false)
             // The ML pass (subject mask, labels) follows; the depth layer appears when it lands.
             if (!fast.segmented) {
@@ -439,7 +443,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                 if (deep.segmented) {
                     val cut = analyzer.cutoutFile(e.id).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
                     val plate = analyzer.plateFile(e.id).takeIf { it.exists() }?.let { BitmapFactory.decodeFile(it.path)?.asImageBitmap() }
-                    _scene.value = Scene(e, bmp, deep, loadBlur(e.id), cut, plate)
+                    _scene.value = Scene(e, bmp, deep, blur, cut, plate)
                     DepthReveal.trigger()
                 }
             }
@@ -459,6 +463,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         val ids = runCatching { bag.take(count).toList() }.getOrDefault(emptyList())
         for (id in ids) {
             val e = _entries.value[id] ?: continue
+            if (!spatial.needsPrefetch(e, w, h)) continue
             val bmp = runCatching { decodeCover(e, w, h) }.getOrNull() ?: continue
             try { spatial.prefetch(e, bmp) } finally { bmp.recycle() }
         }
@@ -533,14 +538,16 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     fun decodeCover(e: WallEntry, w: Int, h: Int): Bitmap? {
         val uri = Uri.parse(e.uri)
         val src = if (uri.scheme == "file") ImageDecoder.createSource(File(uri.path!!)) else ImageDecoder.createSource(context.contentResolver, uri)
-        val bmp = ImageDecoder.decodeBitmap(src) { d, info, _ ->
+        return ImageDecoder.decodeBitmap(src) { d, info, _ ->
             d.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
             val s = max(w.toFloat() / info.size.width, h.toFloat() / info.size.height)
-            d.setTargetSize((info.size.width * s).toInt().coerceAtLeast(w), (info.size.height * s).toInt().coerceAtLeast(h))
+            val tw = (info.size.width * s).toInt().coerceAtLeast(w)
+            val th = (info.size.height * s).toInt().coerceAtLeast(h)
+            val x = (tw - w) / 2
+            val y = (th - h) / 2
+            d.setTargetSize(tw, th)
+            d.setCrop(android.graphics.Rect(x, y, x + w, y + h))
         }
-        if (bmp.width == w && bmp.height == h) return bmp
-        val x = ((bmp.width - w) / 2).coerceAtLeast(0); val y = ((bmp.height - h) / 2).coerceAtLeast(0)
-        return Bitmap.createBitmap(bmp, x, y, w.coerceAtMost(bmp.width), h.coerceAtMost(bmp.height))
     }
 
     fun screen(): Pair<Int, Int> {

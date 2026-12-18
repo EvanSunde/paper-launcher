@@ -133,7 +133,11 @@ class SpatialScene(
 )
 
 /** Downloads only the signed-by-hash model asset. Photos and all inference stay on this device. */
-class SpatialDepth(private val context: Context, private val scope: CoroutineScope) {
+class SpatialDepth(
+    private val context: Context,
+    private val scope: CoroutineScope,
+    private val inference: Mutex = Mutex(),
+) {
     enum class Status(val label: String) {
         Off("Off"), Missing("Model not downloaded"), Downloading("Downloading model…"),
         Waiting("Choose a photo in Paper’s wallpaper tools"), Processing("Reading this photo on this device…"),
@@ -221,7 +225,6 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
     private val _result = MutableStateFlow<SpatialScene?>(null)
     val result = _result.asStateFlow()
     private val batterySaver = MutableStateFlow(context.getSystemService(PowerManager::class.java).isPowerSaveMode)
-    private val inference = Mutex()
     private var downloadJob: Job? = null
 
     fun batterySaverChanged() {
@@ -254,7 +257,10 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
 
     fun observe(scenes: kotlinx.coroutines.flow.StateFlow<Scene?>) {
         scope.launch {
-            val requests = combine(scenes, enabled, batterySaver, _model) { scene, on, saver, _ -> Triple(scene, on, saver) }
+            // The cutout arrives as a second scene with the same source bitmap.
+            // Keep the current inference running when only the ML Kit layers change.
+            val sources = scenes.distinctUntilChanged { old, new -> old?.bitmap === new?.bitmap }
+            val requests = combine(sources, enabled, batterySaver, _model) { scene, on, saver, _ -> Triple(scene, on, saver) }
             val masks = preferences.map { it.clockMask }.distinctUntilChanged()
             combine(requests, masks) { request, mask -> request to mask }
                 .collectLatest { (request, mask) ->
@@ -275,6 +281,7 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
                     try {
                         val ready = withContext(Dispatchers.IO) {
                             val map = previous?.map ?: readMap(item) ?: inference.withLock {
+                                readMap(item)?.let { return@withLock it }
                                 if (blank.isFile || saver) return@withLock null
                                 _status.value = Status.Processing
                                 val depth = infer(scene.bitmap)
@@ -320,6 +327,13 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
     private fun cacheKey(e: WallEntry, w: Int, h: Int): String =
         digest("${_model.value.hash.take(16)}|${e.id}|${e.modified}|${w}x$h".toByteArray()).take(36)
 
+    // Check before decoding the screen-sized source. Recheck in prefetch to handle races.
+    internal fun needsPrefetch(entry: WallEntry, width: Int, height: Int): Boolean {
+        if (!_enabled.value || batterySaver.value || !_installed.value) return false
+        val key = cacheKey(entry, width, height)
+        return !File(cache, "$key.png").isFile && !File(cache, "$key.flat").isFile
+    }
+
     /**
      * Reads depth for a photo that is not on screen yet (the next few in the queue), so the depth
      * layers are there the moment it is shown. Skipped in Battery Saver or when it is already cached.
@@ -333,7 +347,7 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         if (item.isFile || blank.isFile) return@withContext false
         runCatching {
             inference.withLock {
-                if (item.isFile) return@withLock
+                if (item.isFile || blank.isFile) return@withLock
                 val depth = infer(bitmap)
                 cache.mkdirs()
                 if (depth != null) writeMap(item, depth) else blank.writeText("")
