@@ -9,6 +9,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import org.json.JSONObject
+import org.json.JSONArray
 import java.io.File
 import java.util.Calendar
 import kotlin.math.exp
@@ -44,6 +45,12 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
     /** feature -> app -> count: launches seen with that context feature active. */
     private val contextCounts = HashMap<String, HashMap<String, Float>>()
     private var exposedScores: Map<String, Score> = emptyMap()
+    private val online = OnlineAppRanker()
+
+    class PredictionExposure internal constructor(
+        internal val surface: String, internal val nonce: Long,
+        internal val context: Set<String>,
+    )
     private var lastKey: String? = null
     private var lastTime = 0L
     private var lastDecayDay = 0L
@@ -77,13 +84,20 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
 
     /** A launch made through Atmos. Remembered briefly so the usage-history import does not count it twice. */
     @Synchronized
-    fun recordLaunch(key: String, now: Long = System.currentTimeMillis(), features: Set<String> = emptySet(), acceptedPrediction: Boolean = false) {
+    fun recordLaunch(key: String, now: Long = System.currentTimeMillis(), features: Set<String> = emptySet(), acceptedPrediction: Boolean = false,
+        exposure: PredictionExposure? = null,
+    ) {
         if (!_ready.value) {
             pendingLaunches.addLast(PendingLaunch(key, now, features))
             if (pendingLaunches.size > 40) pendingLaunches.removeFirst()
             return
         }
+        // Compare pre-launch predictions against this launch before counts or the baseline change.
+        if (acceptedPrediction && exposure != null && exposure.context == features) {
+            online.accept(exposure.surface, key, now, exposure.nonce)
+        }
         if (acceptedPrediction) learnWeights(key)
+        online.clearExposure()
         exposedScores = emptyMap()
         recentAtmos.addLast(key to now); while (recentAtmos.size > 200) recentAtmos.removeFirst()
         count(key, now)
@@ -170,9 +184,37 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
     @Synchronized
     fun forgetTrigger(trigger: String, app: String) { triggerFollow[trigger]?.remove(app); scheduleSave() }
 
-    /** The apps shown in the dock and Next up at this return home. */
+    /** Legacy score explanations for the same on-screen suggestions the user can select. */
     @Synchronized
     fun shown(keys: Collection<String>) { exposedScores = keys.mapNotNull { key -> lastScores[key]?.let { key to it } }.toMap() }
+
+    @Synchronized
+    fun exposePrediction(
+        surface: String, visibleKeys: Collection<String>, mode: PredictionMode,
+        context: Set<String>, now: Long,
+    ): PredictionExposure? {
+        // Only call for a tap on a genuinely visible dock/Next up suggestion.
+        shown(visibleKeys)
+        online.clearExposure()
+        if (mode == PredictionMode.Standard || exposedScores.size < 2) return null
+        val candidates = exposedScores.values.map { OnlineAppRanker.Candidate(it.key, it.total, it.vector()) }
+        return PredictionExposure(surface, online.expose(surface, now, candidates), context.toSet())
+    }
+
+    @Synchronized
+    fun clearPredictionExposure() {
+        online.clearExposure()
+        exposedScores = emptyMap()
+    }
+
+    @Synchronized
+    internal fun rankingComparison(): OnlineAppRanker.Snapshot = online.snapshot()
+
+    @Synchronized
+    fun resetRankingComparison() {
+        online.reset()
+        scheduleSave()
+    }
 
     /**
      * Imports app sessions from Android's usage history (needs "Usage access"), so apps opened from
@@ -229,6 +271,11 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         scheduleSave()
     }
 
+    /** Previous app for a short action handoff, not a persistent location or new history source. */
+    @Synchronized
+    fun recentLaunchKey(now: Long = System.currentTimeMillis()): String? =
+        lastKey?.takeIf { now - lastTime in 0L..600_000L }
+
     @Synchronized
     fun lastImportTime() = lastImport
 
@@ -245,6 +292,9 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         hourlyDay.clear(); triggerSeen.clear(); triggerFollow.clear(); recentNotes.clear()
         DEFAULT_WEIGHTS.copyInto(weights)
         exposedScores = emptyMap(); lastScores = emptyMap(); pendingLaunches.clear()
+        online.reset()
+        saveJob?.cancel()
+        saveJob = null
         lastKey = null; lastTime = 0L
         file.delete()
     }
@@ -259,8 +309,11 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
     /** Per-app score parts: hour, sequence, recency, frequency, context, fresh notification. */
     class Score(val key: String, val total: Float, val hour: Float, val next: Float, val recency: Float, val freq: Float, val ctx: Float, val ctxFeature: String?, val fresh: Float, val cue: Float = 0f, val cueTrigger: String? = null)
 
+    private fun Score.vector() = floatArrayOf(hour, next, recency, freq, ctx, fresh, cue)
+
     @Synchronized
-    fun scores(candidates: Collection<String>, now: Long, features: Set<String>, fresh: Map<String, Float>, includeNotificationCues: Boolean = true): List<Score> {
+    fun scores(candidates: Collection<String>, now: Long, features: Set<String>, fresh: Map<String, Float>,
+        includeNotificationCues: Boolean = true, predictionMode: PredictionMode = PredictionMode.Standard): List<Score> {
         if (totals.isEmpty() && fresh.isEmpty()) {
             lastScores = emptyMap()
             return emptyList()
@@ -308,9 +361,16 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
             if (score < 0.065f || ((routineCount < 1.4f || pHour < 0.10f) && pNext < 0.16f && rec < 0.18f &&
                         (count < 1.6f || freq < 0.12f) && ctx < 0.14f && fr < 0.26f && (cue?.first ?: 0f) < 0.22f)) null
             else Score(key, score, pHour, pNext, rec, freq, ctx, ctxF, fr, cue?.first ?: 0f, cue?.second)
-        }.sortedWith(compareByDescending<Score> { it.total }.thenBy { it.key })
+        }
         lastScores = list.associateBy { it.key }
-        return list
+        // Standard and Compare give the same order. Only eligible baseline apps participate;
+        // the small learned correction never bypasses evidence or inserts filler.
+        if (predictionMode != PredictionMode.Experimental) {
+            return list.sortedWith(compareByDescending<Score> { it.total }.thenBy { it.key })
+        }
+        return list.map { it to (it.total + online.correction(it.vector())) }
+            .sortedWith(compareByDescending<Pair<Score, Float>> { it.second }.thenBy { it.first.key })
+            .map { it.first }
     }
 
     /** "Why this?": the strongest reason this app is suggested now, in plain words. */
@@ -381,11 +441,25 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
     fun exportJson(): JSONObject = JSONObject(snapshot())
 
     @Synchronized
-    fun importJson(o: JSONObject) { file.writeText(o.toString()); hourly.clear(); transitions.clear(); lastUsed.clear(); totals.clear(); contextCounts.clear(); hourlyDay.clear(); triggerSeen.clear(); triggerFollow.clear(); load() }
+    fun importJson(o: JSONObject) {
+        saveJob?.cancel(); saveJob = null
+        file.writeText(o.toString()); hourly.clear(); transitions.clear(); lastUsed.clear(); totals.clear()
+        contextCounts.clear(); hourlyDay.clear(); triggerSeen.clear(); triggerFollow.clear()
+        exposedScores = emptyMap(); lastScores = emptyMap()
+        DEFAULT_WEIGHTS.copyInto(weights)
+        online.reset()
+        load()
+    }
 
     @Synchronized
     private fun snapshot(): String = JSONObject().apply {
-        put("v", 2)
+        put("v", 3)
+        put("onlinePrediction", online.snapshot().let { rank ->
+            JSONObject().put("w", JSONArray(rank.weights.map { it.toDouble() }))
+                .put("pairs", rank.pairs).put("count", rank.evaluated)
+                .put("standardMrr", rank.baselineMrrSum).put("learnedMrr", rank.candidateMrrSum)
+                .put("standardTop1", rank.baselineTop1).put("learnedTop1", rank.candidateTop1)
+        })
         put("lastKey", lastKey)
         put("lastTime", lastTime)
         put("lastDecayDay", lastDecayDay)
@@ -403,6 +477,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         })
     }.toString()
 
+    @Synchronized
     private fun save() {
         val tmp = File(file.parentFile, file.name + ".tmp")
         tmp.writeText(snapshot())
@@ -414,6 +489,15 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         if (!file.exists()) return
         runCatching {
             val o = JSONObject(file.readText())
+            o.optJSONObject("onlinePrediction")?.let { rank ->
+                val w = rank.optJSONArray("w")
+                val vector = if (w?.length() == 7) List(7) { w.optDouble(it, Double.NaN).toFloat() } else emptyList()
+                runCatching {
+                    online.restore(OnlineAppRanker.Snapshot(vector, rank.optInt("pairs"), rank.optInt("count"),
+                        rank.optDouble("standardMrr", 0.0), rank.optDouble("learnedMrr", 0.0),
+                        rank.optInt("standardTop1"), rank.optInt("learnedTop1")))
+                }
+            }
             lastKey = o.optString("lastKey").ifEmpty { null }
             lastTime = o.optLong("lastTime")
             lastDecayDay = o.optLong("lastDecayDay")

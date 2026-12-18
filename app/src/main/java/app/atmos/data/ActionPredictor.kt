@@ -27,6 +27,7 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
         val appKey: String, val shortcutId: String, var label: String,
         var total: Float = 0f, val bins: FloatArray = FloatArray(BINS), val days: FloatArray = FloatArray(2),
         val feats: HashMap<String, Float> = HashMap(), var last: Long = 0L,
+        val previous: HashMap<String, Float> = HashMap(),
     )
 
     private val stats = LinkedHashMap<String, Stat>()
@@ -37,7 +38,7 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
 
     /** A shortcut was started (from search, an app's menu, or a suggestion). */
     @Synchronized
-    fun record(appKey: String, shortcutId: String, label: String, features: Set<String>, now: Long = System.currentTimeMillis()) {
+    fun record(appKey: String, shortcutId: String, label: String, features: Set<String>, now: Long = System.currentTimeMillis(), priorApp: String? = null) {
         decay(now)
         val id = "$appKey|$shortcutId"
         val s = stats.getOrPut(id) { Stat(appKey, shortcutId, label) }
@@ -46,6 +47,10 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
         s.bins[bin(now)] += 1f
         s.days[if (weekend(now)) 1 else 0] += 1f
         features.filter { tracked(it) }.forEach { f -> s.feats[f] = (s.feats[f] ?: 0f) + 1f }
+        priorApp?.takeIf { it.isNotBlank() && it != appKey }?.let { previous ->
+            s.previous[previous] = (s.previous[previous] ?: 0f) + 1f
+            if (s.previous.size > 8) s.previous.minByOrNull { it.value }?.let { s.previous.remove(it.key) }
+        }
         s.last = now
         if (stats.size > MAX_ACTIONS) stats.values.minByOrNull { it.total }?.let { stats.remove("${it.appKey}|${it.shortcutId}") }
         save()
@@ -53,12 +58,14 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
 
     /** The best actions for now, most confident first; empty unless something clearly fits. */
     @Synchronized
-    fun predict(features: Set<String>, now: Long = System.currentTimeMillis(), max: Int = 2, threshold: Float = THRESHOLD): List<ActionSuggestion> =
-        stats.values.asSequence()
+    fun predict(features: Set<String>, now: Long = System.currentTimeMillis(), max: Int = 2, threshold: Float = THRESHOLD, priorApp: String? = null): List<ActionSuggestion> {
+        decay(now)
+        return stats.values.asSequence()
             .filter { "${it.appKey}|${it.shortcutId}" !in blocked }
-            .mapNotNull { s -> score(s, features, now)?.takeIf { it.confidence >= threshold } }
-            .sortedByDescending { it.confidence }
-            .take(max).toList()
+            .mapNotNull { s -> score(s, features, now, priorApp)?.takeIf { it.confidence >= threshold } }
+            .sortedWith(compareByDescending<ActionSuggestion> { it.confidence }.thenBy { it.id })
+            .take(max.coerceAtLeast(0)).toList()
+    }
 
     /** "Don't suggest this": the action is never offered again (until learning is reset). */
     @Synchronized
@@ -70,7 +77,7 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
     @Synchronized
     fun size() = stats.size
 
-    private fun score(s: Stat, features: Set<String>, now: Long): ActionSuggestion? {
+    private fun score(s: Stat, features: Set<String>, now: Long, priorApp: String?): ActionSuggestion? {
         if (s.total < MIN_EVIDENCE) return null
         val support = s.total / (s.total + 2f)
         // Time: launches near this time of day, with a 45-minute kernel that wraps around midnight.
@@ -97,9 +104,13 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
                 if (assoc >= 0.6f && assoc > ctxFit) { ctxFit = assoc; ctxReason = reasonFor(f) }
             } else if (assoc > 0.2f) missing *= 1f - 0.75f * (assoc - 0.2f) / 0.8f
         }
-        val relevance = maxOf(timeFit, ctxFit * 0.95f)
+        val sequenceCount = if (priorApp == null) 0f else s.previous[priorApp] ?: 0f
+        val sequenceFit = (sequenceCount / s.total).takeIf { sequenceCount >= 2.7f && it >= 0.68f }
+            ?.coerceIn(0f, 1f)?.times(0.88f) ?: 0f
+        val relevance = maxOf(timeFit, ctxFit * 0.95f, sequenceFit)
         val confidence = (support * relevance * dayFit * missing).coerceIn(0f, 1f)
         val reason = when {
+            sequenceFit > maxOf(timeFit, ctxFit * 0.95f) -> "Often after your last app"
             ctxReason != null && ctxFit * 0.95f >= timeFit -> ctxReason!!
             dayFit >= 0.9f && s.days[1] > s.days[0] * 2f && we -> "Usually on weekends around now"
             else -> "Usually around now"
@@ -118,6 +129,8 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
             for (i in s.bins.indices) s.bins[i] *= k
             for (i in s.days.indices) s.days[i] *= k
             s.feats.keys.toList().forEach { f -> s.feats[f] = s.feats.getValue(f) * k }
+            s.previous.replaceAll { _, count -> count * k }
+            s.previous.values.removeAll { it < 0.1f }
         }
         stats.values.removeAll { it.total < 0.3f }
         lastDecayDay = day
@@ -129,7 +142,8 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
         stats.values.forEach { s ->
             arr.put(JSONObject().put("a", s.appKey).put("s", s.shortcutId).put("l", s.label).put("t", s.total.toDouble()).put("last", s.last)
                 .put("b", JSONArray(s.bins.map { it.toDouble() })).put("d", JSONArray(s.days.map { it.toDouble() }))
-                .put("f", JSONObject().apply { s.feats.forEach { (k, v) -> put(k, v.toDouble()) } }))
+                .put("f", JSONObject().apply { s.feats.forEach { (k, v) -> put(k, v.toDouble()) } })
+                .put("priorApp", JSONObject().apply { s.previous.forEach { (k, v) -> put(k, v.toDouble()) } }))
         }
         p.edit().putString("model", JSONObject().put("stats", arr).put("blocked", JSONArray(blocked.toList())).put("day", lastDecayDay).toString()).apply()
     }
@@ -147,6 +161,12 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
                 val s = Stat(j.getString("a"), j.getString("s"), j.getString("l"), j.getDouble("t").toFloat(),
                     FloatArray(BINS) { bins.optDouble(it, 0.0).toFloat() }, FloatArray(2) { days.optDouble(it, 0.0).toFloat() },
                     HashMap<String, Float>().apply { f.keys().forEach { k -> put(k, f.getDouble(k).toFloat()) } }, j.optLong("last"))
+                j.optJSONObject("priorApp")?.let { previous ->
+                    previous.keys().asSequence().take(8).forEach { k ->
+                        val v = previous.optDouble(k, Double.NaN).toFloat()
+                        if (v.isFinite() && v > 0f && v <= s.total) s.previous[k] = v
+                    }
+                }
                 stats["${s.appKey}|${s.shortcutId}"] = s
             }
         }

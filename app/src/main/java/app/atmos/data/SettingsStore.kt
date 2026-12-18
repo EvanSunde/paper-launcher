@@ -9,6 +9,9 @@ enum class DrawerSpacing(val label: String, val tilePadding: Int, val sideRoom: 
     Compact("Compact", 7, 13), Balanced("Balanced", 10, 22), Comfortable("Comfortable", 14, 42)
 }
 enum class SurfaceTone(val label: String) { Wallpaper("Match wallpaper"), Light("Always light"), Dark("Always dark") }
+enum class PredictionMode(val label: String) {
+    Standard("Standard"), Compare("Compare privately"), Experimental("Try learned ranking")
+}
 enum class IconStyle { Line, Original }
 enum class IconTreatment { Manual, Original, WallpaperGlass, BrandGlass, Adaptive }
 enum class GlowSource { Wallpaper, App, Off }
@@ -32,6 +35,7 @@ const val MAX_PREDICTED_DOCK_APPS = 5
 
 @Immutable
 data class AtmosSettings(
+    val predictionMode: PredictionMode = PredictionMode.Standard,
     val iconStyle: IconStyle = IconStyle.Line,
     val iconTreatment: IconTreatment = IconTreatment.Manual,
     val sceneMaterials: Boolean = true,
@@ -219,6 +223,7 @@ class SettingsStore(context: Context) {
     }
 
     private fun read() = AtmosSettings(
+        predictionMode = enumOr(prefs.getString("predictionMode", null), PredictionMode.Standard),
         iconStyle = enumOr(prefs.getString("iconStyle", null), IconStyle.Line),
         iconTreatment = enumOr(prefs.getString("iconTreatment", null), IconTreatment.Manual),
         sceneMaterials = prefs.getBoolean("sceneMaterials", true),
@@ -335,6 +340,7 @@ class SettingsStore(context: Context) {
 
     private fun write(s: AtmosSettings) {
         prefs.edit()
+            .putString("predictionMode", s.predictionMode.name)
             .putString("iconStyle", s.iconStyle.name)
             .putString("iconTreatment", s.iconTreatment.name)
             .putBoolean("sceneMaterials", s.sceneMaterials)

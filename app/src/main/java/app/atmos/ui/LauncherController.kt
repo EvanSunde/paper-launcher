@@ -52,6 +52,8 @@ import app.atmos.station.Event
 import app.atmos.data.DockModel
 import app.atmos.data.MAX_PREDICTED_DOCK_APPS
 import app.atmos.data.UsageAccess
+import app.atmos.data.UsageModel
+import app.atmos.data.PredictionMode
 import app.atmos.ui.common.GlideMenuState
 import app.atmos.ui.common.Glyphs
 import app.atmos.ui.common.MenuItem
@@ -329,26 +331,44 @@ class LauncherController(private val activity: ComponentActivity) {
     private var lastDockLaunch = 0L
 
     /** A launch held back by the mindful pause. */
-    data class Pause(val entry: AppEntry, val bounds: Rect?, val fromDock: Boolean, val fromPrediction: Boolean, val opensToday: Int)
+    data class Pause(val entry: AppEntry, val bounds: Rect?, val fromDock: Boolean, val fromPrediction: Boolean, val opensToday: Int,
+        val comparison: UsageModel.PredictionExposure? = null)
     var pause by mutableStateOf<Pause?>(null)
         private set
     private val opensToday = HashMap<String, Int>()
     private var opensDay = 0L
 
-    fun launch(entry: AppEntry, bounds: Rect?, fromDock: Boolean = false, skipPause: Boolean = false, fromPrediction: Boolean = false) {
+    fun launch(entry: AppEntry, bounds: Rect?, fromDock: Boolean = false, skipPause: Boolean = false, fromPrediction: Boolean = false,
+        visiblePredictions: List<String> = emptyList(), heldExposure: UsageModel.PredictionExposure? = null) {
+        val preferences = settings.settings.value
+        val exposed = when {
+            fromDock && drawerProgress == 0f && stationProgress == 0f && sheet == Sheet.None && clockEdit == null ->
+                dock.mapNotNull { it?.key }
+            fromPrediction && drawerProgress >= 0.98f && query.isBlank() && preferences.drawerShowNextUp ->
+                visiblePredictions.filter { key -> nextUp.any { it.key == key } }
+            else -> emptyList()
+        }.filter { it !in preferences.neverSuggest && it !in preferences.hiddenApps && it !in preferences.pinnedDock.values }
+        val exposure = if (skipPause) heldExposure.takeIf { preferences.predictionMode != PredictionMode.Standard }
+        else if (entry.key in exposed) usage.exposePrediction(if (fromDock) "dock" else "drawer", exposed, preferences.predictionMode,
+            snapshot.features, System.currentTimeMillis())
+        else null
         val day = System.currentTimeMillis() / 86_400_000L
         if (day != opensDay) { opensDay = day; opensToday.clear() }
         if (!skipPause && entry.key in settings.settings.value.pauseApps) {
             haptics.tick()
-            pause = Pause(entry, bounds, fromDock, fromPrediction, opensToday[entry.key] ?: 0)
+            pause = Pause(entry, bounds, fromDock, fromPrediction, opensToday[entry.key] ?: 0, exposure)
             return
         }
         val animateApp = settings.settings.value.let { it.animateAppTransitions && it.motionScale > 0f }
-        if (!repo.launch(entry, view, bounds?.toAndroid()?.takeIf { animateApp }, revealFromDrawer = drawerProgress >= 0.99f && !fromDock)) return
+        if (!repo.launch(entry, view, bounds?.toAndroid()?.takeIf { animateApp }, revealFromDrawer = drawerProgress >= 0.99f && !fromDock)) {
+            usage.clearPredictionExposure()
+            return
+        }
         appLaunchPending = animateApp
         opensToday[entry.key] = (opensToday[entry.key] ?: 0) + 1
         haptics.confirm()
-        usage.recordLaunch(entry.key, features = snapshot.features, acceptedPrediction = fromDock || fromPrediction)
+        usage.recordLaunch(entry.key, features = snapshot.features,
+            acceptedPrediction = entry.key in exposed || (skipPause && (fromDock || fromPrediction)), exposure = exposure)
         if (fromDock) {
             lastDockLaunch = System.currentTimeMillis()
             settings.update { it.copy(mistapScore = (it.mistapScore - 0.15f).coerceAtLeast(0f)) }
@@ -358,7 +378,8 @@ class LauncherController(private val activity: ComponentActivity) {
     fun resolvePause(open: Boolean) {
         val p = pause ?: return
         pause = null
-        if (open) launch(p.entry, p.bounds, p.fromDock, skipPause = true, fromPrediction = p.fromPrediction) else haptics.tick()
+        if (open) launch(p.entry, p.bounds, p.fromDock, skipPause = true, fromPrediction = p.fromPrediction, heldExposure = p.comparison)
+        else { usage.clearPredictionExposure(); haptics.tick() }
     }
 
     /** Apps with a fresh notification get a boost, weighted by how often you act on that app's notifications. */
@@ -757,7 +778,8 @@ class LauncherController(private val activity: ComponentActivity) {
     fun refreshActions() {
         val s = settings.settings.value
         if (!s.actionSuggestions) { predictedActions = emptyList(); return }
-        val suggestions = app.actions.predict(snapshot.features, System.currentTimeMillis())
+        val now = System.currentTimeMillis()
+        val suggestions = app.actions.predict(snapshot.features, now, priorApp = usage.recentLaunchKey(now))
         if (suggestions.isEmpty()) { predictedActions = emptyList(); return }
         val byKey = repo.apps.value.associateBy { it.key }
         actionsJob?.cancel()
@@ -777,7 +799,7 @@ class LauncherController(private val activity: ComponentActivity) {
     fun startShortcut(owner: AppEntry, sc: android.content.pm.ShortcutInfo, bounds: Rect?) {
         repo.startShortcut(sc, bounds?.toAndroid())
         haptics.confirm()
-        app.actions.record(owner.key, sc.id, (sc.shortLabel ?: sc.longLabel)?.toString() ?: "Shortcut", snapshot.features)
+        app.actions.record(owner.key, sc.id, (sc.shortLabel ?: sc.longLabel)?.toString() ?: "Shortcut", snapshot.features, priorApp = usage.recentLaunchKey())
     }
 
     fun runPredictedAction(a: PredictedAction, bounds: Rect?) = startShortcut(a.app, a.shortcut, bounds)
@@ -887,12 +909,11 @@ class LauncherController(private val activity: ComponentActivity) {
         val byKey = apps.associateBy { it.key }
         val focusHidden = if (s.mood == "Focus") s.focusApps else emptySet()
         val candidates = apps.filter { it.key !in s.hiddenApps && it.key !in s.neverSuggest && it.key !in focusHidden }.map { it.key }
-        val ranked = usage.scores(candidates, System.currentTimeMillis(), snapshot.features, freshBoost(apps), includeNotificationCues = app.notifications.connected.value)
+        val ranked = usage.scores(candidates, System.currentTimeMillis(), snapshot.features, freshBoost(apps), includeNotificationCues = app.notifications.connected.value, predictionMode = s.predictionMode)
         val slots = dockModel.refresh(ranked, s.dockAppLimit)
         dock = slots.map { k -> k?.let { byKey[it] } }
         val inDock = slots.filterNotNull().toSet()
         nextUp = ranked.asSequence().map { it.key }.filter { it !in inDock }.take(NEXT_UP).mapNotNull { byKey[it] }.toList()
-        usage.shown(inDock + nextUp.map { it.key })
         refreshActions()
     }
 

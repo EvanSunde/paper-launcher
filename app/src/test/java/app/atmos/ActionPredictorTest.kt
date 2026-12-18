@@ -17,6 +17,19 @@ class ActionPredictorTest {
     private fun at(day: Int, h: Int, m: Int = 0) = Calendar.getInstance().apply { clear(); set(2026, Calendar.DECEMBER, day, h, m) }.timeInMillis
     private val weekday = setOf("weekday")
 
+    @Test fun repeatActionHandoffWorksOutsideTheUsualTimeWithoutFiller() {
+        val model = app.atmos.data.ActionPredictor()
+        val morning = java.util.Calendar.getInstance().apply {
+            set(2026, 11, 14, 8, 0, 0); set(java.util.Calendar.MILLISECOND, 0)
+        }.timeInMillis
+        val later = morning + 6 * 3_600_000L
+        repeat(4) { model.record("files", "upload", "Upload", emptySet(), morning + it * 6000, priorApp = "camera") }
+        assertEquals(emptyList<String>(), model.predict(emptySet(), later, priorApp = "browser").map { it.shortcutId })
+        assertEquals(listOf("upload"), model.predict(emptySet(), later, priorApp = "camera").map { it.shortcutId })
+        model.block("files|upload")
+        assertEquals(emptyList<String>(), model.predict(emptySet(), later, priorApp = "camera").map { it.shortcutId })
+    }
+
     @Test fun coldStartSuggestsNothing() {
         val p = ActionPredictor()
         assertTrue(p.predict(weekday, at(16, 8)).isEmpty())

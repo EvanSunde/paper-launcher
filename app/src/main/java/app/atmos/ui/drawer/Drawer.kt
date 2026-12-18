@@ -366,6 +366,18 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                             addAll(cellsShown)
                         }
                     }
+                    // Sample the viewport at selection time, not all cached/prefetched predictions.
+                    // Visible items are indexed into this exact entries list and must intersect the viewport.
+                    val predictionPeers: () -> List<String> = {
+                        val keys = if (settings.drawerList) {
+                            val layout = listState.layoutInfo
+                            layout.visibleItemsInfo.filter { it.offset < layout.viewportEndOffset && it.offset + it.size > layout.viewportStartOffset }.map { it.key }
+                        } else {
+                            val layout = gridState.layoutInfo
+                            layout.visibleItemsInfo.filter { it.offset.y < layout.viewportEndOffset && it.offset.y + it.size.height > layout.viewportStartOffset }.map { it.key }
+                        }
+                        keys.mapNotNull { key -> (key as? String)?.takeIf { it.startsWith("next:") }?.removePrefix("next:") }
+                    }
                     val sections = remember(entries) {
                         entries.withIndex().mapNotNull { (index, cell) -> (cell as? Cell.Header)?.let { it.letter to index } }.toMap()
                     }
@@ -388,7 +400,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                                     when (c) {
                                         is Cell.Header -> SectionHeader(c.letter)
                                         is Cell.Group -> GroupHeader(c.label, c.count)
-                                        is Cell.App -> DrawerRow(controller, c.app, badge(c.app), isNew(c.app), prediction = c.prediction)
+                                        is Cell.App -> DrawerRow(controller, c.app, badge(c.app), isNew(c.app), prediction = c.prediction, predictionPeers = predictionPeers)
                                         is Cell.Action -> ActionRow(controller, c.action)
                                     }
                                     }
@@ -408,7 +420,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                                     when (c) {
                                         is Cell.Header -> SectionHeader(c.letter)
                                         is Cell.Group -> GroupHeader(c.label, c.count)
-                                        is Cell.App -> DrawerApp(controller, c.app, settings.drawerLabels, badge(c.app), isNew(c.app), prediction = c.prediction, iconSize = gridIcon)
+                                        is Cell.App -> DrawerApp(controller, c.app, settings.drawerLabels, badge(c.app), isNew(c.app), prediction = c.prediction, iconSize = gridIcon, predictionPeers = predictionPeers)
                                         is Cell.Action -> ActionRow(controller, c.action)
                                     }
                                     }
@@ -431,7 +443,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
 }
 
 @Composable
-private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boolean, badge: Boolean = false, isNew: Boolean = false, prediction: Boolean = false, iconSize: androidx.compose.ui.unit.Dp = 53.dp) {
+private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boolean, badge: Boolean = false, isNew: Boolean = false, prediction: Boolean = false, iconSize: androidx.compose.ui.unit.Dp = 53.dp, predictionPeers: () -> List<String> = { emptyList() }) {
     val palette = LocalPalette.current
     val motion = LocalMotionScale.current
     val press = remember { Animatable(0f) }
@@ -455,7 +467,7 @@ private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boo
                 .glideTarget(
                     key = app.key, menu = controller.menu,
                     onPress = { down -> scope.launch { if (down) press.animateTo(1f, Springs.Snappy.spec(motion)) else press.animateTo(0f, androidx.compose.animation.core.spring(0.3f, 420f)) } },
-                    onTap = { b -> controller.launch(app, b, fromPrediction = prediction) },
+                    onTap = { b -> controller.launch(app, b, fromPrediction = prediction, visiblePredictions = if (prediction) predictionPeers() else emptyList()) },
                     onLongPress = { b -> controller.appMenu(app, b) },
                 ),
         )
@@ -481,7 +493,7 @@ internal fun columnsForDrawer(availableDp: Float, iconDp: Int, roomDp: Int): Int
 
 /** List mode: icon, name, and what's going on with the app. */
 @Composable
-private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Boolean, isNew: Boolean, tag: String? = null, prediction: Boolean = false) {
+private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Boolean, isNew: Boolean, tag: String? = null, prediction: Boolean = false, predictionPeers: () -> List<String> = { emptyList() }) {
     val palette = LocalPalette.current
     val motion = LocalMotionScale.current
     val press = remember { Animatable(0f) }
@@ -500,7 +512,7 @@ private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Bool
             .glideTarget(
                 key = app.key, menu = controller.menu,
                 onPress = { down -> scope.launch { if (down) press.animateTo(1f, Springs.Snappy.spec(motion)) else press.animateTo(0f, androidx.compose.animation.core.spring(0.45f, 520f)) } },
-                onTap = { b -> controller.launch(app, b, fromPrediction = prediction) },
+                onTap = { b -> controller.launch(app, b, fromPrediction = prediction, visiblePredictions = if (prediction) predictionPeers() else emptyList()) },
                 onLongPress = { b -> controller.appMenu(app, b) },
             )
             .padding(horizontal = 8.dp, vertical = (LocalSettings.current.drawerSpacing.tilePadding - 3).dp),

@@ -13,3 +13,9 @@ Based on Paper 0.18.2 from main. Keep wallpaper appearance separate from behavio
 Use **Settings → Icons → Wallpaper-driven materials** to control regional tint and light; the default **Manual** icon treatment preserves current icon choices. Wallpaper shuffle preference learning is off unless enabled separately in Wallpaper settings. The visual path uses existing cached wallpaper data. Existing manual clock edits and locks survive; old cross-wallpaper clock lessons are ignored.
 
 For a local side-by-side build only, pass `-PsuperchargeInstall=true` to Gradle. The result uses `app.paper.launcher.supercharge` rather than the public app ID. A separate signing key then does not interfere with public Paper or Paper Preview. The public release workflow remains unchanged.
+
+## 0.20 prediction and Glance
+
+**Home and dock → Dock → Prediction ranking** has three choices: Standard (the default), Compare privately (learn and evaluate without changing displayed order), and Try learned ranking (bounded experimental adjustment after warm-up). The current eligibility floor, hidden apps and rightmost-priority rule are unchanged. The comparison uses only candidates that were visible in the same Dock or Next up surface and measures the choice before learning it. These are local aggregate results for displayed options; they are not evidence about unseen options and do not justify turning the experiment on for everyone. You can clear the comparison separately in **Privacy and data**.
+
+Repeat app-to-shortcut handoffs now count separately from time and location-free context. Glance prioritizes actions that are useful now, such as joining an imminent meeting, and stops surfacing expired codes or inactive playback. Private Glance keeps sensitive notification actions generic.

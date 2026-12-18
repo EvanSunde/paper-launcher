@@ -100,6 +100,7 @@ import app.atmos.data.DrawerTintMode
 import app.atmos.data.GlowSource
 import app.atmos.data.IconBaseStyle
 import app.atmos.data.IconInkStyle
+import app.atmos.data.PredictionMode
 import app.atmos.data.IconStyle
 import app.atmos.data.IconTreatment
 import app.atmos.data.MAX_PREDICTED_DOCK_APPS
@@ -291,6 +292,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Drawer tint and glass", Page.Drawer, "Appearance", "transparent solid custom color background hex frosted wallpaper"),
         SettingMatch("Drawer icon glass", Page.Look, "Drawer icons", "frosted drawer icons sheen reflection strength no base wallpaper color"),
         SettingMatch("Drawer icon size and spacing", Page.Drawer, "Layout", "larger bigger comfortable compact grid size icon labels rows density"),
+        SettingMatch("Prediction ranking", Page.Home, "Dock", "experimental compare local learn app prediction suggestions dock routines model"),
         SettingMatch("Drawer layout and suggestions", Page.Drawer, "Layout", "grid list number categories sort next up labels"),
         SettingMatch("Drawer keyboard and clipboard", Page.Drawer, "Search", "auto keyboard open typing paste clipboard"),
         SettingMatch("Station appearance", Page.Surfaces, "Cards", "color contrast wallpaper tint readable panel frosted backdrop"),
@@ -1095,6 +1097,12 @@ class SettingsActivity : ComponentActivity() {
             })
         }
         SettingsSection("Dock", actions = actions) {
+            DropdownRow("Prediction ranking", PredictionMode.entries, s.predictionMode, { it.label },
+                supporting = when (s.predictionMode) {
+                    PredictionMode.Standard -> "Uses the current predictor. The comparison is off."
+                    PredictionMode.Compare -> "Compares on this phone without changing which apps you see."
+                    PredictionMode.Experimental -> "Tries the new ordering once there is enough evidence. Uncertain apps stay hidden."
+                }) { mode -> store.update { it.copy(predictionMode = mode) } }
             val base = s.dockIconBaseStyle ?: (if (s.dockIconGlass && s.iconStyle == IconStyle.Line) IconBaseStyle.Frosted else IconBaseStyle.None)
             DockPreview(iconDp, s.dockAppLimit, s.dockAlignment == DockAlignment.Right, s.dockBackground,
                 IconLook(s.iconStyle, base, s.dockIconInk, s.glowSource, s.glowIntensity, s.glowDiffusion, s.iconSymbolScale, s.dockIconGlassStrength,
@@ -1278,6 +1286,11 @@ class SettingsActivity : ComponentActivity() {
             Fact("App habits", "${stats["apps"]} apps by hour, ${stats["sequences"]} app-to-app sequences, ${stats["contexts"]} context signals") { atmos.usage.reset(); tick++ }
             val weights = remember(tick) { atmos.usage.weightsDescription().sortedByDescending { it.second } }
             Fact("What matters most for you", weights.take(3).joinToString { (n, w) -> "$n ${(w * 100).toInt()}%" } + ". Learned from what you open.", null)
+            val comparison = remember(tick) { atmos.usage.rankingComparison() }
+            Fact("Private prediction comparison", if (comparison.evaluated == 0) "No choices compared yet. Enable Compare privately in Home and dock."
+                else "${comparison.evaluated} compared choices. First match: Standard ${comparison.baselineTop1}, learned ${comparison.candidateTop1}. Only compares visible choices; it cannot measure apps never shown.") {
+                atmos.usage.resetRankingComparison(); tick++
+            }
             Fact("Usage history", if (UsageAccess.granted(this@SettingsActivity)) "Imported from Android's usage access" else "Not granted (Settings > Usage access)", null)
             Fact("Notification habits", "Which apps and people you open or dismiss, and how fast. Message text is kept only for Needs you, up to 3 days.") { atmos.notifications.resetLearning(); tick++ }
             Fact("Wallpaper taste", if (taste.isEmpty()) "Nothing learned yet" else taste.take(4).joinToString { (k, v) -> "${k.removePrefix("tag:")} ${if (v > 0) "+" else "−"}" }) { atmos.wallpapers.taste.reset(); tick++ }

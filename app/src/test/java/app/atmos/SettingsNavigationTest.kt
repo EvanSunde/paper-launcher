@@ -9,6 +9,7 @@ import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performTextInput
 import app.atmos.data.IconBaseStyle
+import app.atmos.data.PredictionMode
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
 import org.junit.Rule
@@ -33,6 +34,16 @@ class SettingsNavigationTest {
         val settings = compose.activity.atmos.settings.settings.value
         assertEquals(IconBaseStyle.None, settings.drawerIconBaseStyle)
         assertNull(settings.dockIconBaseStyle)
+    }
+
+    @Test fun predictionComparisonIsOffUntilSelectedInSettings() {
+        val store = compose.activity.atmos.settings
+        assertEquals(PredictionMode.Standard, store.settings.value.predictionMode)
+        compose.onNodeWithText("Find a setting").performTextInput("prediction ranking")
+        compose.onNodeWithText("Prediction ranking", substring = false).performClick()
+        compose.onNodeWithText("Prediction ranking", substring = false).performScrollTo().performClick()
+        compose.onNodeWithText("Compare privately", substring = false).performClick()
+        assertEquals(PredictionMode.Compare, store.settings.value.predictionMode)
     }
 
     @Test fun liquidGlassSearchOpensTheStudioEntry() {

@@ -2,6 +2,7 @@ package app.atmos
 
 import android.content.Context
 import app.atmos.data.DockModel
+import app.atmos.data.PredictionMode
 import app.atmos.data.DockAlignment
 import app.atmos.data.SettingsStore
 import app.atmos.data.UsageModel
@@ -38,6 +39,33 @@ class SuggestionModelTest {
         runBlocking { withTimeout(5_000) { usage.ready.first { it } } }
     }
     @After fun tearDown() { scope.cancel() }
+
+    @Test fun comparingOnlyLearnsFromAnEligibleVisibleChoiceAndPersistsItsAggregate() {
+        val keys = listOf("music", "browser", "unseen")
+        repeat(4) { i ->
+            usage.recordLaunch("music", now - 30_000L + i * 2_000L)
+            usage.recordLaunch("browser", now - 29_000L + i * 2_000L)
+        }
+        fun rank(mode: PredictionMode) = usage.scores(keys, now, emptySet(), emptyMap(), predictionMode = mode).map { it.key }
+        assertEquals(rank(PredictionMode.Standard), rank(PredictionMode.Compare))
+        assertEquals(rank(PredictionMode.Standard), rank(PredictionMode.Experimental))
+        assertFalse("unseen" in rank(PredictionMode.Experimental))
+        val notVisible = usage.exposePrediction("drawer", listOf("browser", "unseen"), PredictionMode.Compare, emptySet(), now)
+        assertEquals(null, notVisible)
+        val first = usage.exposePrediction("dock", listOf("music", "browser"), PredictionMode.Compare, emptySet(), now)
+        usage.recordLaunch("music", now + 1, acceptedPrediction = true, exposure = first)
+        assertEquals(1, usage.rankingComparison().evaluated)
+        val changedContext = usage.exposePrediction("drawer", listOf("music", "browser"), PredictionMode.Compare, setOf("car"), now + 2)
+        usage.recordLaunch("browser", now + 3, setOf("headphones"), acceptedPrediction = true, exposure = changedContext)
+        assertEquals(1, usage.rankingComparison().evaluated)
+        val backup = usage.exportJson()
+        usage.resetRankingComparison()
+        assertEquals(0, usage.rankingComparison().evaluated)
+        usage.importJson(backup)
+        assertEquals(1, usage.rankingComparison().evaluated)
+        usage.reset()
+        assertEquals(0, usage.rankingComparison().evaluated)
+    }
 
     @Test fun coldStartAndWeakHistoryDoNotPopulateSlots() {
         val installed = listOf("browser", "camera", "music")
