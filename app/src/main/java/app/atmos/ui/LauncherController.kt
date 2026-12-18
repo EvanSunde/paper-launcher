@@ -42,6 +42,10 @@ import app.atmos.data.StatusChip
 import app.atmos.data.GlanceAction
 import app.atmos.data.GlanceActionKind
 import app.atmos.data.GlanceState
+import app.atmos.data.GlanceDismissals
+import app.atmos.data.GlanceKind
+import app.atmos.data.GlanceMemory
+import app.atmos.ui.home.GlanceComposer
 import app.atmos.wallpaper.SceneProfile
 import app.atmos.station.CalendarSource
 import app.atmos.station.Event
@@ -128,6 +132,11 @@ class LauncherController(private val activity: ComponentActivity) {
     val drawerTravelPx: Float get() = (travelPx / 0.62f * 0.86f).coerceAtLeast(1f)
     /** How far the drawer has sprung past open (0..~0.05): opening ends with a soft liquid settle. */
     var drawerStretch by mutableFloatStateOf(0f)
+    /** Drawer speed (progress per second, + = opening), smoothed; it eases to 0 once motion stops. */
+    var drawerVelocity by mutableFloatStateOf(0f)
+        private set
+    private var lastProgressAt = 0L
+    private var velocityDecay: kotlinx.coroutines.Job? = null
         private set
 
     private val dockModel = DockModel(DOCK_SLOTS)
@@ -218,12 +227,30 @@ class LauncherController(private val activity: ComponentActivity) {
         }
     }
 
+    private fun trackVelocity(v: Float) {
+        val now = android.os.SystemClock.uptimeMillis()
+        val dt = now - lastProgressAt
+        lastProgressAt = now
+        if (dt in 1..120) {
+            val inst = ((v - drawerProgress) * 1000f / dt).coerceIn(-12f, 12f)
+            drawerVelocity += (inst - drawerVelocity) * 0.35f
+        }
+        // When the drawer stops (finger resting, or settled), its shape relaxes back with a soft wobble.
+        velocityDecay?.cancel()
+        if (!::uiScope.isInitialized) { drawerVelocity = 0f; return }
+        velocityDecay = uiScope.launch {
+            kotlinx.coroutines.delay(70)
+            androidx.compose.animation.core.animate(drawerVelocity, 0f, 0f, androidx.compose.animation.core.spring(0.45f, 300f)) { x, _ -> drawerVelocity = x }
+        }
+    }
+
     private fun setProgress(p: Float, finishClosing: Boolean = true) {
         val v = p.coerceIn(0f, 1f)
         val returnedHome = v == 0f && finishClosing
         if (v > 0f) predictionRefreshPending = true
         if (v >= 0.5f && !crossedHalf) { crossedHalf = true; haptics.threshold() }
         if (v < 0.5f) crossedHalf = false
+        trackVelocity(v)
         drawerProgress = v
         if (returnedHome && query.isNotEmpty()) query = ""
         applySystemBlur(v)
@@ -630,6 +657,88 @@ class LauncherController(private val activity: ComponentActivity) {
         collapseGlance()
     }
 
+    // ---- Glance gestures (0.18.1) ---------------------------------------------------------------
+
+    /**
+     * What was just swiped off Home, offered back in place for a few seconds. [place] is [UNDO_LINE] or
+     * [UNDO_CHIPS] (then [index] is where the chip was). [clearKey] is a notification to clear once the
+     * undo has lapsed: clearing waits, so Undo can still bring everything back.
+     */
+    data class GlanceUndo(
+        val id: String, val place: Int, val label: String, val index: Int,
+        val kind: GlanceKind?, val pkg: String?, val weight: Float, val clearKey: String?, val serial: Int,
+    )
+
+    var glanceUndo by mutableStateOf<GlanceUndo?>(null)
+        private set
+    /** Bumped whenever something is swiped away or brought back, so the glance is ranked again. */
+    var glanceDismissVersion by mutableIntStateOf(0)
+        private set
+    private var undoSerial = 0
+
+    /** Swipe right ([snooze] false): gone until it changes. Swipe left: back in an hour (events: 10 min before). */
+    fun dismissGlance(g: GlanceState, snooze: Boolean) {
+        val id = g.id ?: return
+        val now = System.currentTimeMillis()
+        commitGlanceUndo()
+        val dismissals = app.glanceDismissals
+        val sig = g.signature ?: id
+        if (snooze) dismissals.snooze(id, sig, now, GlanceDismissals.snoozeUntil(now, g.startsAt)) else dismissals.dismiss(id, sig, now)
+        val weight = if (snooze) GlanceMemory.SNOOZE_WEIGHT else GlanceMemory.DISMISS_WEIGHT
+        g.surface?.let { app.glanceMemory.dismissed(it, g.pkg, now, weight) }
+        val clear = g.notificationKey?.takeIf { !snooze && settings.settings.value.glanceSwipeClearsNotification }
+        if (glanceExpanded == id) collapseGlance()
+        glanceUndo = GlanceUndo(id, UNDO_LINE, if (snooze) "Snoozed" else "Dismissed", 0, g.surface, g.pkg, weight, clear, ++undoSerial)
+        glanceDismissVersion++
+    }
+
+    /** A status chip swiped away: right until it changes (or a day), left for an hour. */
+    fun dismissChip(chip: StatusChip, index: Int, snooze: Boolean) {
+        val now = System.currentTimeMillis()
+        commitGlanceUndo()
+        val id = GlanceComposer.chipId(chip)
+        val sig = GlanceComposer.chipSignature(chip)
+        if (snooze) app.glanceDismissals.snooze(id, sig, now, GlanceDismissals.snoozeUntil(now)) else app.glanceDismissals.dismiss(id, sig, now)
+        glanceUndo = GlanceUndo(id, UNDO_CHIPS, if (snooze) "Snoozed" else "Hidden", index, null, null, 0f, null, ++undoSerial)
+        glanceDismissVersion++
+    }
+
+    /** A suggested action swiped away: right is "don't suggest now" (the rest of the day), left is an hour. */
+    fun dismissAction(a: PredictedAction, index: Int, snooze: Boolean) {
+        val now = System.currentTimeMillis()
+        commitGlanceUndo()
+        val id = actionDismissId(a)
+        if (snooze) app.glanceDismissals.snooze(id, id, now, GlanceDismissals.snoozeUntil(now))
+        else app.glanceDismissals.dismiss(id, id, now, ttl = 12 * GlanceDismissals.HOUR)
+        glanceUndo = GlanceUndo(id, UNDO_CHIPS, if (snooze) "Snoozed" else "Not now", index, null, null, 0f, null, ++undoSerial)
+        glanceDismissVersion++
+    }
+
+    /** Suggested actions that were not swiped away. */
+    fun visibleActions(list: List<PredictedAction>, now: Long = System.currentTimeMillis()): List<PredictedAction> =
+        list.filterNot { app.glanceDismissals.isHidden(actionDismissId(it), actionDismissId(it), now) }
+
+    private fun actionDismissId(a: PredictedAction) = "action:${a.suggestion.id}"
+
+    /** Brings back what was just swiped away, and takes back what the glance learned from it. */
+    fun undoGlance() {
+        val u = glanceUndo ?: return
+        glanceUndo = null
+        app.glanceDismissals.restore(u.id)
+        u.kind?.let { app.glanceMemory.undoDismissed(it, u.pkg, u.weight) }
+        glanceDismissVersion++
+        haptics.tick()
+    }
+
+    /** The undo offer [serial] ran out: it goes, and a waiting notification clear goes through. */
+    fun expireGlanceUndo(serial: Int) { if (glanceUndo?.serial == serial) commitGlanceUndo() }
+
+    private fun commitGlanceUndo() {
+        val u = glanceUndo ?: return
+        glanceUndo = null
+        u.clearKey?.let { app.notifications.clear(it) }
+    }
+
     /** Android's own media output switcher (where the sound plays). */
     private fun openOutputPicker(pkg: String?) {
         val shown = Build.VERSION.SDK_INT >= 34 && runCatching {
@@ -908,6 +1017,7 @@ class LauncherController(private val activity: ComponentActivity) {
 
     fun onStop() {
         collapseGlance()
+        commitGlanceUndo()
         app.glanceMemory.left(System.currentTimeMillis())
         // Leaving Home (an app opened): come back to a closed drawer, like every launcher users know.
         menu.dismiss()
@@ -932,6 +1042,10 @@ class LauncherController(private val activity: ComponentActivity) {
 
     companion object {
         const val DOCK_SLOTS = MAX_PREDICTED_DOCK_APPS
+        const val UNDO_LINE = 0
+        const val UNDO_CHIPS = 1
+        /** How long Undo stays after a swipe. */
+        const val UNDO_MS = 4_000L
         const val NEXT_UP = 5
     }
 }

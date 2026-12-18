@@ -44,6 +44,14 @@ data class GlanceState(
     val prominent: Boolean = false,
     /** Device facts behind the chips, read by the glance ranker. */
     val device: DeviceFacts = DeviceFacts(),
+    /** What must change for a swiped-away item to come back (see GlanceDismissals). */
+    val signature: String? = null,
+    /** An event's start, for its snooze ("until 10 minutes before"). */
+    val startsAt: Long? = null,
+    /** The notification behind the item, if any (a swipe may also clear it). */
+    val notificationKey: String? = null,
+    /** The app the item is about, for learning. */
+    val pkg: String? = null,
 )
 
 /**

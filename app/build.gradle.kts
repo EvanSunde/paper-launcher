@@ -12,8 +12,8 @@ android {
         applicationId = "app.paper.launcher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.18.0"
+        versionCode = 24
+        versionName = "0.18.1"
         // Ship one APK for 32-bit and 64-bit ARM devices.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

@@ -46,6 +46,7 @@ class AtmosApp : Application() {
     val contextEngine by lazy { ContextEngine(this) }
     /** What the glance learned you act on or ignore. */
     val glanceMemory by lazy { app.atmos.data.GlanceMemory(getSharedPreferences("atmos_glance", MODE_PRIVATE)) }
+    val glanceDismissals by lazy { app.atmos.data.GlanceDismissals(getSharedPreferences("atmos_glance", MODE_PRIVATE)) }
     /** App shortcuts you start, by time and situation. */
     val actions by lazy { app.atmos.data.ActionPredictor(getSharedPreferences("atmos_actions", MODE_PRIVATE)) }
 

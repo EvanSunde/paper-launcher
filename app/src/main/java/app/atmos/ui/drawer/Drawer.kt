@@ -279,9 +279,13 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         } else {
                             // Rises from the bottom edge with the finger; a slight scale gives it weight.
                             val zoom = 0.97f + 0.03f * p
+                            // Speed shapes it like liquid: a fast fling draws the pane out along its travel
+                            // and narrows it a touch; when it stops, it relaxes back with a soft wobble.
+                            val v = if (settings.motionScale > 0f) controller.drawerVelocity else 0f
+                            val s = (kotlin.math.abs(v) * 0.012f).coerceAtMost(0.05f) * (1f - p * 0.6f)
                             translationY = (1f - p) * controller.drawerTravelPx
-                            scaleX = zoom; scaleY = zoom
-                            transformOrigin = TransformOrigin(0.5f, 0f)
+                            scaleX = zoom * (1f - 0.35f * s); scaleY = zoom * (1f + s)
+                            transformOrigin = TransformOrigin(0.5f, if (v >= 0f) 0f else 1f)
                         }
                         alpha = (p * 5f).coerceIn(0f, 1f)
                         compositingStrategy = CompositingStrategy.ModulateAlpha

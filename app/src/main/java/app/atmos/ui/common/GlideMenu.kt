@@ -12,6 +12,7 @@ import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.core.spring
+import kotlinx.coroutines.launch
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
@@ -45,6 +46,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.graphics.Color
@@ -114,6 +116,12 @@ class GlideMenuState {
         private set
     internal val bounds = mutableStateMapOf<Int, Rect>()
     internal var panel: Rect = Rect.Zero
+    /** Item bounds in the panel's own space (where the highlight is drawn), and that space. */
+    internal val local = HashMap<Int, Rect>()
+    internal var panelCoords: androidx.compose.ui.layout.LayoutCoordinates? = null
+    /** The finger, in root coordinates (-1e4 = none): lights the highlight and pulls the panel. */
+    internal var fingerX by androidx.compose.runtime.mutableFloatStateOf(-1e4f)
+    internal var fingerY by androidx.compose.runtime.mutableFloatStateOf(-1e4f)
     private val stack = ArrayList<Pair<List<MenuItem>, String?>>()
     private var glided = false
     var onTick: () -> Unit = {}
@@ -122,7 +130,8 @@ class GlideMenuState {
     val isOpen get() = request != null
 
     fun open(req: MenuRequest) {
-        bounds.clear(); highlighted = -1; glided = false; stack.clear()
+        bounds.clear(); local.clear(); highlighted = -1; glided = false; stack.clear()
+        fingerX = -1e4f; fingerY = -1e4f
         page = req.items; pageTitle = req.title
         request = req
     }
@@ -132,6 +141,7 @@ class GlideMenuState {
 
     /** [p] is in root (window) coordinates. */
     fun glideTo(p: Offset) {
+        fingerX = p.x; fingerY = p.y
         val i = bounds.entries.firstOrNull { it.value.contains(p) }?.key ?: -1
         if (i != highlighted) {
             highlighted = i
@@ -141,6 +151,7 @@ class GlideMenuState {
 
     /** Called by the gesture that opened the menu when its finger lifts. True when it ran an item. */
     fun release(): Boolean {
+        fingerX = -1e4f; fingerY = -1e4f
         val k = highlighted
         if (k >= 0 && glided) { activate(k); return true }
         highlighted = -1
@@ -160,18 +171,19 @@ class GlideMenuState {
         val kids = item.children?.invoke() ?: return
         stack += page to pageTitle
         page = listOf(back) + kids; pageTitle = item.label
-        bounds.clear(); highlighted = -1; onTick()
+        bounds.clear(); local.clear(); highlighted = -1; onTick()
     }
 
     private fun goBack() {
         val (p, t) = stack.removeLastOrNull() ?: return
-        page = p; pageTitle = t; bounds.clear(); highlighted = -1; onTick()
+        page = p; pageTitle = t; bounds.clear(); local.clear(); highlighted = -1; onTick()
     }
 
     fun select(i: Int) = activate(i)
 
     fun dismiss() {
-        request = null; highlighted = -1; bounds.clear(); stack.clear()
+        request = null; highlighted = -1; bounds.clear(); local.clear(); stack.clear()
+        fingerX = -1e4f; fingerY = -1e4f
     }
 
     private val back = MenuItem("Back", Glyphs.Prev)
@@ -228,7 +240,35 @@ fun GlideMenuOverlay(state: GlideMenuState, wallpaper: AtmosPalette) {
     val palette = if (original) LocalPalette.current else material.palette
     val danger = if (original) Color(0xFFFF7A7A) else material.danger
     val labelBacking = if (original) Color.Transparent else material.labelBacking
-    val origin = remember { floatArrayOf(0.5f, 0f) }
+    // Where the pressed icon sits relative to the panel: the menu grows out of it and shrinks back in.
+    val geo = remember { floatArrayOf(0f, 0f, 0.2f, 0.2f) }
+    val dens = LocalDensity.current.density
+    // The highlight: one tinted glass droplet that glides between items. Its leading edge moves first
+    // and the trailing edge follows, so it stretches as it travels and settles like liquid.
+    val hiTop = remember { Animatable(0f) }; val hiBottom = remember { Animatable(0f) }
+    val hiLeft = remember { Animatable(0f) }; val hiRight = remember { Animatable(0f) }
+    val hiAlpha = remember { Animatable(0f) }
+    LaunchedEffect(state.highlighted, state.page) {
+        val target = state.local[state.highlighted]
+            ?: state.bounds[state.highlighted]?.translate(-state.panel.left, -state.panel.top)
+        if (target == null) { hiAlpha.animateTo(0f, spring(1f, 900f)); return@LaunchedEffect }
+        if (hiAlpha.value < 0.05f || motion <= 0f) {
+            hiTop.snapTo(target.top); hiBottom.snapTo(target.bottom); hiLeft.snapTo(target.left); hiRight.snapTo(target.right)
+            hiAlpha.animateTo(1f, spring(1f, if (motion <= 0f) 10_000f else 900f)); return@LaunchedEffect
+        }
+        val down = target.top > hiTop.value
+        val right = target.left > hiLeft.value
+        val fast = spring<Float>(0.62f, 900f / motion.coerceAtLeast(0.3f)); val slow = spring<Float>(0.7f, 330f / motion.coerceAtLeast(0.3f))
+        launch { hiTop.animateTo(target.top, if (down) slow else fast) }
+        launch { hiBottom.animateTo(target.bottom, if (down) fast else slow) }
+        launch { hiLeft.animateTo(target.left, if (right) slow else fast) }
+        launch { hiRight.animateTo(target.right, if (right) fast else slow) }
+        hiAlpha.animateTo(1f, spring(1f, 900f))
+    }
+    val hiTint = remember(palette.accent, palette.glow, palette.isLight) {
+        val base = androidx.compose.ui.graphics.lerp(palette.accent, palette.glow.copy(alpha = 1f), 0.35f)
+        base.copy(alpha = 1f)
+    }
     // Dwell: pausing on an item with a second level opens it, so gliding never has to lift.
     LaunchedEffect(state.highlighted, state.page) {
         val k = state.highlighted
@@ -267,13 +307,55 @@ fun GlideMenuOverlay(state: GlideMenuState, wallpaper: AtmosPalette) {
                         .width(256.dp)
                         .graphicsLayer {
                             val a = appear.value
+                            val t = a.coerceAtLeast(0f)
+                            // Out of the icon: from its size and place to the full panel, with a gel overshoot
+                            // (the spring may pass 1). Height trails width a little, like a drop spreading.
+                            val ty = (t * t * (3f - 2f * t.coerceAtMost(1f))).let { if (t > 1f) t else it }
                             alpha = GlideMenuMotion.opacity(a)
-                            scaleX = GlideMenuMotion.scaleX(a)
-                            scaleY = GlideMenuMotion.scaleY(a)
-                            transformOrigin = TransformOrigin(origin[0], origin[1])
+                            scaleX = geo[2] + (1f - geo[2]) * t
+                            scaleY = geo[3] + (1f - geo[3]) * ty
+                            translationX = geo[0] * (1f - t).coerceAtLeast(0f)
+                            translationY = geo[1] * (1f - ty).coerceAtLeast(0f)
+                            transformOrigin = TransformOrigin.Center
+                            // Rubber band: past the panel's edge, it leans toward the finger and draws out.
+                            val fy = state.fingerY
+                            if (fy > -1e3f && a > 0.9f && size.height > 0f) {
+                                val top = state.panel.top; val bottom = state.panel.bottom
+                                val over = when { fy < top -> fy - top; fy > bottom -> fy - bottom; else -> 0f }
+                                if (over != 0f) {
+                                    val pull = 12f * dens * kotlin.math.tanh(over / (140f * dens))
+                                    translationY += pull
+                                    scaleY *= 1f + kotlin.math.abs(pull) / size.height * 0.6f
+                                    scaleX *= 1f - kotlin.math.abs(pull) / size.height * 0.15f
+                                }
+                            }
                         }
-                        .onGloballyPositioned { state.panel = it.boundsInRoot() }
+                        .onGloballyPositioned { state.panel = it.boundsInRoot(); state.panelCoords = it }
                         .glass(RoundedCornerShape(26.dp), emphasis = 1.7f, backdropFilter = if (original) null else backdropFilter, classic = true)
+                        .drawBehind {
+                            val al = hiAlpha.value
+                            if (al <= 0.01f) return@drawBehind
+                            val top = hiTop.value; val bottom = hiBottom.value; val l = hiLeft.value; val r = hiRight.value
+                            if (bottom - top < 1f || r - l < 1f) return@drawBehind
+                            val h = bottom - top
+                            val radius = androidx.compose.ui.geometry.CornerRadius(minOf(16f * dens, h / 2f, (r - l) / 2f))
+                            val tl = Offset(l, top); val sz = androidx.compose.ui.geometry.Size(r - l, h)
+                            // Wallpaper-tinted glass: a clear tint you can see on any photo, lit at the top edge.
+                            val strong = if (palette.isLight) 0.30f else 0.38f
+                            drawRoundRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(hiTint.copy(alpha = strong * al), hiTint.copy(alpha = strong * 0.62f * al)), top, bottom),
+                                tl, sz, radius)
+                            // Light under the finger.
+                            val fx = state.fingerX - state.panel.left; val fy = state.fingerY - state.panel.top
+                            if (state.fingerX > -1e3f && fy in top..bottom) {
+                                drawRoundRect(androidx.compose.ui.graphics.Brush.radialGradient(
+                                    listOf(Color.White.copy(alpha = 0.22f * al), Color.Transparent), Offset(fx.coerceIn(l, r), (top + bottom) / 2f), h * 1.6f),
+                                    tl, sz, radius)
+                            }
+                            drawRoundRect(androidx.compose.ui.graphics.Brush.verticalGradient(
+                                listOf(Color.White.copy(alpha = 0.34f * al), Color.White.copy(alpha = 0.06f * al)), top, bottom),
+                                tl, sz, radius, style = androidx.compose.ui.graphics.drawscope.Stroke(1f * dens))
+                        }
                         .padding(vertical = 8.dp),
                 ) {
                     if (req.quick.isNotEmpty() && state.pageTitle == req.title) {
@@ -314,8 +396,12 @@ fun GlideMenuOverlay(state: GlideMenuState, wallpaper: AtmosPalette) {
                 val above = a.top - margin - p.height
                 val y = (if (above > margin * 4) above.toInt() else (a.bottom + margin).toInt())
                     .coerceIn(margin, (constraints.maxHeight - p.height - margin).coerceAtLeast(margin))
-                origin[0] = ((a.center.x - x) / p.width.coerceAtLeast(1)).coerceIn(0.1f, 0.9f)
-                origin[1] = if (y < a.top) 1f else 0f
+                // From the icon's centre and size to the panel's.
+                val pw = p.width.coerceAtLeast(1).toFloat(); val ph = p.height.coerceAtLeast(1).toFloat()
+                geo[0] = a.center.x - (x + pw / 2f)
+                geo[1] = a.center.y - (y + ph / 2f)
+                geo[2] = (a.width / pw).coerceIn(0.12f, 0.6f)
+                geo[3] = (a.height / ph).coerceIn(0.08f, 0.6f)
                 p.place(x, y)
             }
         }
@@ -328,18 +414,22 @@ private fun MenuRow(state: GlideMenuState, i: Int, item: MenuItem, danger: Color
     val palette = LocalPalette.current
     val hi = state.highlighted == i
     val tint = if (item.destructive) danger else palette.onGlass
+    // The item under the finger lifts a touch, like the dock's icons.
+    val lift by androidx.compose.animation.core.animateFloatAsState(if (hi) 1f else 0f, spring(0.55f, 700f), label = "lift")
     Row(
         Modifier
             .fillMaxWidth()
             .padding(horizontal = 6.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(androidx.compose.animation.animateColorAsState(if (hi) palette.accent.copy(alpha = if (LocalLabelBacking.current == Color.Transparent) 0.24f else 0.12f) else palette.accent.copy(alpha = 0f), spring(1f, 1400f), label = "hi").value)
-            .onGloballyPositioned { state.bounds[i] = it.boundsInRoot() }
+            .onGloballyPositioned { c ->
+                state.bounds[i] = c.boundsInRoot()
+                state.panelCoords?.takeIf { it.isAttached }?.let { state.local[i] = it.localBoundingBoxOf(c) }
+            }
             .padding(horizontal = 12.dp, vertical = if (item.subtitle != null) 8.dp else 11.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
         item.icon?.let {
-            Image(it, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(tint))
+            Image(it, null, Modifier.size(19.dp).graphicsLayer { val k = 1f + 0.12f * lift; scaleX = k; scaleY = k }, colorFilter = ColorFilter.tint(tint))
             Spacer(Modifier.width(13.dp))
         }
         Column(Modifier.weight(1f).background(LocalLabelBacking.current, RoundedCornerShape(7.dp)).padding(horizontal = 4.dp, vertical = 2.dp)) {
@@ -360,7 +450,9 @@ private fun QuickButton(state: GlideMenuState, key: Int, item: MenuItem, danger:
         horizontalAlignment = Alignment.CenterHorizontally,
     ) {
         Box(
-            Modifier.size(42.dp).clip(CircleShape).background(if (hi) palette.accent.copy(alpha = 0.16f) else palette.glassTint),
+            Modifier.size(42.dp)
+                .onGloballyPositioned { c -> state.panelCoords?.takeIf { it.isAttached }?.let { state.local[key] = it.localBoundingBoxOf(c) } }
+                .clip(CircleShape).background(palette.glassTint),
             contentAlignment = Alignment.Center,
         ) { item.icon?.let { Image(it, null, Modifier.size(19.dp), colorFilter = ColorFilter.tint(tint)) } }
         Spacer(Modifier.height(4.dp))

@@ -17,6 +17,10 @@ import kotlin.math.sqrt
  * - **road**: the surface under the bottom-centre of the picture, followed upward row by row: where its
  *   middle is at each height, how fast it narrows (perspective) and which way it leans.
  */
+/** What a region of the picture looks like: mean luminance, its most vivid colour and mean chroma (0..1). */
+@Immutable
+data class ClockTone(val luma: Float, val vivid: Color, val chroma: Float)
+
 @Immutable
 class SceneRead(
     val horizon: Float?,
@@ -24,7 +28,37 @@ class SceneRead(
     val water: Color,
     val above: Color,
     val road: Road?,
+    /** The small copy itself (0xAARRGGBB, [toneWidth] wide), for the tone behind the clock; null when not kept. */
+    private val tones: IntArray? = null,
+    private val toneWidth: Int = 0,
 ) {
+    /**
+     * Mean luminance (0..1) and the most vivid colour of a region given as fractions of the picture, from
+     * the small copy (a few hundred pixels at most). Null when the copy was not kept.
+     */
+    fun toneIn(left: Float, top: Float, right: Float, bottom: Float): ClockTone? {
+        val px = tones ?: return null
+        val w = toneWidth.takeIf { it > 0 } ?: return null
+        val h = px.size / w
+        if (h <= 0 || !left.isFinite() || !top.isFinite() || !right.isFinite() || !bottom.isFinite()) return null
+        val x0 = (left * w).toInt().coerceIn(0, w - 1); val x1 = (right * w).toInt().coerceIn(x0 + 1, w)
+        val y0 = (top * h).toInt().coerceIn(0, h - 1); val y1 = (bottom * h).toInt().coerceIn(y0 + 1, h)
+        var lum = 0f; var n = 0
+        var vr = 0f; var vg = 0f; var vb = 0f; var vw = 0f; var chroma = 0f
+        for (y in y0 until y1) for (x in x0 until x1) {
+            val c = px[y * w + x]
+            val r = ((c shr 16) and 255) / 255f; val g = ((c shr 8) and 255) / 255f; val b = (c and 255) / 255f
+            lum += 0.2126f * r + 0.7152f * g + 0.0722f * b; n++
+            val ch = maxOf(r, g, b) - minOf(r, g, b)
+            chroma += ch
+            // Weighted toward the most colourful pixels: the tone a glow would pick up.
+            val wt = ch * ch + 1e-4f
+            vr += r * wt; vg += g * wt; vb += b * wt; vw += wt
+        }
+        if (n == 0) return null
+        return ClockTone(lum / n, Color(vr / vw, vg / vw, vb / vw), chroma / n)
+    }
+
     @Immutable
     class Road(
         /** Middle of the road (0..1 of width) at [atY] (0..1 of height): fit as a straight line. */
@@ -86,7 +120,7 @@ class SceneRead(
             }
             val water = if (best >= 0) meanRows(best + 2, ((bottom ?: 1f) * h).toInt().coerceAtMost(best + h / 4)) else meanRows(h / 3, h * 2 / 3)
             val above = if (best >= 0) meanRows(best - h / 6, best - 1) else meanRows(0, h / 4)
-            return SceneRead(horizon, bottom, water, above, road(px, w, h))
+            return SceneRead(horizon, bottom, water, above, road(px, w, h), px, w)
         }
 
         /** Follows the surface under the bottom-centre upward and fits its middle and width to lines. */

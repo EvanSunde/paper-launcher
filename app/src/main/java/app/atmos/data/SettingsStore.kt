@@ -166,6 +166,14 @@ data class AtmosSettings(
     val clockGenerative: Boolean = true,
     /** Changed digits slide and soften into the next minute. */
     val clockDigitMotion: Boolean = true,
+    // Glance gestures (0.18.1)
+    /** Swiping a glance item right also clears its notification (clearable ones only). */
+    val glanceSwipeClearsNotification: Boolean = false,
+    // Clock glow (0.18.1)
+    /** Liquid glass and Submerged: 0..1 lift of the colour seen through the digits (0 = off). */
+    val clockGlassVibrancy: Float = 0.5f,
+    /** Liquid glass and Submerged: 0..1 light the glass catches and gives off: lit edge, inner light, bloom (0 = off). */
+    val clockGlassGlow: Float = 0.5f,
 ) {
     val glassSpec: app.atmos.ui.glass.GlassSpec get() = app.atmos.ui.glass.GlassSpec(
         darkness = if (glassAutoDarkness) null else glassDarkness, clarity = glassClarity, vibrancy = glassVibrancy,
@@ -313,6 +321,11 @@ class SettingsStore(context: Context) {
         // Clock studio (0.18)
         clockGenerative = prefs.getBoolean("clockGenerative", true),
         clockDigitMotion = prefs.getBoolean("clockDigitMotion", true),
+        // Glance gestures (0.18.1)
+        glanceSwipeClearsNotification = prefs.getBoolean("glanceSwipeClearsNotification", false),
+        // Clock glow (0.18.1)
+        clockGlassVibrancy = prefs.getFloat("clockGlassVibrancy", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
+        clockGlassGlow = prefs.getFloat("clockGlassGlow", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
     )
 
     private fun write(s: AtmosSettings) {
@@ -419,6 +432,11 @@ class SettingsStore(context: Context) {
             // Clock studio (0.18)
             .putBoolean("clockGenerative", s.clockGenerative)
             .putBoolean("clockDigitMotion", s.clockDigitMotion)
+            // Glance gestures (0.18.1)
+            .putBoolean("glanceSwipeClearsNotification", s.glanceSwipeClearsNotification)
+            // Clock glow (0.18.1)
+            .putFloat("clockGlassVibrancy", s.clockGlassVibrancy)
+            .putFloat("clockGlassGlow", s.clockGlassGlow)
             .apply()
     }
 

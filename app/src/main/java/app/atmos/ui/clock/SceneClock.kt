@@ -54,6 +54,7 @@ import androidx.compose.ui.unit.sp
 import app.atmos.core.color.AtmosPalette
 import app.atmos.data.ClockMode
 import app.atmos.core.motion.LocalMotionScale
+import app.atmos.ui.common.LocalSettings
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Calendar
@@ -128,6 +129,10 @@ fun SceneClock(
     style: ClockStyle? = null,
     /** Changed digits slide and soften into the next minute (also needs launcher motion). */
     digitMotion: Boolean = true,
+    /** Liquid glass and Submerged: 0..1 lift of the colour seen through the digits. */
+    glassVibrancy: Float = LocalSettings.current.clockGlassVibrancy,
+    /** Liquid glass and Submerged: 0..1 lit edge, inner light and bloom (off in low power). */
+    glassGlow: Float = LocalSettings.current.clockGlassGlow,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
@@ -236,6 +241,24 @@ fun SceneClock(
         glassMaterial(glassLook, stage?.subjectCoverage ?: 0f, halo)
     }
 
+    // Vibrancy and glow (glass and water faces only). The glow's masks are made once per atlas, off the
+    // main thread; until they exist the face draws without bloom and inner light.
+    val glowFace = face == ClockFace.Glass || face == ClockFace.Water
+    val vibAmount = if (glowFace) glassVibrancy.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f else 0f
+    val glowAmount = if (glowFace && !lowPower) glassGlow.takeIf(Float::isFinite)?.coerceIn(0f, 1f) ?: 0f else 0f
+    var glowBuilt by remember { mutableStateOf<Pair<DigitAtlas, GlowAtlas>?>(null) }
+    LaunchedEffect(atlas, glowAmount > 0f) {
+        if (glowAmount <= 0f || GlowAtlas.cached(atlas) != null) return@LaunchedEffect
+        val built = runCatching { withContext(Dispatchers.Default) { GlowAtlas.of(atlas) } }.getOrNull() ?: return@LaunchedEffect
+        glowBuilt = atlas to built
+    }
+    val glowMasks = if (glowAmount > 0f) glowBuilt?.takeIf { it.first === atlas }?.second ?: GlowAtlas.cached(atlas) else null
+    val caustics = remember(face, glowAmount > 0f) {
+        if (face == ClockFace.Water && glowAmount > 0f && Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(CAUSTIC_AGSL) }.getOrNull() else null
+    }
+    val tone = remember { ToneMemo() }
+    val filters = remember { FilterMemo() }
+
     val colorDensity = glassDensitySaturation(glass.density)
     val photoDensityFilter = remember(face, colorDensity) {
         if (face != ClockFace.Glass || colorDensity == 1f) null
@@ -280,19 +303,31 @@ fun SceneClock(
         }
         val prev = previous
         val d = DrawCtx(this, atlas, geo, prev, shown, rollNow, stacked, look)
+        // What is behind the clock: its tone sets how much vibrancy lifts and the glow's colour.
+        val behind = if (glowFace) tone.at(stage, pos, geo.width * k, geo.height * k) else null
+        val luma = behind?.luma ?: if (ink.isLight) 0.68f else 0.30f
+        val vib = clockVibrancy(vibAmount, luma)
+        val glow = GlowPass(glowAmount, clockBloom(glowAmount, luma), glowMasks, stage?.lightSide ?: 0f)
         if (k != 1f) drawContext.transform.scale(k, k, Offset.Zero)
         when (face) {
             ClockFace.Poster -> drawPoster(d, ink, mode)
             ClockFace.Monolith -> drawMonolith(d, ink, tilt(), r, stage?.lightSide ?: 0f, lowPower)
-            ClockFace.Glass -> drawGlass(d, ink, stage, pos, stage?.lightSide ?: 0f, k, glass, lens, glassRefraction, photoDensityFilter,
-                glassOutlineContrast(glassLook, halo, stage?.scene != null), glassFinish)
+            ClockFace.Glass -> drawGlass(d, ink, stage, pos, stage?.lightSide ?: 0f, k, glass, lens, glassRefraction,
+                if (vib.identity) photoDensityFilter else filters.of(vib, colorDensity),
+                glassOutlineContrast(glassLook, halo, stage?.scene != null), glassFinish,
+                vib, glow.copy(tint = tone.tint(ink.accent, water = false)))
             ClockFace.Cloud -> drawCloud(d, ink, r, time)
             ClockFace.Water -> {
                 val seconds = if (lowPower || launcherMotion <= 0f) 0f else waterTime
                 // A gentle continuous flow, a swell after each reveal, and slosh when the phone moves.
                 val flow = if (waterFlow && seconds > 0f) 0.32f * waterMotion else 0f
-                val ripple = (max(waterRippleMotion(seconds, waterMotion), flow) + slosh * 0.7f * waterMotion).coerceIn(0f, 1.2f)
-                drawWater(d, ink, stage, pos, lens, k, density.density, glassLook, ripple, seconds * 1.6f + sloshPhase + tilt().x * 1.2f)
+                val swell = max(waterRippleMotion(seconds, waterMotion), flow)
+                val ripple = (swell + slosh * 0.7f * waterMotion).coerceIn(0f, 1.2f)
+                // Caustics only while the water is actually moving: never on a still Home.
+                val causticAmount = if (seconds > 0f && (waterFlow || seconds < 5f)) (swell * 4f + slosh * waterMotion).coerceIn(0f, 1f) else 0f
+                drawWater(d, ink, stage, pos, lens, k, density.density, glassLook, ripple, seconds * 1.6f + sloshPhase + tilt().x * 1.2f,
+                    vib, if (vib.identity) null else filters.of(vib, 1f),
+                    glow.copy(tint = tone.tint(waterColor(glassLook, stage, ink), water = true)), caustics, causticAmount)
             }
             ClockFace.Lane -> drawPerspective(d, ink, stage, pos, k, perspectiveStrength, perspectiveSurface)
             ClockFace.Board -> drawBoard(d, ink, r)
@@ -419,11 +454,12 @@ private class DrawCtx(
         }
     }
 
-    fun glyph(map: Map<Char, Glyph>, ch: Char, x: Float, base: Float, color: Color, alpha: Float = 1f, dx: Float = 0f, dy: Float = 0f, blend: BlendMode = BlendMode.SrcOver) {
+    fun glyph(map: Map<Char, Glyph>, ch: Char, x: Float, base: Float, color: Color, alpha: Float = 1f, dx: Float = 0f, dy: Float = 0f, blend: BlendMode = BlendMode.SrcOver,
+        softens: Boolean = map !== a.soft) {
         val gl = map[ch] ?: return
         if (alpha <= 0.003f) return
         // A digit in motion trades its sharp mask for the soft one: a cheap blur-fade.
-        val soften = if (map !== a.soft) fading else 0f
+        val soften = if (softens) fading else 0f
         if (soften < 0.98f) s.drawImage(
             gl.image, IntOffset.Zero, IntSize(gl.image.width, gl.image.height),
             IntOffset((x + gl.dx + dx).roundToInt(), (base + gl.dy + dy).roundToInt()), IntSize(gl.w, gl.h),
@@ -440,8 +476,9 @@ private class DrawCtx(
     }
 
     /** All characters in one call: [map] masks tinted [color], shifted by (dx, dy). */
-    fun all(map: Map<Char, Glyph>, color: Color, alpha: Float = 1f, dx: Float = 0f, dy: Float = 0f, blend: BlendMode = BlendMode.SrcOver) =
-        each { ch, x, base, al, rdy, _ -> glyph(map, ch, x, base, color, alpha * al, dx, dy + rdy, blend) }
+    fun all(map: Map<Char, Glyph>, color: Color, alpha: Float = 1f, dx: Float = 0f, dy: Float = 0f, blend: BlendMode = BlendMode.SrcOver,
+        softens: Boolean = map !== a.soft) =
+        each { ch, x, base, al, rdy, _ -> glyph(map, ch, x, base, color, alpha * al, dx, dy + rdy, blend, softens) }
 
     val bounds: Rect get() = Rect(-a.size * 0.5f, -a.size * 0.5f, g.width + a.size * 0.5f, g.height + a.size * 0.8f)
 
@@ -506,9 +543,12 @@ private fun drawMonolith(d: DrawCtx, ink: AtmosPalette, tilt: Offset, r: Float, 
 }
 
 /** The body is the photo itself. Use a shaped edge, not contrasting ink, for legibility. */
-private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float, photoFilter: ColorFilter?, contrast: Float, finish: Float = 0.25f) = with(d) {
+private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float, photoFilter: ColorFilter?, contrast: Float, finish: Float = 0.25f,
+    vib: ClockVibrancy = ClockVibrancy.IDENTITY, glow: GlowPass = GlowPass.OFF) = with(d) {
     val darkInk = ink.isLight
     val edgeInk = if (darkInk) Color.Black else Color.White
+    glowAround(glow)
+    var lensDrawn = false
     all(a.soft, if (darkInk) Color.White else Color.Black, alpha = 0.32f * contrast * (if (look.styled) look.shadow / 0.5f else 1f),
         dx = if (look.styled) a.size * look.shadowX * 0.7f else 0f, dy = if (look.styled) a.size * look.shadowY * 0.7f else a.size * 0.018f)
     layer {
@@ -531,6 +571,10 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
                 lens.setFloatUniform("bevel", (a.size * 0.055f).coerceAtLeast(1f))
                 lens.setFloatUniform("incidence", light.coerceIn(-1f, 1f))
                 lens.setFloatUniform("reflectivity", 0.66f * glass.reflection)
+                lens.setVibrancy(vib)
+                lens.setFloatUniform("glow", glow.amount)
+                lens.setFloatUniform("glowColor", glow.tint.red, glow.tint.green, glow.tint.blue)
+                lensDrawn = true
                 each { ch, x, base, alpha, dy, _ ->
                     val glyph = a.fill[ch] ?: return@each
                     if (alpha <= 0.003f) return@each
@@ -570,6 +614,8 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
             s.drawRect(ink.glassTint.copy(alpha = (0.045f + glass.pigment * 0.17f).coerceAtMost(0.20f)),
                 bounds.topLeft, bounds.size, blendMode = BlendMode.SrcIn)
         }
+        // The lens draws its own specular line from the true contour normal.
+        glowWithin(glow, specular = !lensDrawn)
     }
     val lx = if (light > 0.2f) 1f else if (light < -0.2f) -1f else 0.4f
     val off = max(1.6f, a.size * 0.009f)
@@ -581,7 +627,7 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
         drawPatch(s, reflectedPhoto, stage.screenWidth, stage.screenHeight, pos, bounds, BlendMode.SrcIn,
             1f, shift = Offset(-lx * a.size * 0.12f, -a.size * 0.09f), k = k, filter = photoFilter)
     }
-    if (glass.gleam > 0f) layer(alpha = glass.gleam) {
+    if (glass.gleam > 0f) layer(alpha = (glass.gleam * (1f + 0.45f * glow.amount)).coerceAtMost(1f)) {
         all(a.fill, rim)
         all(a.fill, Color.White, dx = -lx * off, dy = off, blend = BlendMode.DstOut)
     }
@@ -591,6 +637,116 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
     }
     // Keep the contour at the edge, separate from the decorative Fresnel and glass density.
     all(a.line, edgeInk, alpha = 0.78f * contrast)
+}
+
+/** One frame's glow: [amount] 0..1 (0 = none), [bloom] its adapted halo strength, and the light's side. */
+private data class GlowPass(val amount: Float, val bloom: Float, val masks: GlowAtlas?, val light: Float, val tint: Color = Color.White) {
+    companion object { val OFF = GlowPass(0f, 0f, null, 0f) }
+}
+
+private fun lightX(light: Float) = if (light > 0.2f) 1f else if (light < -0.2f) -1f else 0.4f
+
+/** Light the glass gives off around itself: a wide bloom and a close glow, screened onto the wallpaper. */
+private fun DrawCtx.glowAround(glow: GlowPass) {
+    if (glow.amount <= 0f) return
+    glow.masks?.let { all(it.bloom, glow.tint, alpha = (0.66f * glow.bloom).coerceAtMost(1f), blend = BlendMode.Screen, softens = false) }
+    all(a.soft, glow.tint, alpha = 0.30f * glow.amount, blend = BlendMode.Screen, softens = false)
+}
+
+/**
+ * Light inside the glass, drawn into a glyph layer (SrcAtop keeps it within the digits): a soft inner
+ * light along the contour and, without the lens shader, a thin specular line on the side facing the light.
+ */
+private fun DrawCtx.glowWithin(glow: GlowPass, specular: Boolean) {
+    if (glow.amount <= 0f) return
+    glow.masks?.let { all(it.inner, lighter(glow.tint, 0.35f), alpha = 0.58f * glow.amount, blend = BlendMode.SrcAtop, softens = false) }
+    if (specular) {
+        val lx = lightX(glow.light)
+        val off = max(1.6f, a.size * 0.009f) * 1.2f
+        all(a.line, Color.White, alpha = 0.62f * glow.amount, dx = lx * off, dy = -off, blend = BlendMode.SrcAtop, softens = false)
+    }
+}
+
+/** Moving caustics just around the submerged digits, masked by each digit's bloom. */
+@androidx.annotation.RequiresApi(33)
+private fun DrawCtx.drawCaustics(glow: GlowPass, shader: RuntimeShader, amount: Float, phase: Float, level: Float, tint: Color) {
+    val masks = glow.masks ?: return
+    // Offset past the pattern's symmetric start, where its filaments line up in a grid.
+    shader.setFloatUniform("phase", phase * 0.42f + 11f)
+    shader.setFloatUniform("cell", a.size * 0.62f)
+    shader.setFloatUniform("level", level)
+    shader.setFloatUniform("band", g.height * 0.45f)
+    shader.setFloatUniform("tint", tint.red, tint.green, tint.blue)
+    shader.setFloatUniform("amount", (amount * glow.amount * 1.1f).coerceAtMost(1f))
+    // Caustics form under the surface only: the shader never runs above it.
+    val top = level - g.height * 0.45f * 0.25f
+    each { ch, x, base, alpha, dy, _ ->
+        val m = masks.bloom[ch] ?: return@each
+        val mask = masks.bloomShader(ch) ?: return@each
+        if (alpha <= 0.003f) return@each
+        val ox = (x + m.dx).roundToInt().toFloat()
+        val oy = (base + m.dy + dy).roundToInt().toFloat()
+        val from = max(oy, top)
+        if (from >= oy + m.h) return@each
+        shader.setInputShader("mask", mask)
+        shader.setFloatUniform("maskOrigin", ox, oy)
+        shader.setFloatUniform("maskScale", m.w.toFloat() / m.image.width.coerceAtLeast(1))
+        s.drawRect(ShaderBrush(shader), Offset(ox, from), Size(m.w.toFloat(), oy + m.h - from), alpha = alpha, blendMode = BlendMode.Screen)
+    }
+}
+
+/** What is behind the clock, re-read only when the clock moves by a few pixels or the photo changes. */
+private class ToneMemo {
+    private var read: SceneRead? = null
+    private var key = Long.MIN_VALUE
+    private var value: ClockTone? = null
+
+    fun at(stage: ClockStage?, pos: WindowPos, w: Float, h: Float): ClockTone? {
+        val r = stage?.read ?: run { read = null; value = null; return null }
+        val sw = stage.screenWidth.coerceAtLeast(1).toFloat()
+        val sh = stage.screenHeight.coerceAtLeast(1).toFloat()
+        fun q(v: Float) = (v / 24f).roundToInt().toLong() and 0xFFFF
+        val key = q(pos.x) or (q(pos.y) shl 16) or (q(w) shl 32) or (q(h) shl 48)
+        if (r === read && key == this.key) return value
+        val m = h * 0.35f
+        value = r.toneIn((pos.x - m) / sw, (pos.y - m) / sh, (pos.x + w + m) / sw, (pos.y + h + m) / sh)
+        read = r
+        this.key = key
+        return value
+    }
+
+    private var tintFrom: ClockTone? = null
+    private var tintBase = Color.Unspecified
+    private var tintWater = false
+    private var tint = Color.White
+
+    /** The glow's colour for the last tone read, made again only when its inputs change. */
+    fun tint(fallback: Color, water: Boolean): Color {
+        if (tintFrom === value && tintBase == fallback && tintWater == water && tintBase != Color.Unspecified) return tint
+        tint = clockGlowTint(value, fallback, mix = if (water) fallback else null)
+        tintFrom = value; tintBase = fallback; tintWater = water
+        return tint
+    }
+}
+
+/** The vibrancy colour filter for the paths without a runtime shader, rebuilt only when it changes. */
+private class FilterMemo {
+    private var vib: ClockVibrancy? = null
+    private var extra = Float.NaN
+    private var filter: ColorFilter? = null
+
+    fun of(v: ClockVibrancy, extraSaturation: Float): ColorFilter {
+        filter?.let { if (v == vib && extraSaturation == extra) return it }
+        return ColorFilter.colorMatrix(v.matrix(extraSaturation)).also { filter = it; vib = v; extra = extraSaturation }
+    }
+}
+
+@androidx.annotation.RequiresApi(33)
+private fun RuntimeShader.setVibrancy(v: ClockVibrancy) {
+    setFloatUniform("vibSaturation", v.saturation)
+    setFloatUniform("vibContrast", v.contrast)
+    setFloatUniform("vibPivot", v.pivot)
+    setFloatUniform("vibLift", v.lift)
 }
 
 /** Draw inside an existing digit mask; frost is a second photo sample, never a black or white wash. */
@@ -627,9 +783,11 @@ private fun drawCloud(d: DrawCtx, ink: AtmosPalette, r: Float, time: Float) = wi
 private fun drawWater(
     d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, shader: RuntimeShader?,
     k: Float, dens: Float, look: GlassLook, ripple: Float, phase: Float,
+    vib: ClockVibrancy = ClockVibrancy.IDENTITY, vibFilter: ColorFilter? = null, glow: GlowPass = GlowPass.OFF,
+    caustics: RuntimeShader? = null, causticAmount: Float = 0f,
 ) = with(d) {
     val read = stage?.read
-    val water = if (look.waterTint != 0) Color(look.waterTint) else read?.water ?: lerp(ink.accent, Color(0xFF367D99), 0.48f)
+    val water = waterColor(look, stage, ink)
     val depth = look.waterDepth.coerceIn(0f, 1f)
     val dye = (look.waterDye * (0.36f + depth * 1.06f)).coerceIn(0f, 1f)
     val lens = look.waterLens.coerceIn(0f, 1f)
@@ -645,6 +803,10 @@ private fun drawWater(
     fun crest(x: Float) = level + swell * sin(x / waveWidth * 6.2831853f + crestPhase)
     val deep = lerp(base, water, 0.80f * dye)
     val photo = stage?.sceneImage
+    glowAround(glow)
+    if (Build.VERSION.SDK_INT >= 33 && caustics != null && causticAmount > 0.003f && glow.amount > 0f) {
+        drawCaustics(glow, caustics, causticAmount, phase, if (fraction != null) level else -1e5f, lighter(glow.tint, 0.4f))
+    }
     all(a.soft, contrast, alpha = 0.26f, dy = a.size * 0.02f)
     layer {
         all(a.fill, Color.White)
@@ -665,6 +827,7 @@ private fun drawWater(
             shader.setFloatUniform("ripple", ripple)
             shader.setFloatUniform("phase", phase)
             shader.setFloatUniform("waterColor", water.red, water.green, water.blue)
+            shader.setVibrancy(vib)
             s.clipRect(bounds.left, if (fraction != null) level - swell - 2f else bounds.top, bounds.right, bounds.bottom) {
                 s.drawRect(ShaderBrush(shader), bounds.topLeft, bounds.size,
                     alpha = 0.89f, blendMode = BlendMode.SrcAtop)
@@ -675,7 +838,7 @@ private fun drawWater(
                 val wet = Rect(bounds.left, if (fraction != null) level else bounds.top, bounds.right, bounds.bottom)
                 // Take the displaced photo through the same existing mask, not a tint plate.
                 drawRefractedPatch(s, photo, stage.screenWidth, stage.screenHeight, Offset(pos.x, pos.y),
-                    wet, k, lens, 0.69f * lens, wave = ripple * sin(phase))
+                    wet, k, lens, 0.69f * lens, colorFilter = vibFilter, wave = ripple * sin(phase))
                 if (gloss > 0.003f) {
                     val reflectionBand = Rect(wet.left, wet.top, wet.right,
                         (wet.top + g.height * 0.40f).coerceAtMost(wet.bottom))
@@ -715,11 +878,15 @@ private fun drawWater(
             s.drawPath(ridge, lighter(water, 0.74f).copy(alpha = 0.28f + 0.39f * gloss),
                 style = androidx.compose.ui.graphics.drawscope.Stroke(thin * 1.3f), blendMode = BlendMode.SrcAtop)
         }
+        glowWithin(glow, specular = true)
     }
     all(a.line, ink.onWallpaper, alpha = 0.37f)
 }
 
 private fun deeperWaterEdge(water: Color) = darker(water, 0.66f)
+
+private fun waterColor(look: GlassLook, stage: ClockStage?, ink: AtmosPalette) =
+    if (look.waterTint != 0) Color(look.waterTint) else stage?.read?.water ?: lerp(ink.accent, Color(0xFF367D99), 0.48f)
 
 /**
  * A restrained curved projection: the photo's guide sets the direction of recession, but even
@@ -911,7 +1078,7 @@ uniform float pixelScale;
 uniform float amplitude;
 """
 
-private const val GLASS_AGSL = LENS_COORDINATES + """
+private const val GLASS_AGSL = LENS_COORDINATES + VIBRANCY_AGSL + """
 uniform shader glyphMask;
 uniform float2 glyphOrigin;
 uniform float2 glyphSize;
@@ -922,6 +1089,8 @@ uniform float reflectionSpread;
 uniform float transmission;
 uniform float densityWeight;
 uniform float colorDensity;
+uniform float glow;
+uniform float3 glowColor;
 float coverage(float2 p) { return float(glyphMask.eval(p).a); }
 float2 edge(float2 p, float b) {
     return float2(coverage(p - float2(b, 0.0)) - coverage(p + float2(b, 0.0)),
@@ -932,7 +1101,8 @@ half4 main(float2 p) {
     float a = coverage(local);
     if (a < 0.004) { return half4(0.0); }
     // The contour, including the counter holes, shapes the bead's two-scale rounded shoulder.
-    float2 gradient = edge(local, bevel) * 0.72 + edge(local, bevel * 0.43) * 0.28;
+    float2 fine = edge(local, bevel * 0.43);
+    float2 gradient = edge(local, bevel) * 0.72 + fine * 0.28;
     float2 core = (local / max(glyphSize, float2(1.0)) - 0.5) * 2.0;
     float2 q = origin + p * pixelScale;
     float2 bend = amplitude * (core * 0.27 + gradient * 0.73);
@@ -944,13 +1114,18 @@ half4 main(float2 p) {
     float3 reflected = float3(wall.eval((q + gradient * reflectionSpread + key * reflectionSpread * 0.86) * textureScale).rgb);
     float3 color = mix(transmitted, mix(reflected, float3(1.0), facing * 0.12), fresnel);
     float grayValue = dot(color, float3(0.213, 0.715, 0.072));
-    float3 rich = clamp(mix(float3(grayValue), color, colorDensity), float3(0.0), float3(1.0));
+    float3 rich = vivid(clamp(mix(float3(grayValue), color, colorDensity), float3(0.0), float3(1.0)));
+    // Glow: a thin specular line where the contour faces the light, and a faint lit shoulder all round.
+    float rim = min(length(fine), 1.0);
+    float lit = max(dot(fine / max(length(fine), 0.001), key), 0.0);
+    float spec = glow * rim * (lit * lit * 0.9 + 0.12 * radius);
+    rich = clamp(rich + spec * mix(float3(1.0), glowColor, 0.3), 0.0, 1.0);
     float opacity = a * max(min(transmission * densityWeight, 1.0), fresnel);
     return half4(half3(rich * opacity), half(opacity));
 }
 """
 
-private const val WATER_AGSL = LENS_COORDINATES + """
+private const val WATER_AGSL = LENS_COORDINATES + VIBRANCY_AGSL + """
 uniform float level;
 uniform float span;
 uniform float swell;
@@ -983,7 +1158,7 @@ half4 main(float2 p) {
     float3 reflected = float3(wall.eval((q + float2(shift.x * 13.0, -max(below, 0.0) * pixelScale * 0.75 - 12.0)) * textureScale).rgb);
     float fresnel = gloss * (0.08 + 0.41 * exp(-depth * 6.0)) * (0.45 + 0.55 * streak);
     float3 sheen = mix(reflected, float3(1.0), streak * 0.27);
-    float3 color = clamp(mix(body, sheen, fresnel) + gloss * streak * 0.10 * exp(-depth * 2.5), 0.0, 1.0);
+    float3 color = vivid(clamp(mix(body, sheen, fresnel) + gloss * streak * 0.10 * exp(-depth * 2.5), 0.0, 1.0));
     return half4(half3(color * wet), half(wet));
 }
 """

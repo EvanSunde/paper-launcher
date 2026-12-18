@@ -124,8 +124,37 @@ class GlanceMemory(private val prefs: SharedPreferences? = null) {
         if (shownAt > 0L && !actedThisVisit && now - shownAt >= 2_000L) ignored(kind, shownPkg, now)
     }
 
+    /**
+     * Swiped away on Home: a deliberate "not this". Unlike a passive [ignored] it is never throttled, and it
+     * counts several times as much, so the kind (and app) fades from the line. Snoozing passes a lighter weight.
+     * Also settles the visit, so leaving Home does not count the same item again.
+     */
+    @Synchronized
+    fun dismissed(kind: GlanceKind, pkg: String?, now: Long, weight: Float = DISMISS_WEIGHT) {
+        decay(now)
+        kinds.getOrPut(kind.name) { Tally() }.ignores += weight
+        pkg?.let { apps.getOrPut(it) { Tally() }.ignores += weight }
+        actedThisVisit = true
+        save()
+    }
+
+    /** Undo of [dismissed]: takes the same weight back. */
+    @Synchronized
+    fun undoDismissed(kind: GlanceKind, pkg: String?, weight: Float = DISMISS_WEIGHT) {
+        kinds[kind.name]?.let { it.ignores = (it.ignores - weight).coerceAtLeast(0f) }
+        pkg?.let { p -> apps[p]?.let { it.ignores = (it.ignores - weight).coerceAtLeast(0f) } }
+        save()
+    }
+
     @Synchronized
     fun reset() { kinds.clear(); apps.clear(); lastIgnore.clear(); heldId = null; save() }
+
+    companion object {
+        /** A swipe right: four times a passive ignore. */
+        const val DISMISS_WEIGHT = 1f
+        /** A swipe left: "later", not "never". */
+        const val SNOOZE_WEIGHT = 0.35f
+    }
 
     private fun decay(now: Long) {
         val day = now / 86_400_000L
@@ -153,5 +182,92 @@ class GlanceMemory(private val prefs: SharedPreferences? = null) {
         dec(p.getString("kinds", null), kinds)
         dec(p.getString("apps", null), apps)
         lastDecayDay = p.getLong("day", 0L)
+    }
+}
+
+/**
+ * What was swiped off Home's glance (the line, its card, a chip) and until when. A dismissed item stays
+ * hidden until its content materially changes (its [signature]: a new message, a new delivery state, a
+ * new plug-in) or a day passes; a snoozed one until its time is up (or it materially changes). A handful
+ * of strings in SharedPreferences, written only when you swipe.
+ */
+class GlanceDismissals(private val prefs: SharedPreferences? = null) {
+    private class Entry(val signature: String, val until: Long, val snoozed: Boolean)
+
+    private val entries = LinkedHashMap<String, Entry>()
+
+    init { load() }
+
+    /** Swipe right: hidden while the content stays the same, for at most [ttl]. */
+    @Synchronized
+    fun dismiss(id: String, signature: String, now: Long, ttl: Long = DAY) {
+        prune(now)
+        entries.remove(id); entries[id] = Entry(signature, now + ttl, snoozed = false)
+        save()
+    }
+
+    /** Swipe left: hidden until [until] (see [snoozeUntil]). */
+    @Synchronized
+    fun snooze(id: String, signature: String, now: Long, until: Long) {
+        prune(now)
+        entries.remove(id); entries[id] = Entry(signature, until, snoozed = true)
+        save()
+    }
+
+    /** Undo: the item comes back at once. */
+    @Synchronized
+    fun restore(id: String) { if (entries.remove(id) != null) save() }
+
+    @Synchronized
+    fun isHidden(id: String, signature: String, now: Long): Boolean {
+        val e = entries[id] ?: return false
+        return now < e.until && e.signature == signature
+    }
+
+    @Synchronized
+    fun isSnoozed(id: String): Boolean = entries[id]?.snoozed == true
+
+    @Synchronized
+    fun clear() { entries.clear(); save() }
+
+    private fun prune(now: Long) {
+        entries.entries.removeAll { it.value.until <= now }
+        while (entries.size > MAX) entries.remove(entries.keys.first())
+    }
+
+    private fun save() {
+        val p = prefs ?: return
+        val o = JSONObject()
+        entries.forEach { (k, e) -> o.put(k, JSONObject().put("s", e.signature).put("u", e.until).put("z", e.snoozed)) }
+        p.edit().putString(KEY, o.toString()).apply()
+    }
+
+    private fun load() {
+        val raw = prefs?.getString(KEY, null) ?: return
+        runCatching {
+            val o = JSONObject(raw)
+            o.keys().forEach { k -> val e = o.getJSONObject(k); entries[k] = Entry(e.getString("s"), e.getLong("u"), e.optBoolean("z")) }
+        }
+    }
+
+    companion object {
+        private const val KEY = "dismissed"
+        private const val MAX = 64
+        const val MINUTE = 60_000L
+        const val HOUR = 60 * MINUTE
+        const val DAY = 24 * HOUR
+
+        /**
+         * A snooze lasts an hour; an event's lasts until it is 10 minutes away (or, already that close,
+         * until it starts).
+         */
+        fun snoozeUntil(now: Long, startsAt: Long? = null): Long {
+            if (startsAt != null) {
+                val tenBefore = startsAt - 10 * MINUTE
+                if (tenBefore > now) return tenBefore
+                if (startsAt > now) return startsAt
+            }
+            return now + HOUR
+        }
     }
 }

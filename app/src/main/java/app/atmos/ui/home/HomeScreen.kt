@@ -70,6 +70,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.CustomAccessibilityAction
+import androidx.compose.ui.semantics.customActions
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.onLongClick
 import androidx.compose.ui.semantics.role
@@ -236,17 +238,31 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
                     .graphicsLayer { alpha = if (controller.clockEdit != null) 0.25f else 1f },
                 horizontalAlignment = align,
             ) {
-                Box(Modifier.onSizeChanged { lineHeight = it.height }) { GlanceLine(now, glance, controller) }
-                GlanceDetailPanel(glance, controller)
-                val statusChips = if (settings.showStatusChips) glance.chips else emptyList()
-                val actions = if (settings.actionSuggestions) controller.predictedActions else emptyList()
-                if (statusChips.isNotEmpty() || actions.isNotEmpty()) {
-                    Column(Modifier.onSizeChanged { chipsHeight = it.height }) {
-                        Spacer(Modifier.height(12.dp))
-                        ChipRow(statusChips, actions, controller, private = settings.glancePrivate)
+                val undo = controller.glanceUndo
+                Box(Modifier.onSizeChanged { lineHeight = it.height }) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        // The line gives way (ellipsis) so Undo always fits beside it.
+                        Box(Modifier.weight(1f, fill = false)) { GlanceLine(now, glance, controller) }
+                        if (undo != null && undo.place == LauncherController.UNDO_LINE) {
+                            Spacer(Modifier.width(10.dp))
+                            UndoPill(undo, controller)
+                        }
                     }
                 }
-                val hasChips = statusChips.isNotEmpty() || actions.isNotEmpty()
+                GlanceDetailPanel(glance, controller)
+                val statusChips = if (settings.showStatusChips) glance.chips else emptyList()
+                val dismissVersion = controller.glanceDismissVersion
+                val actions = if (settings.actionSuggestions) {
+                    remember(controller.predictedActions, dismissVersion, now) { controller.visibleActions(controller.predictedActions) }
+                } else emptyList()
+                val chipUndo = undo?.takeIf { it.place == LauncherController.UNDO_CHIPS }
+                val hasChips = statusChips.isNotEmpty() || actions.isNotEmpty() || chipUndo != null
+                if (hasChips) {
+                    Column(Modifier.onSizeChanged { chipsHeight = it.height }) {
+                        Spacer(Modifier.height(12.dp))
+                        ChipRow(statusChips, actions, controller, private = settings.glancePrivate, undo = chipUndo)
+                    }
+                }
                 LaunchedEffect(hasChips) { if (!hasChips) chipsHeight = 0 }
             }
         }
@@ -281,10 +297,18 @@ private fun GlanceLine(now: Long, glance: GlanceState, controller: LauncherContr
     val date = remember(now / 60_000) { SimpleDateFormat(pattern, Locale.getDefault()).format(Date(now)) }
     // With the card open, the card carries the item; the line steps back to just the date.
     val text = listOfNotNull(date, glance.line.takeIf { controller.glanceExpanded == null }).joinToString("  ·  ")
+    // Swipe the item right to dismiss it, left to snooze it; the next best slides in.
+    val swipe = remember { GlanceSwipeState() }
+    val swipeable = glance.id != null && glance.line != null && controller.glanceExpanded == null && controller.clockEdit == null
     AnimatedContent(
         targetState = text,
         transitionSpec = { fadeIn(Springs.Gentle.spec()) togetherWith fadeOut(Springs.Snappy.spec()) },
         label = "glance",
+        modifier = Modifier.glanceSwipe(
+            swipe, swipeable,
+            onCommit = { right -> controller.dismissGlance(glance, snooze = !right) },
+            onThreshold = { controller.haptics.threshold() },
+        ),
     ) { t ->
         Text(
             t,
@@ -301,6 +325,7 @@ private fun GlanceLine(now: Long, glance: GlanceState, controller: LauncherContr
                 .semantics(mergeDescendants = true) {
                     role = Role.Button
                     onClick(label = if (glance.detail != null) "Show more" else null) { controller.toggleGlance(glance); true }
+                    if (swipeable) customActions = glanceActions(glance, controller)
                 }
                 .pointerInput(glance) { detectTapGestures { controller.toggleGlance(glance) } },
         )
@@ -323,6 +348,8 @@ private fun GlanceDetailPanel(glance: GlanceState, controller: LauncherControlle
     LaunchedEffect(expanded, detail) { if (expanded && detail != null) shown = glance to detail }
     LaunchedEffect(expanded) { open.animateTo(if (expanded) 1f else 0f, Springs.Gentle.spec(motion)) }
     val present by remember { derivedStateOf { open.value > 0.002f || open.targetValue > 0f } }
+    val swipe = remember { GlanceSwipeState() }
+    LaunchedEffect(expanded) { if (expanded) { swipe.x.snapTo(0f); swipe.y.snapTo(0f) } }
     val (owner, content) = shown ?: return
     if (!present) return
     Box(
@@ -334,7 +361,8 @@ private fun GlanceDetailPanel(glance: GlanceState, controller: LauncherControlle
             }
             .graphicsLayer {
                 val f = open.value.coerceIn(0f, 1f)
-                alpha = f; clip = true
+                // Clipped only while it grows or shrinks, so a card being swiped can leave its slot.
+                alpha = f; clip = f < 0.999f
                 val k = 0.94f + 0.06f * f
                 scaleX = k; scaleY = k
                 transformOrigin = TransformOrigin(0.5f, 0f)
@@ -342,7 +370,23 @@ private fun GlanceDetailPanel(glance: GlanceState, controller: LauncherControlle
             .padding(top = 10.dp)
             .testTag("glance-detail"),
     ) {
-        GlanceCard(owner, content, controller)
+        // Sideways puts the item away (the card flies off and closes); down closes it, like a tap on the line.
+        val swipeable = expanded && controller.glanceReplying == null
+        Box(
+            Modifier
+                .glanceSwipe(
+                    swipe, swipeable,
+                    onCommit = { right -> controller.dismissGlance(owner, snooze = !right) },
+                    onThreshold = { controller.haptics.threshold() },
+                    onPullDown = { controller.collapseGlance(); controller.haptics.tick() },
+                    slideIn = false,
+                )
+                .semantics {
+                    if (swipeable) customActions = glanceActions(owner, controller) + CustomAccessibilityAction("Close") { controller.collapseGlance(); true }
+                },
+        ) {
+            GlanceCard(owner, content, controller)
+        }
     }
 }
 
@@ -430,18 +474,89 @@ private fun glyphFor(kind: GlanceActionKind) = when (kind) {
     GlanceActionKind.RunShortcut -> Glyphs.Shortcut
 }
 
+/** "Dismiss" and "Snooze" for TalkBack: the same as swiping the item right or left. */
+private fun glanceActions(glance: GlanceState, controller: LauncherController) = listOf(
+    CustomAccessibilityAction("Dismiss") { controller.dismissGlance(glance, snooze = false); true },
+    CustomAccessibilityAction("Snooze") { controller.dismissGlance(glance, snooze = true); true },
+)
+
+/**
+ * Chips can be swiped away like the line: right hides one (for a suggestion: not now), left snoozes it.
+ * While the row can still scroll in the swipe's direction, the swipe scrolls instead.
+ */
 @Composable
-private fun ChipRow(chips: List<StatusChip>, actions: List<PredictedAction>, controller: LauncherController, private: Boolean) {
-    Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        chips.forEach { chip ->
+private fun ChipRow(chips: List<StatusChip>, actions: List<PredictedAction>, controller: LauncherController, private: Boolean, undo: LauncherController.GlanceUndo? = null) {
+    val scroll = androidx.compose.foundation.rememberScrollState()
+    val canClaim: (Boolean) -> Boolean = { right -> if (right) scroll.value <= 0 else scroll.value >= scroll.maxValue }
+    Row(Modifier.horizontalScroll(scroll), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        val total = chips.size + actions.size
+        val undoAt = undo?.index?.coerceIn(0, total)
+        chips.forEachIndexed { i, chip ->
+            if (undoAt == i) key("undo") { UndoPill(undo, controller) }
             key(chip.kind) {
-                Chip(chip) { controller.onChip(chip) }
+                val swipe = remember { GlanceSwipeState() }
+                Chip(
+                    chip,
+                    Modifier.glanceSwipe(
+                        swipe, controller.clockEdit == null,
+                        onCommit = { right -> controller.dismissChip(chip, i, snooze = !right) },
+                        onThreshold = { controller.haptics.threshold() },
+                        canClaim = canClaim, slideIn = false,
+                    ),
+                    listOf(
+                        CustomAccessibilityAction("Dismiss") { controller.dismissChip(chip, i, snooze = false); true },
+                        CustomAccessibilityAction("Snooze") { controller.dismissChip(chip, i, snooze = true); true },
+                    ),
+                ) { controller.onChip(chip) }
             }
         }
-        actions.forEach { a ->
-            key(a.suggestion.id) { ActionChip(a, controller, private) }
+        actions.forEachIndexed { j, a ->
+            val i = chips.size + j
+            if (undoAt == i) key("undo") { UndoPill(undo, controller) }
+            key(a.suggestion.id) {
+                val swipe = remember { GlanceSwipeState() }
+                ActionChip(
+                    a, controller, private,
+                    Modifier.glanceSwipe(
+                        swipe, controller.clockEdit == null,
+                        onCommit = { right -> controller.dismissAction(a, i, snooze = !right) },
+                        onThreshold = { controller.haptics.threshold() },
+                        canClaim = canClaim, slideIn = false,
+                    ),
+                    listOf(
+                        CustomAccessibilityAction("Not now") { controller.dismissAction(a, i, snooze = false); true },
+                        CustomAccessibilityAction("Snooze") { controller.dismissAction(a, i, snooze = true); true },
+                    ),
+                )
+            }
         }
+        if (undoAt == total) key("undo") { UndoPill(undo, controller) }
     }
+}
+
+/**
+ * A small glass "Undo" where the item was, for a few seconds after a swipe. It eases in; when it lapses,
+ * the swipe is final (and a notification waiting to be cleared is cleared).
+ */
+@Composable
+private fun UndoPill(undo: LauncherController.GlanceUndo, controller: LauncherController) {
+    val palette = LocalPalette.current
+    val motion = LocalMotionScale.current
+    val appear = remember(undo.serial) { Animatable(if (motion <= 0f) 1f else 0f) }
+    LaunchedEffect(undo.serial) {
+        launch { appear.animateTo(1f, Springs.Fluid.spec(motion)) }
+        kotlinx.coroutines.delay(LauncherController.UNDO_MS)
+        controller.expireGlanceUndo(undo.serial)
+    }
+    Pill(
+        Glyphs.Reply, "Undo", palette.onGlass, hint = undo.label, tag = "glance-undo",
+        modifier = Modifier.graphicsLayer {
+            val f = appear.value
+            alpha = f.coerceIn(0f, 1f)
+            val k = 0.86f + 0.14f * f
+            scaleX = k; scaleY = k
+        },
+    ) { controller.undoGlance() }
 }
 
 /**
@@ -449,14 +564,18 @@ private fun ChipRow(chips: List<StatusChip>, actions: List<PredictedAction>, con
  * why. Long-press for "Don't suggest this".
  */
 @Composable
-private fun ActionChip(a: PredictedAction, controller: LauncherController, private: Boolean) {
+private fun ActionChip(
+    a: PredictedAction, controller: LauncherController, private: Boolean,
+    modifier: Modifier = Modifier, actions: List<CustomAccessibilityAction> = emptyList(),
+) {
     val palette = LocalPalette.current
     val bounds = remember { arrayOfNulls<Rect>(1) }
     Pill(
         icon = null, label = if (private) a.app.label else a.suggestion.label, tint = palette.onGlass,
         hint = a.suggestion.reason, tag = "home-action-${a.suggestion.shortcutId}",
         leading = { AppIconView(a.app, 17.dp, glassAmount = 0f) },
-        modifier = Modifier.onGloballyPositioned { bounds[0] = it.boundsInRoot() },
+        modifier = modifier.onGloballyPositioned { bounds[0] = it.boundsInRoot() },
+        accessibilityActions = actions,
         onLongPress = { bounds[0]?.let { controller.actionMenu(a, it) } },
     ) { controller.runPredictedAction(a, bounds[0]) }
 }
@@ -465,9 +584,12 @@ private fun ActionChip(a: PredictedAction, controller: LauncherController, priva
 private fun key(k: Any, content: @Composable () -> Unit) = androidx.compose.runtime.key(k) { content() }
 
 @Composable
-private fun Chip(chip: StatusChip, onTap: () -> Unit) {
+private fun Chip(chip: StatusChip, modifier: Modifier = Modifier, actions: List<CustomAccessibilityAction> = emptyList(), onTap: () -> Unit) {
     val palette = LocalPalette.current
-    Pill(Glyphs.forChip(chip.kind), chip.label, if (chip.warning) palette.accentAlt else palette.onGlass, onTap = onTap)
+    Pill(
+        Glyphs.forChip(chip.kind), chip.label, if (chip.warning) palette.accentAlt else palette.onGlass,
+        modifier = modifier, tag = "home-chip-${chip.kind.name}", accessibilityActions = actions, onTap = onTap,
+    )
 }
 
 /**
@@ -478,7 +600,8 @@ private fun Chip(chip: StatusChip, onTap: () -> Unit) {
 private fun Pill(
     icon: androidx.compose.ui.graphics.vector.ImageVector?, label: String, tint: androidx.compose.ui.graphics.Color,
     modifier: Modifier = Modifier, hint: String? = null, tag: String? = null, subtle: Boolean = false,
-    leading: (@Composable () -> Unit)? = null, onLongPress: (() -> Unit)? = null, onTap: () -> Unit,
+    leading: (@Composable () -> Unit)? = null, onLongPress: (() -> Unit)? = null,
+    accessibilityActions: List<CustomAccessibilityAction> = emptyList(), onTap: () -> Unit,
 ) {
     val palette = LocalPalette.current
     val motion = LocalMotionScale.current
@@ -495,6 +618,7 @@ private fun Pill(
                 role = Role.Button
                 onClick(label = label) { onTap(); true }
                 if (onLongPress != null) onLongClick(label = "Options") { onLongPress(); true }
+                if (accessibilityActions.isNotEmpty()) customActions = accessibilityActions
             }
             .pointerInput(onTap, onLongPress) {
                 detectTapGestures(

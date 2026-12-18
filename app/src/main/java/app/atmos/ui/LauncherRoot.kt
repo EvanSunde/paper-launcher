@@ -142,15 +142,17 @@ fun LauncherRoot(controller: LauncherController) {
     val events = controller.events
     val timeFormat = remember { android.text.format.DateFormat.getTimeFormat(view.context) }
     // Ranked once per change (or minute), never per frame: the palette animation below recomposes this scope.
-    val glance = remember(status, live, needs, media, codes, alerts, events, contextLabel, glanceMinute, glancePrivate) {
+    val dismissVersion = controller.glanceDismissVersion
+    val glance = remember(status, live, needs, media, codes, alerts, events, contextLabel, glanceMinute, glancePrivate, dismissVersion) {
         GlanceComposer.compose(
             status, live, needs.size, media, codes.lastOrNull(), events, contextLabel, now = System.currentTimeMillis(),
             alerts = alerts, needItems = needs, hidden = glancePrivate, memory = app.glanceMemory,
             notificationEngagement = app.notifications::engagementFor,
             formatTime = { t -> timeFormat.format(java.util.Date(t)) },
+            dismissals = app.glanceDismissals,
         )
     }
-    LaunchedEffect(glance.id) { app.glanceMemory.shown(glance.id, glance.surface, glance.detail?.actions?.firstOrNull()?.pkg, System.currentTimeMillis()) }
+    LaunchedEffect(glance.id) { app.glanceMemory.shown(glance.id, glance.surface, glance.pkg, System.currentTimeMillis()) }
     LaunchedEffect(glance.id, glance.prominent, settings.glanceAutoExpand) { if (settings.glanceAutoExpand) controller.autoExpand(glance) }
     val scene by app.wallpapers.scene.collectAsStateWithLifecycle()
     val active = controller.wallpaperActive
@@ -324,6 +326,7 @@ fun LauncherRoot(controller: LauncherController) {
                 panelBlur = settings.bgBlur, panelDim = settings.bgDim, panelZoom = settings.bgZoom,
                 depthLight = if (controller.lowPower) 0f else spatialPrefs.depthLight,
                 photoLight = spatialPrefs.photoLight, atmosphere = spatialPrefs.atmosphere,
+                lightStyle = spatialPrefs.lightStyle, airStyle = spatialPrefs.airStyle, touchLight = spatialPrefs.touchLight,
             )
             controller.previewImage?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             // Late at night the wallpaper dims a little, so Home is easy on the eyes in the dark.

@@ -25,7 +25,9 @@ class SpatialWarp(
 ) {
     private val rollCos = kotlin.math.cos(geometry?.roll ?: 0f)
     private val rollSin = kotlin.math.sin(geometry?.roll ?: 0f)
-    private fun level(t: Offset) = if (geometry == null) t else Offset(t.x * rollCos - t.y * rollSin, t.x * rollSin + t.y * rollCos)
+    // Sideways tilt runs along the photo's horizon: the iso-depth direction of a ground whose nearness
+    // rises along (sin r, cos r) is (cos r, -sin r).
+    private fun level(t: Offset) = if (geometry == null) t else Offset(t.x * rollCos + t.y * rollSin, -t.x * rollSin + t.y * rollCos)
     private val worldW = scene.bitmap.width
     private val worldH = scene.bitmap.height
 

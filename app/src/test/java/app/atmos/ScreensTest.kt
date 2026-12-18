@@ -33,6 +33,9 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipeDown
+import androidx.compose.ui.test.swipeLeft
+import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.click
 import androidx.compose.ui.test.performScrollToIndex
@@ -370,6 +373,63 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(1200)
         compose.waitForIdle()
         compose.onNodeWithTag("glance-detail", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test fun swipingTheGlanceLineDismissesItAndUndoBringsItBack() {
+        deliveryGlance()
+        val controller = setUp(shore(), ClockMode.Balanced)
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).assert(androidx.compose.ui.test.hasText("Food order", substring = true))
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).performTouchInput { swipeRight(durationMillis = 180) }
+        compose.mainClock.advanceTimeBy(900)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).assert(androidx.compose.ui.test.hasText("Food order", substring = true).not())
+        org.junit.Assert.assertFalse(compose.activity.atmos.glanceDismissals.isSnoozed("live:l1"))
+        org.junit.Assert.assertTrue("Swiped right: dismissed, not snoozed", controller.glanceUndo?.label == "Dismissed")
+        compose.onNodeWithTag("glance-undo", useUnmergedTree = true).assertExists()
+        shot("43_home_glance_dismissed")
+        compose.onNodeWithTag("glance-undo", useUnmergedTree = true).performClick()
+        compose.mainClock.advanceTimeBy(900)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).assert(androidx.compose.ui.test.hasText("Food order", substring = true))
+        // Swipe left: snoozed; the Undo offer lapses after a few seconds.
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).performTouchInput { swipeLeft(durationMillis = 180) }
+        compose.mainClock.advanceTimeBy(900)
+        compose.waitForIdle()
+        org.junit.Assert.assertTrue(compose.activity.atmos.glanceDismissals.isSnoozed("live:l1"))
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).assert(androidx.compose.ui.test.hasText("Food order", substring = true).not())
+        compose.mainClock.advanceTimeBy(LauncherController.UNDO_MS + 500)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-undo", useUnmergedTree = true).assertDoesNotExist()
+        org.junit.Assert.assertEquals("A swipe on the line never opens the Station", 0f, controller.stationProgress, 0f)
+    }
+
+    @Test fun swipingAChipAwayHidesItWithUndo() {
+        val controller = setUp(shore(), ClockMode.Balanced)
+        compose.onNodeWithTag("home-chip-Ringer", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("home-chip-Ringer", useUnmergedTree = true).performTouchInput { swipeRight(durationMillis = 160) }
+        compose.mainClock.advanceTimeBy(900)
+        compose.waitForIdle()
+        compose.onNodeWithTag("home-chip-Ringer", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("home-chip-Headphones", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("glance-undo", useUnmergedTree = true).assertExists()
+        org.junit.Assert.assertEquals("A swipe on a chip never opens the Station", 0f, controller.stationProgress, 0f)
+        compose.onNodeWithTag("glance-undo", useUnmergedTree = true).performClick()
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        compose.onNodeWithTag("home-chip-Ringer", useUnmergedTree = true).assertExists()
+    }
+
+    @Test fun swipingTheOpenCardDownClosesIt() {
+        deliveryGlance()
+        setUp(shore(), ClockMode.Balanced)
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).performClick()
+        compose.mainClock.advanceTimeBy(900)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-detail", useUnmergedTree = true).performTouchInput { swipeDown(durationMillis = 200) }
+        compose.mainClock.advanceTimeBy(1200)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-detail", useUnmergedTree = true).assertDoesNotExist()
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).assert(androidx.compose.ui.test.hasText("Food order", substring = true))
     }
 
     @Test fun privateGlanceShowsOnlyTheKind() {

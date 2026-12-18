@@ -6,6 +6,45 @@ Paper Launcher uses the color, lighting and depth of your wallpaper to style the
 
 [Download releases](https://github.com/EvanSunde/paper-launcher/releases) · [Build and sign an APK](RELEASING.md)
 
+## Paper Launcher 0.18.1
+
+**Press and hold.** The menu grows out of the icon you pressed, with a gel overshoot, and
+shrinks back into it when it closes. The highlight is one glass droplet tinted from the
+wallpaper. It glides between items with the leading edge moving first, so it stretches like
+the dock's lens, and it is lit under your finger. Items lift as you reach them, and the panel
+leans toward your finger if you drag past its edge.
+
+**Drawer.** The pane stretches along its travel when you fling it and relaxes back with a soft
+wobble when it stops.
+
+**Clock glass and water.** The Liquid glass and Submerged clocks gain Vibrancy (the colours
+seen through the digits are lifted, more on dark photos) and Glow:
+- a lit edge on the side facing the light;
+- an inner light;
+- a bloom in the wallpaper's own colour;
+- for Submerged, light shimmering through the water around the digits, only while the water
+  moves.
+
+Both are sliders in Glass & effects → Clock glass and water. Glow is off in Battery Saver.
+
+**Spatial depth.**
+- **Light styles:** Natural, Golden hour, Moonlight and Rim light.
+- **Light follows your finger:** touching the screen turns the photo's surfaces toward your
+  finger, like a lamp.
+- **Air styles:** Haze, Mist (pale, low along the horizon) and Dusk (warm at the horizon,
+  violet above).
+- **Fixed:** with Follow the photo's camera, sideways tilt now runs along the photo's horizon.
+  The lean was applied the wrong way.
+- The light map is now built off the main thread.
+
+**Home gestures.**
+- Swipe the glance line, its card or a chip **right to dismiss**. It stays hidden until it
+  changes, and Paper learns you don't need it.
+- Swipe **left to snooze** for an hour (events: until 10 minutes before they start).
+- An Undo pill appears for 4 seconds.
+- Swipe an open card down to close it.
+- Optionally, a right swipe also clears the notification.
+
 ## Paper Launcher 0.18.0
 
 **Liquid response.** Paper's glass now reacts the way iOS Liquid Glass and ColorOS do, not with a
@@ -358,7 +397,7 @@ Network use includes optional depth model downloads, weather from Open-Meteo and
 
 ## Install
 
-Download `Paper-Launcher-0.18.0.apk` from the release assets, open it on your phone and allow installation from that source. Open **Paper Launcher** and choose **Make Paper Launcher your home app**. Hold an empty area on Home and select **Wallpaper** to set up your photos and depth clock.
+Download `Paper-Launcher-0.18.1.apk` from the release assets, open it on your phone and allow installation from that source. Open **Paper Launcher** and choose **Make Paper Launcher your home app**. Hold an empty area on Home and select **Wallpaper** to set up your photos and depth clock.
 
 The release package `app.paper.launcher` installs alongside the old `app.atmos.launcher.preview` app. The two installations store data separately.
 

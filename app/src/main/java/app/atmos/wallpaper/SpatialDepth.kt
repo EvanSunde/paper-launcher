@@ -103,7 +103,26 @@ data class SpatialPreferences(
     val photoCamera: Boolean = true,
     /** 0..1: haze in the distance, in the colour of the photo's own far air. */
     val atmosphere: Float = 0.25f,
+    /** The character of the depth light. */
+    val lightStyle: SpatialLightStyle = SpatialLightStyle.Natural,
+    /** The character of the air in the distance. */
+    val airStyle: SpatialAirStyle = SpatialAirStyle.Haze,
+    /** A finger on the screen becomes a light that the photo's surfaces turn toward. */
+    val touchLight: Boolean = true,
 )
+
+enum class SpatialLightStyle(val label: String, val blurb: String) {
+    Natural("Natural", "The photo's own sun, following the time of day"),
+    Golden("Golden hour", "Low, warm light raking across the scene"),
+    Moon("Moonlight", "Cool, soft light from above with deeper shade"),
+    Rim("Rim light", "Edges of near things glow, like light from behind"),
+}
+
+enum class SpatialAirStyle(val label: String, val blurb: String) {
+    Haze("Haze", "The colour of the photo's own far air"),
+    Mist("Mist", "Pale mist lying low along the horizon"),
+    Dusk("Dusk", "Warm at the horizon, fading to violet above"),
+}
 class SpatialScene(
     val bitmap: Bitmap, val map: SpatialMap, val farBlur: Bitmap?,
     val clockMask: SpatialClockMask = SpatialClockMask.Subject,
@@ -152,6 +171,9 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         photoLight = settings.getBoolean("photoLight", true),
         photoCamera = settings.getBoolean("photoCamera", true),
         atmosphere = settings.getFloat("atmosphere", 0.25f).coerceIn(0f, 1f),
+        lightStyle = SpatialLightStyle.entries.firstOrNull { it.name == settings.getString("lightStyle", null) } ?: SpatialLightStyle.Natural,
+        airStyle = SpatialAirStyle.entries.firstOrNull { it.name == settings.getString("airStyle", null) } ?: SpatialAirStyle.Haze,
+        touchLight = settings.getBoolean("touchLight", true),
     ))
     val preferences = _preferences.asStateFlow()
 
@@ -164,7 +186,9 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
             .putString("camera", next.camera.name).putString("drawerFocusPlane", next.drawerFocusPlane.name)
             .putFloat("drawerFocusStrength", next.drawerFocusStrength.coerceIn(0f, 1f))
             .putFloat("depthLight", next.depthLight.coerceIn(0f, 1f)).putBoolean("photoLight", next.photoLight)
-            .putBoolean("photoCamera", next.photoCamera).putFloat("atmosphere", next.atmosphere.coerceIn(0f, 1f)).apply()
+            .putBoolean("photoCamera", next.photoCamera).putFloat("atmosphere", next.atmosphere.coerceIn(0f, 1f))
+            .putString("lightStyle", next.lightStyle.name).putString("airStyle", next.airStyle.name)
+            .putBoolean("touchLight", next.touchLight).apply()
         _preferences.value = next
     }
 

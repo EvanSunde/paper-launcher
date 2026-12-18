@@ -264,7 +264,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Submerged clock", Page.Clock, null, "water ripple motion gloss reflective dye density lens refraction aquarium waterline finish"),
         SettingMatch("Spatial wallpaper depth", Page.Spatial, "Depth Anything", "depth anything parallax foreground model layers geometry v2 v3 small download"),
         SettingMatch("Window perspective", Page.Spatial, "Camera motion", "window camera tilt depth parallax horizon roll pose photo camera"),
-        SettingMatch("Depth light and atmosphere", Page.Spatial, "Light and air", "depth light sun relight shading lighting haze fog atmosphere air photo light v3"),
+        SettingMatch("Depth light and atmosphere", Page.Spatial, "Light and air", "depth light sun relight shading lighting haze fog mist dusk golden hour moonlight rim finger touch lamp atmosphere air photo light v3"),
         SettingMatch("Depth focus in the drawer", Page.Spatial, "Drawer focus", "drawer selective focus defocus blur near far foreground distance"),
         SettingMatch("Blur behind the subject", Page.Spatial, "Wallpaper layering", "background fog blur portrait foreground subject wallpaper"),
         SettingMatch("Composed clock", Page.Clock, "Composition", "procedural generative typography font weight width regenerate lock digit motion animation per wallpaper"),
@@ -279,6 +279,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Icon pack", Page.Effects, "Icon glass", "icon pack lawnicons arcticons adw nova third party line"),
         SettingMatch("Background effect", Page.Effects, "Background", "blur dim zoom behind drawer station wallpaper focus"),
         SettingMatch("Glass clock and water", Page.Effects, "Clock glass and water", "liquid glass frosted clear finish submerged water flow motion slosh"),
+        SettingMatch("Clock vibrancy and glow", Page.Effects, "Clock glass and water", "vibrancy glow bloom shine clock glass water submerged colour color vivid light halo caustics"),
         SettingMatch("Widget card background", Page.Effects, "Station and widgets", "widget card glass tinted none background"),
         SettingMatch("Dock position and size", Page.Home, "Dock", "alignment center right maximum apps adaptive dock icon mis tap suggestions"),
         SettingMatch("Dock icon glass", Page.Look, "Dock icons", "frosted dock icons glass tint sheen reflection opacity strength no base wallpaper color"),
@@ -625,7 +626,16 @@ class SettingsActivity : ComponentActivity() {
                     supporting = "Ridges, faces and trunks catch light as the sun moves through the day and as you tilt.") { value ->
                     spatial.tune { it.copy(depthLight = value) }
                 }
-                ToggleRow("Start from the photo's own light", spatialPrefs.photoLight, enabled = spatialPrefs.depthLight > 0f,
+                SegmentedRow("Light", app.atmos.wallpaper.SpatialLightStyle.entries, spatialPrefs.lightStyle,
+                    { if (it == app.atmos.wallpaper.SpatialLightStyle.Golden) "Golden" else if (it == app.atmos.wallpaper.SpatialLightStyle.Moon) "Moon" else if (it == app.atmos.wallpaper.SpatialLightStyle.Rim) "Rim" else it.label },
+                    supporting = spatialPrefs.lightStyle.blurb, enabled = spatialPrefs.depthLight > 0f) { value ->
+                    spatial.tune { it.copy(lightStyle = value) }
+                }
+                ToggleRow("Light follows your finger", spatialPrefs.touchLight, enabled = spatialPrefs.depthLight > 0f,
+                    supporting = "While you touch the screen, the photo's surfaces turn toward your finger as if it were a lamp.") { value ->
+                    spatial.tune { it.copy(touchLight = value) }
+                }
+                ToggleRow("Start from the photo's own light", spatialPrefs.photoLight, enabled = spatialPrefs.depthLight > 0f && spatialPrefs.lightStyle == app.atmos.wallpaper.SpatialLightStyle.Natural,
                     supporting = spatialResult?.geometry?.let { g ->
                         if (g.lightConfidence > 0.25f) "Read from this photo: light from the " + (if (g.lightX < -0.3f) "left" else if (g.lightX > 0.3f) "right" else "top") + "."
                         else "This photo's light is soft; Paper follows the time of day."
@@ -635,6 +645,10 @@ class SettingsActivity : ComponentActivity() {
                 SliderRow("Atmosphere", spatialPrefs.atmosphere, 0f..1f, { if (it <= 0.005f) "Off" else pct(it) }, ends = "Clear" to "Hazy",
                     supporting = "The distance takes on the colour of its own air.") { value ->
                     spatial.tune { it.copy(atmosphere = value) }
+                }
+                SegmentedRow("Air", app.atmos.wallpaper.SpatialAirStyle.entries, spatialPrefs.airStyle, { it.label },
+                    supporting = spatialPrefs.airStyle.blurb, enabled = spatialPrefs.atmosphere > 0f) { value ->
+                    spatial.tune { it.copy(airStyle = value) }
                 }
             }
             SettingsSection("Clock depth") {
@@ -964,6 +978,14 @@ class SettingsActivity : ComponentActivity() {
                 store.update { it.copy(waterFlow = v) }
             }
             ToggleRow("Water sloshes when the phone moves", s.waterMotion) { v -> store.update { it.copy(waterMotion = v) } }
+            SliderRow("Vibrancy", s.clockGlassVibrancy, 0f..1f, { if (it < 0.01f) "Off" else pct(it) }, ends = "Natural" to "Vivid",
+                supporting = "Lifts the colour seen through Liquid glass and Submerged digits so they stand out; more on dark photos, highlights kept.") { v ->
+                store.update { it.copy(clockGlassVibrancy = v) }
+            }
+            SliderRow("Glow", s.clockGlassGlow, 0f..1f, { if (it < 0.01f) "Off" else pct(it) }, ends = "None" to "Radiant",
+                supporting = "A lit edge, soft inner light and a bloom in the wallpaper's colour; Submerged also casts moving caustics while the water flows. Off in Battery Saver.") { v ->
+                store.update { it.copy(clockGlassGlow = v) }
+            }
         }
 
         SettingsSection("Station and widgets") {
@@ -1077,7 +1099,7 @@ class SettingsActivity : ComponentActivity() {
             }
             ToggleRow("Status chips", s.showStatusChips, supporting = "Battery, headphones and sound") { v -> store.update { it.copy(showStatusChips = v) } }
         }
-        SettingsSection("At a glance", "One line under the date for what matters now: a meeting, a timer, navigation, a delivery, a missed call. Tap it for actions.") {
+        SettingsSection("At a glance", "One line under the date for what matters now: a meeting, a timer, navigation, a delivery, a missed call. Tap it for actions. Swipe right to dismiss, left to snooze.") {
             val undo = LocalSettingsUndo.current
             ToggleRow("Open urgent items automatically", s.glanceAutoExpand,
                 supporting = "Navigation, a call, a meeting about to start or a timer opens its card once.") { v -> store.update { it.copy(glanceAutoExpand = v) } }
@@ -1085,8 +1107,10 @@ class SettingsActivity : ComponentActivity() {
                 supporting = "Shortcuts you usually use around now, with headphones or while charging. Learned on this phone.") { v -> store.update { it.copy(actionSuggestions = v) } }
             ToggleRow("Hide details on Home", s.glancePrivate,
                 supporting = "Show only the kind, like \"Message from 1 contact\" or \"Event in 10 min\".") { v -> store.update { it.copy(glancePrivate = v) } }
-            ActionRow("Forget what the glance learned", "What you tap and ignore, and the actions it suggests") {
-                atmos.glanceMemory.reset(); atmos.actions.reset()
+            ToggleRow("Swipe also clears the notification", s.glanceSwipeClearsNotification,
+                supporting = "Swiping a message, missed call or code right also removes it from the notification shade. Ongoing ones stay.") { v -> store.update { it.copy(glanceSwipeClearsNotification = v) } }
+            ActionRow("Forget what the glance learned", "What you tap, ignore and swipe away, and the actions it suggests") {
+                atmos.glanceMemory.reset(); atmos.glanceDismissals.clear(); atmos.actions.reset()
                 undo.show("Glance learning cleared", null)
             }
         }

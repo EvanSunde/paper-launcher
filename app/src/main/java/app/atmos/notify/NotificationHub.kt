@@ -228,6 +228,17 @@ class NotificationHub(private val context: Context, private val scope: Coroutine
         }.getOrDefault(false)
     }
 
+    /**
+     * Clears a notification from the shade, as a swipe there would: only one the user could clear
+     * themselves. Never ongoing ones (calls, navigation, timers) or a foreground service's.
+     */
+    fun clear(key: String): Boolean {
+        val l = listener ?: return false
+        val sbn = active[key]?.sbn ?: return false
+        if (!canClear(sbn)) return false
+        return runCatching { l.cancelNotification(key); true }.getOrDefault(false)
+    }
+
     fun openLive(item: LiveItem) { runCatching { item.intent?.send() } ?: open(item.key, item.pkg) }
 
     fun media(): MediaController? = controller
@@ -531,6 +542,13 @@ private val DOWNLOADING = Regex("""\b(download|downloading|uploading|upload|tran
 private val TIMER = Regex("""\b(timer|countdown|stopwatch)\b""", RegexOption.IGNORE_CASE)
 
 /** Pure classification from standard notification facts; tested without a device. */
+/** Whether Atmos may clear [sbn] for the user: clearable, not ongoing, not a foreground service. */
+internal fun canClear(sbn: StatusBarNotification): Boolean {
+    val flags = sbn.notification?.flags ?: return false
+    return sbn.isClearable && !sbn.isOngoing &&
+        flags and (Notification.FLAG_ONGOING_EVENT or Notification.FLAG_FOREGROUND_SERVICE or Notification.FLAG_NO_CLEAR) == 0
+}
+
 internal fun classifyLive(category: String?, pkg: String, text: String, hasProgress: Boolean, chrono: Boolean, delivery: Boolean): LiveKind = when {
     category == Notification.CATEGORY_NAVIGATION -> LiveKind.Navigation
     category == Notification.CATEGORY_CALL -> LiveKind.Call

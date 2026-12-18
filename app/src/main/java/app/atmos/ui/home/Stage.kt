@@ -500,6 +500,9 @@ fun StageBack(
     depthLight: Float = 0f,
     photoLight: Boolean = true,
     atmosphere: Float = 0f,
+    lightStyle: app.atmos.wallpaper.SpatialLightStyle = app.atmos.wallpaper.SpatialLightStyle.Natural,
+    airStyle: app.atmos.wallpaper.SpatialAirStyle = app.atmos.wallpaper.SpatialAirStyle.Haze,
+    touchLight: Boolean = false,
 ) {
     val scene = setup.scene ?: return
     val softImage = scene.blur
@@ -521,7 +524,11 @@ fun StageBack(
     val box = scene.profile.subjectBox
     val plateAt = remember(box, scene.bitmap) { box?.let { SceneAnalyzer.plateRect(it, scene.bitmap.width, scene.bitmap.height) } }
     val spatialMesh = remember(spatial) { spatial?.mesh() }
-    val lightMap = remember(spatial?.scene?.map) { spatial?.scene?.map?.let { runCatching { DepthLight.normals(it) }.getOrNull() } }
+    // The light map is built off the main thread, once per depth map.
+    val lightMap by androidx.compose.runtime.produceState<android.graphics.Bitmap?>(null, spatial?.scene?.map) {
+        val m = spatial?.scene?.map
+        value = if (m == null) null else kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.Default) { runCatching { DepthLight.normals(m) }.getOrNull() }
+    }
     val spatialPlate = remember(spatial, plateAt) { if (plateAt != null) spatial?.mesh(plateAt) else null }
     val spatialCutout = remember(spatial, box) { if (box != null) spatial?.mesh(box) else null }
     val showDepth = !setup.modelOnlyClock && depthOn && scene.cutout != null && box != null
@@ -567,10 +574,17 @@ fun StageBack(
                 val blur = maxOf(p * p * (3f - 2f * p) * (0.35f + 0.6f * panelBlur), blurA * reveal * 0.52f)
                 if (soft != null && blur > 0.01f) spatialMesh.draw(this, soft, loc, t, reveal, blur * alpha)
                 // The photo's own shapes catch the light: the sun's side through the day, and the tilt.
-                if (lightMap != null && (depthLight > 0f || atmosphere > 0f)) with(DepthLight) {
-                    drawDepthLight(lightMap, Offset(-loc[0].toFloat(), -loc[1].toFloat()), scene.bitmap.width, scene.bitmap.height,
+                val lm = lightMap
+                if (lm != null && (depthLight > 0f || atmosphere > 0f)) with(DepthLight) {
+                    // The finger (window space) mapped into this layer, undoing its shift and zoom.
+                    val glow = if (touchLight && depthLight > 0f) liquid?.touchGlow?.floatValue ?: 0f else 0f
+                    val finger = if (glow > 0.001f) Offset(
+                        (liquid!!.touchX.floatValue - loc[0] - size.width / 2f - bgShift.x) / zc + size.width / 2f,
+                        (liquid.touchY.floatValue - loc[1] - size.height / 2f - bgShift.y) / zc + size.height / 2f,
+                    ) else Offset.Zero
+                    drawDepthLight(lm, Offset(-loc[0].toFloat(), -loc[1].toFloat()), scene.bitmap.width, scene.bitmap.height,
                         spatial.nearShift(t, reveal), t, depthLight * alpha * (1f - 0.6f * blur),
-                        spatial.scene.geometry, photoLight, atmosphere * alpha)
+                        spatial.scene.geometry, photoLight, atmosphere * alpha, lightStyle, airStyle, finger, glow)
                 }
             } else {
                 drawImage(current, dstOffset = IntOffset(-loc[0], -loc[1]), alpha = alpha)

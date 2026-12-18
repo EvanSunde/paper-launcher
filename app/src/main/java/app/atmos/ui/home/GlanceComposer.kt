@@ -5,6 +5,7 @@ import app.atmos.data.ChipKind
 import app.atmos.data.GlanceAction
 import app.atmos.data.GlanceActionKind
 import app.atmos.data.GlanceDetail
+import app.atmos.data.GlanceDismissals
 import app.atmos.data.GlanceKind
 import app.atmos.data.GlanceMemory
 import app.atmos.data.GlanceState
@@ -35,6 +36,15 @@ data class GlanceCandidate(
     val detail: GlanceDetail? = null,
     /** What you are doing now (headphones in, a meeting on) lifts or quiets it. */
     val activity: Float = 1f,
+    /**
+     * What must change for it to come back once swiped away: a new message, a new delivery state, a new
+     * plug-in. Not the minute-by-minute text ("in 12 min"), which changes without anything new happening.
+     */
+    val signature: String = id,
+    /** An event's start (its snooze ends 10 minutes before). */
+    val startsAt: Long? = null,
+    /** The notification it came from, when swiping it away may also clear that notification. */
+    val notificationKey: String? = null,
 )
 
 /**
@@ -66,8 +76,11 @@ object GlanceComposer {
         memory: GlanceMemory? = null,
         notificationEngagement: (String) -> Float = { 0.5f },
         formatTime: (Long) -> String = ::defaultTime,
+        dismissals: GlanceDismissals? = null,
     ): GlanceState {
+        // Swiped away (until it changes) or snoozed: out of the running, so the next best takes the line.
         val cands = candidates(status, live, needs, media, code, events, context, now, alerts, needItems, hidden, notificationEngagement, formatTime)
+            .filterNot { dismissals?.isHidden(it.id, it.signature, now) == true }
         val habit: (GlanceCandidate) -> Float = { c -> memory?.habit(c.kind, c.pkg) ?: 1f }
         val picked = pick(cands, habit, memory?.heldId)
         memory?.hold(picked?.first?.id)
@@ -80,14 +93,30 @@ object GlanceComposer {
                 add(StatusChip(ChipKind.Media, if (hidden) (if (it.playing) "Playing" else "Paused") else it.title.take(24) + if (it.playing) "" else " (paused)"))
             }
             addAll(status.chips.filter { it.kind != lineChip })
-        }.take(5)
+        }.filterNot { dismissals?.isHidden(chipId(it), chipSignature(it), now) == true }.take(5)
         val actionable = top?.detail?.actions?.isNotEmpty() == true
         return GlanceState(
             line = top?.line, lineKind = top?.chip, chips = chips,
             id = top?.id, surface = top?.kind, detail = top?.detail,
             prominent = picked != null && actionable && picked.second >= PROMINENT && top!!.kind in PROMINENT_KINDS,
             device = status.device,
+            signature = top?.signature, startsAt = top?.startsAt, notificationKey = top?.notificationKey,
+            pkg = top?.pkg ?: top?.detail?.actions?.firstNotNullOfOrNull { it.pkg },
         )
+    }
+
+    /** The dismissal id of a status chip: one per kind. */
+    fun chipId(chip: StatusChip): String = "chip:${chip.kind.name}"
+
+    /**
+     * What must change for a swiped-away chip to return. Battery comes back at 10% and 5%; charging and
+     * charging when it is full; counts, codes and tracks whenever they change.
+     */
+    fun chipSignature(chip: StatusChip): String = when (chip.kind) {
+        ChipKind.Battery -> chip.label.filter(Char::isDigit).toIntOrNull()?.let { p -> when { p <= 5 -> "5"; p <= 10 -> "10"; else -> "20" } } ?: chip.label
+        ChipKind.Charging -> if (chip.label == "Charged") "full" else "charging"
+        ChipKind.Code -> chip.value ?: chip.label
+        else -> chip.label
     }
 
     /** The score before ranking; [habit] is the learned 0.5..1.5 factor. */
@@ -153,7 +182,14 @@ object GlanceComposer {
                     t(l.title + (if (pct.isNotEmpty()) pct else short?.let { " · $it" } ?: ""), "In progress$pct"),
                     0.6f, 0.75f, l.pkg, detail(l.text, listOf(open) + buttons.take(2)))
             }
-            add(c)
+            // A new state (delivered, finished, a goal) is news; the minutes ticking down are not.
+            val stage = when (l.kind) {
+                LiveKind.Delivery -> "${l.title}|${ARRIVING.containsMatchIn(l.title + " " + l.text)}"
+                LiveKind.Download, LiveKind.Progress -> "${l.title}|" + when { l.progress == null -> "-"; l.progress >= 0.999f -> "done"; else -> "run" }
+                LiveKind.Sports -> l.title
+                else -> ""
+            }
+            add(c.copy(signature = "${c.id}|$stage", notificationKey = l.key))
         }
 
         // ---- Events ------------------------------------------------------------------------------
@@ -170,12 +206,13 @@ object GlanceComposer {
         timed.firstOrNull { it.begin - now in 0..60 * 60_000L }?.let { e ->
             val m = (e.begin - now) / 60_000L
             val line = if (m < 1) t("${e.title} · starting now", "Event starting now") else t("${e.title} in $m min", "Event in $m min")
-            add(GlanceCandidate("event:${e.id}:${e.begin}", GlanceKind.EventSoon, ChipKind.Event, line, exp(-m / 18f), 1f, detail = eventDetail(e)))
+            add(GlanceCandidate("event:${e.id}:${e.begin}", GlanceKind.EventSoon, ChipKind.Event, line, exp(-m / 18f), 1f, detail = eventDetail(e), startsAt = e.begin))
         }
         timed.firstOrNull { it.begin <= now && it.end > now }?.let { e ->
             val frac = ((now - e.begin).toFloat() / (e.end - e.begin).coerceAtLeast(1L)).coerceIn(0f, 1f)
             add(GlanceCandidate("event:${e.id}:${e.begin}", GlanceKind.EventNow, ChipKind.Event,
-                t("${e.title} · now", "Event in progress"), 0.32f * (1f - 0.5f * frac), 0.8f, detail = eventDetail(e)))
+                t("${e.title} · now", "Event in progress"), 0.32f * (1f - 0.5f * frac), 0.8f, detail = eventDetail(e),
+                signature = "event:${e.id}:${e.begin}|now", startsAt = e.begin))
         }
         timed.firstOrNull { it.begin - now in 60 * 60_000L + 1..4 * 60 * 60_000L }?.let { e ->
             val m = (e.begin - now) / 60_000f
@@ -184,7 +221,7 @@ object GlanceComposer {
             val morning = hour in 5..10 && first
             add(GlanceCandidate("event:${e.id}:${e.begin}", GlanceKind.EventLater, ChipKind.Event,
                 t("${if (morning) "First" else "Next"}: ${e.title} at ${formatTime(e.begin)}", "Next event at ${formatTime(e.begin)}"),
-                (0.08f + 0.15f * exp(-(m - 60f) / 90f)) * if (morning) 1.8f else 1f, 0.8f, detail = eventDetail(e)))
+                (0.08f + 0.15f * exp(-(m - 60f) / 90f)) * if (morning) 1.8f else 1f, 0.8f, detail = eventDetail(e), startsAt = e.begin))
         }
 
         // ---- Tonight's alarm --------------------------------------------------------------------
@@ -193,12 +230,13 @@ object GlanceComposer {
             val evening = when { hour >= 21 || hour < 3 -> 1f; hour >= 18 -> 0.55f; else -> 0.2f }
             val line = status.line?.takeIf { status.lineKind == ChipKind.Alarm } ?: "Alarm ${formatTime(alarmAt)}"
             add(GlanceCandidate("alarm", GlanceKind.Alarm, ChipKind.Alarm, line, 0.15f + 0.35f * evening, 0.8f,
-                detail = GlanceDetail(line, null, null, listOf(GlanceAction(GlanceActionKind.OpenAlarms, "Alarms")))))
+                detail = GlanceDetail(line, null, null, listOf(GlanceAction(GlanceActionKind.OpenAlarms, "Alarms"))), signature = "alarm|$alarmAt"))
         } else if (status.line != null) {
             // A device line without structured facts (previews, older producers).
             val alarm = status.lineKind == ChipKind.Alarm
             add(GlanceCandidate("status", if (alarm) GlanceKind.Alarm else GlanceKind.Status, status.lineKind ?: ChipKind.Context, status.line, 0.3f, 0.7f,
-                detail = if (alarm) GlanceDetail(status.line, null, null, listOf(GlanceAction(GlanceActionKind.OpenAlarms, "Alarms"))) else null))
+                detail = if (alarm) GlanceDetail(status.line, null, null, listOf(GlanceAction(GlanceActionKind.OpenAlarms, "Alarms"))) else null,
+                signature = "status|${status.line}"))
         }
 
         // ---- Missed calls and messages ----------------------------------------------------------
@@ -210,7 +248,8 @@ object GlanceComposer {
                 a.reply?.let { GlanceAction(GlanceActionKind.Reply, "Message", a.key, it.index, a.pkg) },
             )
             add(GlanceCandidate("alert:${a.key}", GlanceKind.MissedCall, ChipKind.Needs, t("Missed call · ${a.who}", "Missed call"),
-                0.1f + 0.7f * exp(-age / 45f), 0.9f, a.pkg, GlanceDetail(t("Missed call from ${a.who}", "Missed call"), null, null, acts)))
+                0.1f + 0.7f * exp(-age / 45f), 0.9f, a.pkg, GlanceDetail(t("Missed call from ${a.who}", "Missed call"), null, null, acts),
+                signature = "alert:${a.key}|${a.time}", notificationKey = a.key))
         }
         alerts.firstOrNull { it.kind == AlertKind.Message }?.let { a ->
             val age = (now - a.time).coerceAtLeast(0L) / 60_000f
@@ -223,7 +262,8 @@ object GlanceComposer {
             add(GlanceCandidate("alert:${a.key}", GlanceKind.Message, ChipKind.Needs,
                 t("${a.who}: ${a.text}".take(60), if (people == 1) "Message from 1 contact" else "Messages from $people contacts"),
                 0.05f + 0.55f * exp(-age / 20f), 0.45f + 0.5f * notificationEngagement(a.pkg).coerceIn(0f, 1f), a.pkg,
-                GlanceDetail(t(a.who, "Message"), if (hidden) null else a.text.take(140), null, acts)))
+                GlanceDetail(t(a.who, "Message"), if (hidden) null else a.text.take(140), null, acts),
+                signature = "alert:${a.key}|${a.time}|$people", notificationKey = a.key))
         }
         if (needs > 0) {
             val first = needItems.firstOrNull()
@@ -233,7 +273,7 @@ object GlanceComposer {
                 GlanceDetail(if (hidden || first == null) "$needs need you" else first.sender, first?.takeIf { !hidden }?.reason, null, listOfNotNull(
                     first?.let { GlanceAction(GlanceActionKind.OpenNotification, "Open", it.key, pkg = it.pkg) },
                     GlanceAction(GlanceActionKind.Notifications, "Notifications"),
-                ))))
+                )), signature = "needs|$needs|${first?.key}", notificationKey = first?.key))
         }
 
         // ---- Media and headphones ---------------------------------------------------------------
@@ -253,7 +293,7 @@ object GlanceComposer {
                     GlanceAction(GlanceActionKind.PlayPause, if (m.playing) "Pause" else if (freshPhones) "Resume" else "Play", pkg = m.pkg),
                     GlanceAction(GlanceActionKind.NextTrack, "Next", pkg = m.pkg),
                     output,
-                )), activity))
+                )), activity, signature = "media:${m.pkg}|${m.playing}"))
         }
         if (headphonesFor != null && headphonesFor < 10f && media?.playing != true) {
             add(GlanceCandidate("headphones", GlanceKind.Headphones, ChipKind.Headphones, "${device.headphones} connected",
@@ -261,7 +301,7 @@ object GlanceComposer {
                 detail = GlanceDetail("${device.headphones} connected", media?.title?.takeIf { it.isNotBlank() && !hidden }?.let { "Last played: $it" }, null, listOfNotNull(
                     media?.takeIf { it.title.isNotBlank() }?.let { GlanceAction(GlanceActionKind.PlayPause, "Resume", pkg = it.pkg) },
                     output,
-                )), activity = if (inMeeting) 0.7f else 1f))
+                )), activity = if (inMeeting) 0.7f else 1f, signature = "headphones|${device.headphones}|${device.headphonesSince}"))
         }
 
         // ---- Battery ----------------------------------------------------------------------------
@@ -270,13 +310,14 @@ object GlanceComposer {
             val usage = GlanceAction(GlanceActionKind.BatteryUsage, "Battery")
             if (pct >= 100) {
                 add(GlanceCandidate("charged", GlanceKind.Charged, ChipKind.Charging, "Fully charged", 0.3f, 0.55f,
-                    detail = GlanceDetail("Fully charged", null, 1f, listOf(usage))))
+                    detail = GlanceDetail("Fully charged", null, 1f, listOf(usage)), signature = "charged|${device.pluggedSince}"))
             } else {
                 val since = if (device.pluggedSince > 0L) (now - device.pluggedSince) / 60_000f else 60f
                 val left = device.chargeLeftMs.takeIf { it > 0 }?.let { " · ${duration(it)} to full" } ?: ""
                 add(GlanceCandidate("charging", GlanceKind.Charging, ChipKind.Charging, "Charging · $pct%$left",
                     0.06f + 0.4f * exp(-since / 2f), 0.5f,
-                    detail = GlanceDetail("Charging · $pct%", device.chargeLeftMs.takeIf { it > 0 }?.let { "Full at ${formatTime(now + it)}" }, pct / 100f, listOf(usage))))
+                    detail = GlanceDetail("Charging · $pct%", device.chargeLeftMs.takeIf { it > 0 }?.let { "Full at ${formatTime(now + it)}" }, pct / 100f, listOf(usage)),
+                    signature = "charging|${device.pluggedSince}"))
             }
         } else if (pct in 0..20) {
             add(GlanceCandidate("battery", GlanceKind.LowBattery, ChipKind.Battery, "$pct% battery" + if (device.powerSave) " · saver on" else "",
@@ -284,7 +325,7 @@ object GlanceComposer {
                 detail = GlanceDetail("$pct% battery left", if (device.powerSave) "Battery saver is on" else null, pct / 100f, listOfNotNull(
                     GlanceAction(GlanceActionKind.BatterySaver, "Battery saver").takeIf { !device.powerSave },
                     GlanceAction(GlanceActionKind.BatteryUsage, "Usage"),
-                ))))
+                )), signature = "battery|" + when { pct <= 5 -> 5; pct <= 10 -> 10; else -> 20 }))
         }
 
         // ---- Codes and the situation ------------------------------------------------------------
@@ -292,10 +333,12 @@ object GlanceComposer {
             val age = (now - c.time).coerceAtLeast(0L) / 60_000f
             add(GlanceCandidate("code:${c.key}", GlanceKind.Code, ChipKind.Code, t("Code ${c.code}", "Verification code"),
                 0.9f * exp(-age / 4f), 0.9f, c.pkg,
-                GlanceDetail(t("Code ${c.code}", "Verification code"), null, null, listOf(GlanceAction(GlanceActionKind.CopyCode, "Copy", c.code)))))
+                GlanceDetail(t("Code ${c.code}", "Verification code"), null, null, listOf(GlanceAction(GlanceActionKind.CopyCode, "Copy", c.code))),
+                signature = "code:${c.key}|${c.code}", notificationKey = c.key))
         }
         context?.let { add(GlanceCandidate("context", GlanceKind.Context, ChipKind.Context, it, 0.12f, 0.5f,
-            detail = GlanceDetail(it, "What Paper thinks you're doing", null, listOf(GlanceAction(GlanceActionKind.ChangeSituation, "Change"))))) }
+            detail = GlanceDetail(it, "What Paper thinks you're doing", null, listOf(GlanceAction(GlanceActionKind.ChangeSituation, "Change"))),
+            signature = "context|$it")) }
     }
 
     private val PROMINENT_KINDS = setOf(GlanceKind.Navigation, GlanceKind.Call, GlanceKind.EventSoon, GlanceKind.Timer, GlanceKind.MissedCall)
