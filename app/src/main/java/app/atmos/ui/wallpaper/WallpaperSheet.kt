@@ -10,11 +10,7 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
-import androidx.compose.foundation.gestures.awaitLongPressOrCancellation
 import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -22,6 +18,8 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
@@ -50,12 +48,17 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
-import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -74,11 +77,10 @@ import app.atmos.ui.theme.Flex
 import app.atmos.wallpaper.ColorPolicy
 import app.atmos.wallpaper.Rotation
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.withTimeoutOrNull
 
-/**
- * The wallpaper sheet, opened by long-pressing the wallpaper. Press and hold the filmstrip, then slide:
- * each wallpaper previews full-screen under your finger, and lifting applies it.
- */
+/** Home wallpaper editor. A selected photo stays a draft until Apply. */
 @Composable
 fun WallpaperSheet(controller: LauncherController) {
     val ctx = LocalContext.current
@@ -100,30 +102,55 @@ fun WallpaperSheet(controller: LauncherController) {
         closing[0] = true
         slide.animateTo(1f, popupSpec(false, motion, 1f - slide.value)); controller.closeSheet()
     }
-    BackHandler { dismiss() }
 
     val list = remember(config, entries) { repo.playlistEntries(config) }
     val current = scene?.entry?.id
     val active = controller.wallpaperActive
+    var draft by remember(config.active) { mutableStateOf<String?>(null) }
+    var draftThumb by remember(config.active) { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+    var applying by remember { mutableStateOf(false) }
+    var failed by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(false) }
+    val ids = remember(list) { list.map { it.id } }
+    val selection = wallpaperDraft(draft, current, ids)
+    val previewId = selection.previewId
+    val loaded by produceState<Pair<String, ImageBitmap?>?>(null, previewId) {
+        value = previewId?.let { it to repo.preview(it) }
+    }
+    val sceneBitmap = scene?.takeIf { it.entry.id == previewId }?.bitmap
+    val scenePreview = remember(sceneBitmap) { sceneBitmap?.asImageBitmap() }
+    val detailPreview = loaded?.takeIf { it.first == previewId }?.second ?: scenePreview
+    val preview = detailPreview ?: draftThumb?.takeIf { it.first == previewId }?.second
+
+    fun apply() {
+        val id = selection.applyId ?: return
+        if (applying || preview == null) return
+        applying = true
+        failed = false
+        scope.launch {
+            repo.select(id).join()
+            // Selecting schedules scene loading on the repository's own scope. The job
+            // can finish before the decoded photo is visible, so wait for the scene itself.
+            val shown = withTimeoutOrNull(12_000L) { repo.scene.first { it?.entry?.id == id } } != null
+            applying = false
+            if (shown) { draft = null; draftThumb = null; controller.haptics.confirm() } else failed = true
+        }
+    }
+    BackHandler { if (expanded) expanded = false else if (!applying) dismiss() }
 
     CompositionLocalProvider(LocalPalette provides palette) {
     // A soft scrim follows the sheet, so Home recedes as it rises.
     Box(Modifier.fillMaxSize().drawBehind { drawRect(androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.24f * (1f - slide.value))) }
-        .pointerInput(Unit) { detectTapGestures { dismiss() } }) {
+        .pointerInput(applying) { detectTapGestures { if (!applying) dismiss() } }) {
         Column(
             Modifier
                 .align(Alignment.BottomCenter)
                 .fillMaxWidth()
+                .fillMaxHeight(0.90f)
                 .graphicsLayer { translationY = slide.value * sheetPx }
                 .glass(RoundedCornerShape(topStart = 30.dp, topEnd = 30.dp), emphasis = 1.8f)
                 .background(material.support)
                 .pointerInput(Unit) { detectTapGestures { } }
-                .pointerInput(Unit) {
-                    detectVerticalDragGestures(
-                        onVerticalDrag = { _, d -> scope.launch { slide.snapTo((slide.value + d / sheetPx).coerceIn(0f, 1f)) } },
-                        onDragEnd = { if (slide.value > 0.25f) dismiss() else scope.launch { slide.animateTo(0f, popupSpec(true, motion, slide.value)) } },
-                    )
-                }
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
@@ -136,10 +163,35 @@ fun WallpaperSheet(controller: LauncherController) {
                 val pl = config.playlists.firstOrNull { it.id == config.active }
                 Pill(pl?.name ?: "Playlist", Glyphs.Folder) {
                     val i = config.playlists.indexOfFirst { it.id == config.active }
-                    repo.setActivePlaylist(config.playlists[(i + 1) % config.playlists.size].id)
+                    if (!applying) repo.setActivePlaylist(config.playlists[(i + 1) % config.playlists.size].id)
                 }
             }
             Spacer(Modifier.height(12.dp))
+            Column(Modifier.weight(1f).verticalScroll(rememberScrollState())) {
+            if (previewId != null) {
+                Row(Modifier.fillMaxWidth().padding(bottom = 14.dp), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    Box(Modifier.width(100.dp).aspectRatio(0.53f).clip(RoundedCornerShape(18.dp))
+                        .background(palette.glassTint).border(1.dp, palette.glassEdge, RoundedCornerShape(18.dp))
+                        .pressable({ if (detailPreview != null) expanded = true }).testTag("wallpaper-crop-preview"),
+                        contentAlignment = Alignment.Center) {
+                        preview?.let { Image(it, "View full wallpaper preview", Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                            ?: Text(if (loaded?.first == previewId) "Unavailable" else "Loading", color = palette.onGlassMuted, fontSize = 11.sp)
+                    }
+                    Column(Modifier.weight(1f)) {
+                        Label("HOME PREVIEW")
+                        Text(if (selection.applyId != null) "Selected photo" else "Current photo",
+                            color = palette.onGlass, fontFamily = Flex.uiMedium, fontSize = 20.sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(if (selection.applyId != null) "Not applied yet." else if (active) "In use by Paper." else "Ready for Paper wallpapers.",
+                            color = palette.onGlassMuted, fontSize = 13.sp)
+                        if (detailPreview != null) {
+                            Spacer(Modifier.height(9.dp))
+                            Pill("Full preview", null) { expanded = true }
+                        }
+                    }
+                }
+            }
 
             if (!active) {
                 Row(
@@ -166,17 +218,27 @@ fun WallpaperSheet(controller: LauncherController) {
                     modifier = Modifier.padding(vertical = 18.dp),
                 )
             } else {
-                Filmstrip(controller, list.map { it.id }, current, config.favorites)
+                Label("CHOOSE A PHOTO")
+                Filmstrip(ids, previewId, current, config.favorites) { id, thumb ->
+                    if (!applying) {
+                        draft = id
+                        draftThumb = thumb?.let { id to it }
+                        failed = false
+                        controller.haptics.tick()
+                    }
+                }
             }
             Spacer(Modifier.height(14.dp))
-            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Action(Glyphs.Prev, "Previous") { repo.previous() }
-                Action(if (current != null && current in config.favorites) Glyphs.HeartFilled else Glyphs.Heart, "Favorite") { repo.toggleFavorite() }
-                Action(Glyphs.Keep, if (repo.keptToday) "Kept today" else "Keep today", on = repo.keptToday) { repo.keepForToday() }
-                Action(Glyphs.Ban, "Never show") { repo.ban() }
-                Action(Glyphs.Next, "Next") { repo.next() }
+            Label("APPLIED PHOTO TOOLS")
+            Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                Action(Glyphs.Prev, "Previous") { if (!applying) repo.previous() }
+                Action(if (current != null && current in config.favorites) Glyphs.HeartFilled else Glyphs.Heart, "Favorite") { if (!applying) repo.toggleFavorite() }
+                Action(Glyphs.Keep, if (repo.keptToday) "Kept today" else "Keep today", on = repo.keptToday) { if (!applying) repo.keepForToday() }
+                Action(Glyphs.Ban, "Never show") { if (!applying) repo.ban() }
+                Action(Glyphs.Next, "Next") { if (!applying) repo.next() }
             }
             Spacer(Modifier.height(16.dp))
+            Label("PLAYLIST OPTIONS · SAVE IMMEDIATELY")
             Label("Change every")
             ChipRow(Rotation.entries.map { it.label }, config.rotation.ordinal) { repo.setRotation(Rotation.entries[it]) }
             Spacer(Modifier.height(10.dp))
@@ -200,6 +262,25 @@ fun WallpaperSheet(controller: LauncherController) {
             }
             Spacer(Modifier.height(8.dp))
             }
+            if (failed) Text("Couldn’t apply this photo. Try again or choose another.", color = palette.onGlass, fontSize = 13.sp)
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically) {
+                Pill(if (selection.applyId != null) "Cancel" else "Done", Glyphs.Close) { if (!applying) dismiss() }
+                if (selection.applyId != null) {
+                    if (applying) Label("Applying…")
+                    else if (preview != null) Box(Modifier.testTag("wallpaper-apply")) { Pill("Apply photo", Glyphs.Check) { apply() } }
+                }
+            }
+            }
+        }
+        if (expanded && preview != null) {
+            Box(Modifier.fillMaxSize().background(Color.Black).pointerInput(Unit) { detectTapGestures { expanded = false } }) {
+                Image(preview, "Wallpaper preview", Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                Box(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(20.dp)
+                    .background(material.support, RoundedCornerShape(50))) {
+                    Pill("Back to editor", Glyphs.Close) { expanded = false }
+                }
+            }
         }
     }
     }
@@ -210,53 +291,31 @@ private fun folderName(uri: String): String = runCatching {
 }.getOrDefault("Folder")
 
 @Composable
-private fun Filmstrip(controller: LauncherController, ids: List<String>, current: String?, favorites: Set<String>) {
-    val ctx = LocalContext.current
-    val repo = ctx.atmos.wallpapers
+private fun Filmstrip(ids: List<String>, selectedId: String?, current: String?, favorites: Set<String>, onPick: (String, ImageBitmap?) -> Unit) {
+    val repo = LocalContext.current.atmos.wallpapers
     val palette = LocalPalette.current
     val state = rememberLazyListState()
-    val scope = rememberCoroutineScope()
     LaunchedEffect(current, ids) { ids.indexOf(current).takeIf { it >= 0 }?.let { state.scrollToItem((it - 2).coerceAtLeast(0)) } }
     LazyRow(
         state = state,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
-        modifier = Modifier.fillMaxWidth().height(150.dp).pointerInput(ids) {
-            // Hold, then slide: previews follow the finger; lift applies. A plain swipe still scrolls.
-            awaitEachGesture {
-                val down = awaitFirstDown(requireUnconsumed = false)
-                awaitLongPressOrCancellation(down.id) ?: return@awaitEachGesture
-                controller.haptics.longPress()
-                var hovered: String? = null
-                while (true) {
-                    val ev = awaitPointerEvent(PointerEventPass.Initial)
-                    val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
-                    ch.consume()
-                    if (!ch.pressed) break
-                    val x = ch.position.x.toInt()
-                    val item = state.layoutInfo.visibleItemsInfo.firstOrNull { x in it.offset until it.offset + it.size }
-                    val id = item?.let { ids.getOrNull(it.index) }
-                    if (id != null && id != hovered) {
-                        hovered = id
-                        controller.haptics.tick()
-                        scope.launch { val img = repo.preview(id); if (hovered == id) controller.previewImage = img }
-                    }
-                }
-                hovered?.let { repo.select(it); controller.haptics.confirm() }
-                controller.previewImage = null
-            }
-        },
+        modifier = Modifier.fillMaxWidth().height(108.dp),
     ) {
         items(ids, key = { it }) { id ->
             val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, id) { value = repo.thumbnail(id) }
             Box(
                 Modifier
-                    .size(width = 68.dp, height = 146.dp)
+                    .size(width = 64.dp, height = 104.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.glassTint)
-                    .then(if (id == current) Modifier.border(2.dp, palette.accent, RoundedCornerShape(14.dp)) else Modifier)
-                    .pressable({ repo.select(id); controller.haptics.confirm() }),
+                    .then(if (id == selectedId) Modifier.border(2.dp, palette.onGlass, RoundedCornerShape(14.dp)) else Modifier)
+                    .semantics { selected = id == selectedId }
+                    .testTag("wallpaper-photo-$id")
+                    .pressable({ onPick(id, thumb) }),
             ) {
                 thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+                if (id == current) Text("Current", color = Color.White, fontSize = 10.sp,
+                    modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.68f)).padding(4.dp))
                 if (id in favorites) Image(Glyphs.HeartFilled, null, Modifier.align(Alignment.TopEnd).padding(5.dp).size(14.dp), colorFilter = ColorFilter.tint(palette.accent))
             }
         }

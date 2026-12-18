@@ -67,6 +67,7 @@ data class WallConfig(
     val order: Order = Order.Shuffle,
     /** Prefer darker wallpapers from 20:00 to 06:00 and while dark theme is on. */
     val nightDarker: Boolean = true,
+    val learnRotationTaste: Boolean = false,
     val favorites: Set<String> = emptySet(),
     val banned: Set<String> = emptySet(),
 )
@@ -250,6 +251,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     fun setRotation(r: Rotation) = scope.launch(io) { update { it.copy(rotation = r) } }
     fun setColorPolicy(p: ColorPolicy) = scope.launch(io) { update { it.copy(colorPolicy = p) } }
     fun setOrder(o: Order) = scope.launch(io) { update { it.copy(order = o) }; bag.clear() }
+    fun setLearnRotationTaste(v: Boolean) = scope.launch(io) { update { it.copy(learnRotationTaste = v) } }
     fun setNightDarker(v: Boolean) = scope.launch(io) { update { it.copy(nightDarker = v) } }
     fun setActivePlaylist(id: String) = scope.launch(io) { update { it.copy(active = id) }; bag.clear(); advance(manual = false) }
 
@@ -375,7 +377,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                     val p = analyzer.cached(id)
                     var s = 0.5f + Random.nextFloat() * 0.6f
                     if (p != null) {
-                        if (taste.updates >= 5) s += taste.score(p.features()) * 0.8f
+                        if (cfg.learnRotationTaste && taste.updates >= 5) s += taste.score(p.features()) * 0.8f
                         if (cfg.nightDarker && night) s += (0.5f - p.meanBrightness) * 0.8f
                         s += (p.aesthetic - 0.5f) * 0.3f
                     }
@@ -402,6 +404,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     }
 
     private fun learn(id: String, liked: Boolean, strength: Float = 1f) {
+        if (!_config.value.learnRotationTaste) return
         analyzer.cached(id)?.let { taste.learn(it.features(), liked, strength) }
     }
 
@@ -576,7 +579,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         val o = JSONObject().apply {
             put("v", 1)
             put("active", c.active); put("rotation", c.rotation.name); put("colorPolicy", c.colorPolicy.name)
-            put("order", c.order.name); put("nightDarker", c.nightDarker)
+            put("order", c.order.name); put("nightDarker", c.nightDarker); put("learnRotationTaste", c.learnRotationTaste)
             put("favorites", JSONArray(c.favorites.toList())); put("banned", JSONArray(c.banned.toList()))
             put("playlists", JSONArray(c.playlists.map { p ->
                 JSONObject().put("id", p.id).put("name", p.name).put("query", p.query).put("when", JSONArray(p.whenContexts.toList()))
@@ -603,6 +606,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                 colorPolicy = runCatching { ColorPolicy.valueOf(o.getString("colorPolicy")) }.getOrDefault(ColorPolicy.Noticeable),
                 order = runCatching { Order.valueOf(o.getString("order")) }.getOrDefault(Order.Shuffle),
                 nightDarker = o.optBoolean("nightDarker", true),
+                learnRotationTaste = o.optBoolean("learnRotationTaste", false),
                 favorites = strs(o.optJSONArray("favorites")).toSet(), banned = strs(o.optJSONArray("banned")).toSet(),
             )
             val ea = o.optJSONArray("entries")

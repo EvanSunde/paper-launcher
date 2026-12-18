@@ -30,6 +30,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.asAndroidBitmap
+import app.atmos.core.color.SceneLightMap
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalView
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -97,7 +99,7 @@ private fun rememberFocusedDrawer(request: DrawerFocusRequest?, baseline: Backdr
     }
     val texture = ready?.takeIf { it.first == request }?.second ?: return null
     return remember(texture, baseline) {
-        baseline?.let { Backdrop(texture, it.screenWidth, it.screenHeight, it.lightSide, it.lens) }
+        baseline?.let { Backdrop(texture, it.screenWidth, it.screenHeight, it.lightSide, it.lens, it.sceneLight) }
     }
 }
 
@@ -181,8 +183,25 @@ fun LauncherRoot(controller: LauncherController) {
             homeReturn.animateTo(1f, androidx.compose.animation.core.spring(0.82f, 300f * settings.motionScale, 0.0005f))
         } else homeReturn.snapTo(1f)
     }
-    val backdrop = scene?.takeIf { active }?.let { s ->
-        s.blur?.let { b -> remember(s.bitmap, b) { Backdrop(b, s.bitmap.width, s.bitmap.height, s.profile.lightSide, s.bitmap.asImageBitmap()) } }
+    val currentScene = scene?.takeIf { active }
+    val frost = currentScene?.blur
+    val profile = currentScene?.profile
+    val materialKey = remember(frost, profile, settings.sceneMaterials) {
+        if (settings.sceneMaterials && frost != null && profile != null) frost to profile else null
+    }
+    val field by produceState<Pair<Any, SceneLightMap>?>(null, materialKey) {
+        value = materialKey?.let { key ->
+            withContext(Dispatchers.Default) {
+                runCatching { SceneLightMap.fromWallpaper(key.first.asAndroidBitmap(), key.second) }
+                    .getOrNull()?.let { key to it }
+            }
+        }
+    }
+    val sceneLight = field?.takeIf { it.first === materialKey }?.second
+    val backdrop = currentScene?.let { s ->
+        frost?.let { b -> remember(s.bitmap, b, s.profile.lightSide, sceneLight) {
+            Backdrop(b, s.bitmap.width, s.bitmap.height, s.profile.lightSide, s.bitmap.asImageBitmap(), sceneLight)
+        } }
     }
 
     // First load, and whenever the app list changes (install, uninstall), refill the dock.

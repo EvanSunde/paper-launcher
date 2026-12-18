@@ -486,15 +486,12 @@ class LauncherController(private val activity: ComponentActivity) {
             it.manualScale = t.manualScale || kotlin.math.abs(t.scale - 1f) > 0.01f
             it.splitHoursLayer = t.splitHoursLayer
             it.splitMinutesLayer = t.splitMinutesLayer
-            it.styleIndex = setup.styleIndex
+            it.styleIndex = if (setup.styleCount > 0) setup.styleIndex else t.styleVariant
             it.useLock = setup.locked
             it.lockDraft = setup.locked
             it.markPose()
         }
     }
-
-    /** Which generated clock each wallpaper shows this session: (wallpaper id, step). Regenerate advances it. */
-    var clockStyleIndex by mutableStateOf<Pair<String, Int>?>(null)
 
     /** A lock chosen in Clock Studio, captured once the finished clock has been planned (wallpaper id). */
     var clockLockPending by mutableStateOf<String?>(null)
@@ -511,16 +508,16 @@ class LauncherController(private val activity: ComponentActivity) {
             return
         }
         if (!wallpaperActive) return
-        val id = app.wallpapers.scene.value?.profile?.id ?: return
-        if (app.clockTweaks.isLocked(id)) return
-        val step = clockStyleIndex?.takeIf { it.first == id }?.second ?: 0
-        clockStyleIndex = id to step + 1
+        val profile = app.wallpapers.scene.value?.profile ?: return
+        if (app.clockTweaks.isLocked(profile.id)) return
+        app.clockTweaks.apply(profile) { it.copy(styleVariant = (it.styleVariant + 1) % 1_000_001) }
     }
 
     fun resetClockEdit() {
         haptics.tick()
         clockEdit?.let { e ->
             e.face = null; e.y = null; e.x = null; e.scale = 1f; e.manualScale = false; e.sceneAnchor = null; e.depth = null; e.split = null
+            e.styleIndex = 0
             e.inheritFace = true; e.resetRequested = true; e.allWallpapers = false
             e.layer = app.clockTweaks.globalLayer(); e.layerChanged = false
             e.splitHoursLayer = null; e.splitMinutesLayer = null; e.partLayersChanged = false
@@ -539,7 +536,6 @@ class LauncherController(private val activity: ComponentActivity) {
         settings.update { it.copy(clockMode = e.mode, clockFace = if (e.allWallpapers && face != null) face else it.clockFace) }
         if (e.resetRequested) app.clockTweaks.reset(setup.profile)
         setup.profile?.let { profile ->
-            clockStyleIndex = profile.id to e.styleIndex
             when {
                 !e.lockDraft -> app.clockTweaks.setLock(profile, null)
                 e.useLock && !e.poseChanged -> Unit // The locked clock was kept as it is.
@@ -552,6 +548,7 @@ class LauncherController(private val activity: ComponentActivity) {
         app.clockTweaks.apply(setup.profile) {
             it.copy(
                 y = e.y, x = e.x, centered = null, scale = e.scale, manualScale = e.manualScale, sceneAnchor = e.sceneAnchor,
+                styleVariant = e.styleIndex.coerceIn(0, 1_000_000),
                 depth = if (e.allWallpapers || e.layerChanged) null else e.depth,
                 split = e.split, face = if (e.allWallpapers) null else face,
                 layer = if (e.layerChanged) e.layer.takeUnless { e.allWallpapers } else ownLayer,

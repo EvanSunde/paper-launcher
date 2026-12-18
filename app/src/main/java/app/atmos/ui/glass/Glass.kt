@@ -26,6 +26,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import app.atmos.core.color.AtmosPalette
+import app.atmos.core.color.SceneLightMap
+import app.atmos.core.color.SceneLightSample
+import app.atmos.core.color.sceneGlassTint
 import kotlin.math.roundToInt
 
 val LocalPalette = compositionLocalOf { AtmosPalette.Default }
@@ -35,7 +38,7 @@ val LocalPalette = compositionLocalOf { AtmosPalette.Default }
  * Atmos live wallpaper is the system wallpaper; otherwise glass falls back to tint only.
  */
 @Immutable
-class Backdrop(val blur: ImageBitmap, val screenWidth: Int, val screenHeight: Int, val lightSide: Float, val lens: ImageBitmap = blur)
+class Backdrop(val blur: ImageBitmap, val screenWidth: Int, val screenHeight: Int, val lightSide: Float, val lens: ImageBitmap = blur, val sceneLight: SceneLightMap? = null)
 
 val LocalBackdrop = compositionLocalOf<Backdrop?> { null }
 
@@ -81,6 +84,10 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
     private var frostKey: Any? = null
     private var frostTint = Color.Transparent
     private var frostAmount = 0.5f
+    private var localKey: Any? = null
+    private var regional: SceneLightSample? = null
+    private var regionalTint = Color.Unspecified
+    private var regionalSpec: GlassSpec? = null
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         val p = coordinates.positionInWindow()
@@ -94,11 +101,25 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
         val palette = currentValueOf(LocalPalette)
         val backdrop = currentValueOf(LocalBackdrop)
         val boost = currentValueOf(LocalGlassBoost)
-        val key = listOf(size, palette, backdrop != null, boost, layoutDirection)
+        val spec = currentValueOf(LocalGlassSpec)
+        val local = backdrop?.sceneLight
+        val bucket = if (local != null) listOf(local, (originX / 24f).toInt(), (originY / 24f).toInt(), size, palette, backing, spec) else null
+        if (bucket != localKey) {
+            localKey = bucket
+            regional = if (backdrop != null && local != null) local.sample(
+                (originX + size.width * 0.5f) / backdrop.screenWidth.coerceAtLeast(1),
+                (originY + size.height * 0.5f) / backdrop.screenHeight.coerceAtLeast(1),
+            ) else null
+            regionalTint = regional?.let { sceneGlassTint(backing ?: palette.glassTint, it, guarded = backing != null) } ?: Color.Unspecified
+            regionalSpec = regional?.let {
+                spec.copy(blur = (spec.blur + (it.detail - 0.26f) * 0.20f).coerceIn(0f, 1f))
+            }
+        }
+        val key = listOf(size, palette, backdrop != null, boost, layoutDirection, regional?.light ?: backdrop?.lightSide)
         if (key != cacheKey) {
             cacheKey = key
             outline = shape.createOutline(size, layoutDirection, this)
-            val light = backdrop?.lightSide ?: 0f
+            val light = regional?.light ?: backdrop?.lightSide ?: 0f
             val tintAlpha = palette.glassTint.alpha * emphasis * boost * (if (backdrop != null) 0.62f else 1f)
             tint = palette.glassTint.copy(alpha = tintAlpha.coerceIn(0f, 1f))
             sheen = Brush.linearGradient(
@@ -122,17 +143,17 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
                 else -> null
             }
             if (radii != null) {
-                val spec = currentValueOf(LocalGlassSpec)
-                val bucket = listOf((originX / 24f).toInt(), (originY / 24f).toInt(), size, backdrop, spec, palette, emphasis, backing)
-                if (bucket != frostKey) {
-                    frostKey = bucket
-                    val t = backing ?: palette.glassTint
+                val frostSpec = regionalSpec ?: spec
+                val frostBucket = listOf((originX / 24f).toInt(), (originY / 24f).toInt(), size, backdrop, frostSpec, palette, emphasis, backing, boost)
+                if (frostBucket != frostKey) {
+                    frostKey = frostBucket
+                    val t = if (regionalTint != Color.Unspecified) regionalTint else backing ?: palette.glassTint
                     val tl = 0.2126f * t.red + 0.7152f * t.green + 0.0722f * t.blue
                     frostTint = t.copy(alpha = 1f)
-                    frostAmount = autoTint(spec, palette.isLight, tl, FrostProgram.behind(backdrop, originX, originY, size.width, size.height), emphasis * boost)
+                    frostAmount = autoTint(frostSpec, palette.isLight, tl, FrostProgram.behind(backdrop, originX, originY, size.width, size.height), emphasis * boost)
                 }
-                if (drawFrost(backdrop, spec, originX, originY, radii.first, radii.second, frostTint, frostAmount, palette.isLight,
-                        field = currentValueOf(LocalLiquid))) {
+                if (drawFrost(backdrop, frostSpec, originX, originY, radii.first, radii.second, frostTint, frostAmount, palette.isLight,
+                        field = currentValueOf(LocalLiquid), lightDirection = regional?.light ?: backdrop.lightSide)) {
                     drawContent()
                     return
                 }
@@ -151,7 +172,7 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
                 alpha = (0.92f * emphasis).coerceAtMost(1f), filterQuality = FilterQuality.Low, colorFilter = backdropFilter,
             )
         }
-        drawRect(backing ?: tint)
+        drawRect(if (regionalTint == Color.Unspecified) backing ?: tint else regionalTint.copy(alpha = backing?.alpha ?: tint.alpha))
         sheen?.let { drawRect(it) }
         drawContent()
         val o = outline; val e = edge

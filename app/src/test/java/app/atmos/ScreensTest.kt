@@ -38,6 +38,7 @@ import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
 import androidx.compose.ui.test.longClick
 import androidx.compose.ui.test.click
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import app.atmos.core.color.AtmosPalette
@@ -48,6 +49,7 @@ import app.atmos.data.ChipKind
 import app.atmos.data.ClockMode
 import app.atmos.ui.clock.GlassClockSettings
 import app.atmos.data.ClockLayer
+import app.atmos.data.ClockCorrections
 import app.atmos.data.DockAlignment
 import app.atmos.data.GlanceState
 import app.atmos.data.IconStyle
@@ -301,6 +303,42 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(1200)
         compose.waitForIdle()
         shot("13_wallpaper_sheet")
+    }
+
+    @Test fun wallpaperPreviewDoesNotApplyUntilConfirmed() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        val ctx = compose.activity
+        val repo = ctx.atmos.wallpapers
+        val files = listOf("first" to dusk(), "second" to shore()).map { (name, bitmap) ->
+            java.io.File(ctx.cacheDir, "$name-wall-test.jpg").apply {
+                outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 82, it) }
+            }
+        }
+        kotlinx.coroutines.runBlocking { repo.addImages(files.map(android.net.Uri::fromFile)).join() }
+        val ids = repo.playlistEntries().map { it.id }
+        org.junit.Assert.assertEquals(2, ids.size)
+        compose.waitUntil(10_000) { repo.scene.value?.entry?.id?.let { it in ids } == true }
+        val current = repo.scene.value!!.entry.id
+        val other = ids.single { it != current }
+        fun openAndChoose() {
+            compose.runOnUiThread { c.openSheet(Sheet.Wallpaper) }
+            compose.mainClock.advanceTimeBy(1000)
+            compose.onNodeWithTag("wallpaper-photo-$other").performScrollTo().performClick()
+            compose.onNodeWithText("Not applied yet.").assertExists()
+            org.junit.Assert.assertEquals(current, repo.scene.value?.entry?.id)
+        }
+        openAndChoose()
+        shot("13b_wallpaper_photo_draft")
+        compose.onNodeWithText("Cancel").performClick()
+        compose.mainClock.advanceTimeBy(1200)
+        compose.waitForIdle()
+        org.junit.Assert.assertEquals(Sheet.None, compose.runOnIdle { c.sheet })
+        org.junit.Assert.assertEquals(current, repo.scene.value?.entry?.id)
+        openAndChoose()
+        compose.waitUntil(10_000) { compose.onAllNodes(androidx.compose.ui.test.hasText("Full preview")).fetchSemanticsNodes().isNotEmpty() }
+        compose.onNodeWithText("Apply photo").performClick()
+        compose.waitUntil(10_000) { repo.scene.value?.entry?.id == other }
+        compose.onNodeWithText("Current photo").assertExists()
     }
 
     @Test fun depthRock() { setUp(rockDusk(), ClockMode.Expressive, subject = ::rock); shot("14_depth_rock_expressive") }
@@ -682,16 +720,20 @@ class ScreensTest {
         }
     }
 
-    @Test fun learnedClockCoordinatesAreNotManualPins() {
+    @Test fun manualClockCoordinatesStayOnTheirWallpaper() {
         setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
         val app = compose.activity.atmos
         val source = app.wallpapers.scene.value!!.profile
         val other = source.copy(id = source.id + "-another-photo")
         compose.runOnIdle {
-            app.clockTweaks.apply(source) { it.copy(x = 0.74f, y = 0.36f) }
+            app.clockTweaks.apply(source) { it.copy(x = 0.74f, y = 0.36f, styleVariant = 2) }
             org.junit.Assert.assertNull(app.clockTweaks.tweakFor(other).xBias)
             org.junit.Assert.assertNull(app.clockTweaks.tweakFor(other).y)
-            org.junit.Assert.assertEquals(0.74f, app.clockTweaks.positionPrior(other)!!.x!!, 0.0001f)
+            org.junit.Assert.assertEquals(0.74f, app.clockTweaks.tweakFor(source).xBias!!, 0.0001f)
+            org.junit.Assert.assertFalse(app.clockTweaks.export().has("l"))
+            val reopened = ClockCorrections(compose.activity)
+            org.junit.Assert.assertEquals(2, reopened.tweakFor(source).styleVariant)
+            org.junit.Assert.assertEquals(0, reopened.tweakFor(other).styleVariant)
         }
     }
 

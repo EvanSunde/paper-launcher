@@ -114,7 +114,7 @@ internal fun autoTint(spec: GlassSpec, lightGlass: Boolean, tintLuma: Float, beh
 internal fun DrawScope.drawFrost(
     backdrop: Backdrop, spec: GlassSpec, x: Float, y: Float, rTop: Float, rBottom: Float,
     tint: Color, tintAmount: Float, lightGlass: Boolean, raised: Float = 0f, area: Size = size,
-    field: LiquidField? = null,
+    field: LiquidField? = null, lightDirection: Float = backdrop.lightSide,
 ): Boolean {
     val sh = FrostProgram.get(backdrop) ?: return false
     return runCatching {
@@ -132,7 +132,7 @@ internal fun DrawScope.drawFrost(
         sh.setFloatUniform("grain", 0.05f * spec.grain.coerceIn(0f, 1f))
         val tilt = field?.tiltX?.floatValue ?: 0f
         val drift = (field?.sloshX?.floatValue ?: 0f) / (24f * density)
-        sh.setFloatUniform("lightX", (backdrop.lightSide.coerceIn(-1f, 1f) * 0.6f + tilt * 0.5f + drift * 0.4f).coerceIn(-1f, 1f))
+        sh.setFloatUniform("lightX", (lightDirection.coerceIn(-1f, 1f) * 0.6f + tilt * 0.5f + drift * 0.4f).coerceIn(-1f, 1f))
         val glow = field?.touchGlow?.floatValue ?: 0f
         sh.setFloatUniform("touch", field?.touchX?.floatValue ?: -1e4f, field?.touchY?.floatValue ?: -1e4f, glow * (field?.let { 0.5f + it.amount } ?: 0f), 64f)
         sh.setFloatUniform("stir", field?.energy?.floatValue ?: 0f)

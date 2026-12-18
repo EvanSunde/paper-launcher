@@ -47,20 +47,16 @@ data class ClockTweak(
     val sceneAnchor: SceneClockAnchor? = null,
     val splitHoursLayer: ClockLayer? = null,
     val splitMinutesLayer: ClockLayer? = null,
+    val styleVariant: Int = 0,
 ) {
     /** The horizontal position asked for, from [x] or the older left/centered switch. */
     val xBias: Float? get() = x ?: centered?.let { if (it) 0.5f else 0f }
 }
 
-/**
- * Learning from corrections: every tweak is saved for its wallpaper and also as a lesson for similar
- * scenes (same busyness, subject size and brightness bucket). New wallpapers in that bucket start from
- * what you chose before.
- */
+/** Manual clock adjustments and locked compositions stay with their own wallpaper. */
 class ClockCorrections(context: Context) {
     private val file = File(context.filesDir, "clock-tweaks.json")
     private val perWallpaper = HashMap<String, ClockTweak>()
-    private val lessons = HashMap<String, MutableList<ClockTweak>>()
     /** Locked compositions per wallpaper id, stored as the UI's own JSON (see ClockComposition). */
     private val locks = HashMap<String, JSONObject>()
     private var globalLayer = ClockLayer.Auto
@@ -71,13 +67,6 @@ class ClockCorrections(context: Context) {
     val version: StateFlow<Int> = _version
 
     init { load() }
-
-    fun bucket(p: SceneProfile): String {
-        val busy = when { p.meanBusyness < 0.15f -> "calm"; p.meanBusyness < 0.3f -> "mid"; else -> "busy" }
-        val subj = when { p.subjectCoverage < 0.03f -> "none"; p.subjectCoverage < 0.15f -> "small"; else -> "large" }
-        val light = if (p.meanBrightness > 0.45f) "light" else "dark"
-        return "$busy/$subj/$light"
-    }
 
     @Synchronized
     fun tweakFor(p: SceneProfile?): ClockTweak {
@@ -90,19 +79,6 @@ class ClockCorrections(context: Context) {
 
     @Synchronized
     fun globalLayer(): ClockLayer = globalLayer
-
-    /** Learned coordinates are a small planner preference, never a manual pin. */
-    @Synchronized
-    fun positionPrior(p: SceneProfile?): ClockPositionPrior? {
-        if (p == null) return null
-        val samples = lessons[bucket(p)].orEmpty()
-        val xs = samples.mapNotNull { it.xBias }
-        val ys = samples.mapNotNull { it.y }
-        return if (xs.isEmpty() && ys.isEmpty()) null else ClockPositionPrior(
-            xs.takeIf { it.isNotEmpty() }?.average()?.toFloat(),
-            ys.takeIf { it.isNotEmpty() }?.average()?.toFloat(),
-        )
-    }
 
     @Synchronized
     fun ownLayer(profile: SceneProfile?): ClockLayer? = perWallpaper[profile?.id ?: NO_SCENE]?.layer
@@ -132,9 +108,6 @@ class ClockCorrections(context: Context) {
         val next = change(previous)
         if (next == previous) return
         perWallpaper[p.id] = next
-        val list = lessons.getOrPut(bucket(p)) { mutableListOf() }
-        if ((next.xBias != previous.xBias || next.y != previous.y) && (next.xBias != null || next.y != null)) list += next
-        while (list.size > 12) list.removeAt(0)
         save(); _version.value++
     }
 
@@ -162,17 +135,18 @@ class ClockCorrections(context: Context) {
     }
 
     @Synchronized
-    fun resetAll() { perWallpaper.clear(); lessons.clear(); locks.clear(); globalLayer = ClockLayer.Auto; globalHoursLayer = null; globalMinutesLayer = null; file.delete(); _version.value++ }
+    fun resetAll() { perWallpaper.clear(); locks.clear(); globalLayer = ClockLayer.Auto; globalHoursLayer = null; globalMinutesLayer = null; file.delete(); _version.value++ }
 
     @Synchronized
-    fun lessonCount() = lessons.values.sumOf { it.size }
+    fun correctionCount() = (perWallpaper.keys + locks.keys).size
 
     private fun ClockTweak.json() = JSONObject().put("a", anchor?.name).put("c", centered).put("s", scale.toDouble())
-        .put("manualScale", manualScale).put("d", depth).put("y", y?.toDouble()).put("f", face)
+        .put("styleVariant", styleVariant).put("manualScale", manualScale).put("d", depth).put("y", y?.toDouble()).put("f", face)
         .put("x", x?.toDouble()).put("sp", split).put("layer", layer?.name)
         .put("sceneAnchor", sceneAnchor?.let { JSONObject().put("u", it.u.toDouble()).put("v", it.v.toDouble()).put("overlap", it.overlap) })
         .put("hoursLayer", splitHoursLayer?.name).put("minutesLayer", splitMinutesLayer?.name)
     private fun tweak(o: JSONObject) = ClockTweak(
+        styleVariant = o.optInt("styleVariant").coerceIn(0, 1_000_000),
         anchor = o.optString("a").takeIf { it.isNotEmpty() && it != "null" }?.let { runCatching { ClockAnchor.valueOf(it) }.getOrNull() },
         centered = if (o.has("c") && !o.isNull("c")) o.getBoolean("c") else null,
         scale = o.optDouble("s", 1.0).toFloat(),
@@ -193,19 +167,17 @@ class ClockCorrections(context: Context) {
         put("globalLayer", globalLayer.name)
         put("globalHoursLayer", globalHoursLayer?.name); put("globalMinutesLayer", globalMinutesLayer?.name)
         put("w", JSONObject().apply { perWallpaper.forEach { (k, v) -> put(k, v.json()) } })
-        put("l", JSONObject().apply { lessons.forEach { (k, v) -> put(k, org.json.JSONArray(v.map { it.json() })) } })
         put("locks", JSONObject().apply { locks.forEach { (k, v) -> put(k, v) } })
     }
 
     @Synchronized
     fun import(o: JSONObject) {
-        perWallpaper.clear(); lessons.clear(); locks.clear()
+        perWallpaper.clear(); locks.clear()
         globalLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalLayer") } ?: ClockLayer.Auto
         globalHoursLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalHoursLayer") }
         globalMinutesLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalMinutesLayer") }
         o.optJSONObject("w")?.let { w -> w.keys().forEach { k -> perWallpaper[k] = tweak(w.getJSONObject(k)) } }
         o.optJSONObject("locks")?.let { l -> l.keys().forEach { k -> l.optJSONObject(k)?.let { locks[k] = it } } }
-        o.optJSONObject("l")?.let { l -> l.keys().forEach { k -> val a = l.getJSONArray(k); lessons[k] = (0 until a.length()).map { tweak(a.getJSONObject(it)) }.toMutableList() } }
         save(); _version.value++
     }
 

@@ -10,6 +10,7 @@ enum class DrawerSpacing(val label: String, val tilePadding: Int, val sideRoom: 
 }
 enum class SurfaceTone(val label: String) { Wallpaper("Match wallpaper"), Light("Always light"), Dark("Always dark") }
 enum class IconStyle { Line, Original }
+enum class IconTreatment { Manual, Original, WallpaperGlass, BrandGlass, Adaptive }
 enum class GlowSource { Wallpaper, App, Off }
 enum class ClockMode { Subtle, Balanced, Expressive }
 enum class DockAlignment { Centered, Right }
@@ -32,6 +33,8 @@ const val MAX_PREDICTED_DOCK_APPS = 5
 @Immutable
 data class AtmosSettings(
     val iconStyle: IconStyle = IconStyle.Line,
+    val iconTreatment: IconTreatment = IconTreatment.Manual,
+    val sceneMaterials: Boolean = true,
     val glowSource: GlowSource = GlowSource.Wallpaper,
     val glowIntensity: Float = 0.6f,
     val clockMode: ClockMode = ClockMode.Balanced,
@@ -217,6 +220,8 @@ class SettingsStore(context: Context) {
 
     private fun read() = AtmosSettings(
         iconStyle = enumOr(prefs.getString("iconStyle", null), IconStyle.Line),
+        iconTreatment = enumOr(prefs.getString("iconTreatment", null), IconTreatment.Manual),
+        sceneMaterials = prefs.getBoolean("sceneMaterials", true),
         glowSource = enumOr(prefs.getString("glowSource", null), GlowSource.Wallpaper),
         drawerBounce = prefs.getBoolean("drawerBounce", true),
         glassAutoDarkness = prefs.getBoolean("glassAutoDarkness", true),
@@ -331,6 +336,8 @@ class SettingsStore(context: Context) {
     private fun write(s: AtmosSettings) {
         prefs.edit()
             .putString("iconStyle", s.iconStyle.name)
+            .putString("iconTreatment", s.iconTreatment.name)
+            .putBoolean("sceneMaterials", s.sceneMaterials)
             .putString("glowSource", s.glowSource.name)
             .putFloat("glowIntensity", s.glowIntensity)
             .putString("clockMode", s.clockMode.name)

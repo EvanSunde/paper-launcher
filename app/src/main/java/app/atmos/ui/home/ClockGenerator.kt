@@ -56,7 +56,8 @@ object ClockGenerator {
     data class Generated(val style: ClockStyle, val placement: ClockPlacement, val score: Float)
 
     private const val SLACK = 0.30f
-    const val CANDIDATES = 10
+    const val CANDIDATES = 56
+    internal const val FINALISTS = 10
 
     // ------------------------------------------------------------------------------------ reading
 
@@ -256,8 +257,15 @@ object ClockGenerator {
     ): List<Generated> {
         val t = traits(base, geometry)
         val moods = tendencies(t, autoFace)
-        val scored = (0 until count).mapNotNull { i ->
-            val style = sample(seed * 31 + i * 7919, t, moods, base.mode, autoFace, fixed)
+        // Treat each wallpaper independently; callers' manual pose remains a separate input.
+        val scene = RectProxy(base)
+        val samples = (0 until count.coerceIn(0, 80)).map { i ->
+            sample(seed * 31 + i * 7919, t, moods, base.mode, autoFace, fixed)
+        }
+        val shortlist = diverseShortlist(samples, FINALISTS, { scene.cost(it, moods) }, ::styleDistinct)
+        val scored = shortlist.mapNotNull { style ->
+            // The planner's exact atlas pass checks all ten digits in every slot, a conservative
+            // bound on all HH:MM combinations, including especially wide and fragile times.
             val placement = runCatching { ClockPlanner.plan(base.with(style, coarse = true)) }.getOrNull() ?: return@mapNotNull null
             Generated(style, placement, score(style, placement, t, moods))
         }.sortedWith(compareBy({ it.placement.contrast > ClockPlanner.LEGIBLE }, { it.score }))
@@ -270,6 +278,52 @@ object ClockGenerator {
         return kept
     }
 
+    private fun styleDistinct(a: ClockStyle, b: ClockStyle): Boolean =
+        a.material != b.material || a.arrangement != b.arrangement ||
+            abs(a.weight - b.weight) >= 150 || abs(a.width - b.width) >= 20f || a.depth != b.depth
+
+    /** Quantized, cheap footprint probes. Deliberately no fonts, atlas work, depth inference or bitmaps. */
+    private class RectProxy(private val input: ClockPlanner.Input) {
+        private val cached = hashMapOf<Pair<Int, Int>, Float>()
+        fun cost(style: ClockStyle, moods: Map<ClockMood, Float>): Float {
+            val stacked = style.arrangement == ClockArrangement.Stacked
+            val w = ((if (stacked) 0.36f else 0.66f) * style.width / 100f * style.size).coerceIn(0.18f, 0.89f)
+            val h = ((if (stacked) 0.24f else 0.12f) * style.size * (style.figureHeight / 740f)).coerceIn(0.06f, 0.34f)
+            val key = (w * 20).toInt() to (h * 30).toInt()
+            val regionCost = cached.getOrPut(key) { probe(key.first / 20f, key.second / 30f) }
+            val fit = moods.entries.firstOrNull { it.key.label == style.mood }?.value ?: 0f
+            val thin = if (style.weight < 400) 0.06f else 0f
+            return regionCost * (1f + thin) - fit * 0.04f
+        }
+
+        private fun probe(w: Float, h: Float): Float {
+            var best = Float.POSITIVE_INFINITY
+            val top = (input.safeTopPx / input.screenH.coerceAtLeast(1f)).coerceIn(0.05f, 0.65f)
+            val bottom = 0.80f - max(0.085f, input.reserveBottomRowPx / input.screenH.coerceAtLeast(1f))
+            val travel = bottom - h - top
+            if (travel < 0f) return best
+            val subject = input.profile.subjectFine
+            val map = input.maps
+            repeat(7) { row -> repeat(5) { col ->
+                val x = 0.05f + (0.90f - w) * col / 4f
+                val y = top + travel * row / 6f
+                var bright = 0f; var dark = 0f; var busy = 0f; var overlap = 0f
+                repeat(3) { j -> repeat(5) { i ->
+                    val sx = ((x + w * (i + 0.5f) / 5f) * SceneMaps.C).toInt().coerceIn(0, SceneMaps.C - 1)
+                    val sy = ((y + h * (j + 0.5f) / 3f) * SceneMaps.R).toInt().coerceIn(0, SceneMaps.R - 1)
+                    val at = sy * SceneMaps.C + sx
+                    val luma = map.luma[at]
+                    bright += (1f - (0.93f / (luma + 0.05f)) / 4.5f).coerceIn(0f, 1f)
+                    dark += (1f - ((luma + 0.05f) / 0.075f) / 4.5f).coerceIn(0f, 1f)
+                    busy += map.busy[at]
+                    overlap += subject.getOrElse(at) { 0f }
+                } }
+                best = min(best, (min(bright, dark) + 0.28f * busy + 0.32f * overlap) / 15f)
+            } }
+            return best
+        }
+    }
+
     /** The planning input for [style]: its material, its type, and a depth wish of "keep clear" when it has one. */
     fun ClockPlanner.Input.with(style: ClockStyle?, coarse: Boolean = this.coarse): ClockPlanner.Input = ClockPlanner.Input(
         context, maps, profile, read, mode, style?.material ?: face,
@@ -278,4 +332,23 @@ object ClockGenerator {
         protectDepthSubject, perspectiveAllowed, reserveBottomRowPx, anchorUsesDepth,
         comparePlacements = comparePlacements && !coarse, style = style, coarse = coarse,
     )
+}
+
+/** Keep a couple of promising similar styles, then use most of the budget on visible alternatives. */
+internal fun <T> diverseShortlist(
+    entries: List<T>, limit: Int, score: (T) -> Float, distinct: (T, T) -> Boolean,
+): List<T> {
+    if (limit < 1 || entries.isEmpty()) return emptyList()
+    val ranked = entries.map { it to score(it) }.filter { it.second.isFinite() }.sortedBy { it.second }.map { it.first }
+    val eligible = ranked.ifEmpty { entries }
+    val picked = eligible.take(minOf(limit, 2)).toMutableList()
+    for (entry in eligible) {
+        if (picked.size >= limit) break
+        if (entry !in picked && picked.all { distinct(it, entry) }) picked += entry
+    }
+    for (entry in eligible) {
+        if (picked.size >= limit) break
+        if (entry !in picked) picked += entry
+    }
+    return picked
 }

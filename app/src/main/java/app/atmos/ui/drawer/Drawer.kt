@@ -97,6 +97,8 @@ import app.atmos.data.AppCategory
 import app.atmos.data.DrawerTintMode
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.OkLch
+import app.atmos.core.color.sceneGlassTint
+import androidx.compose.ui.graphics.lerp
 import app.atmos.ui.glass.LocalBackdrop
 import app.atmos.ui.glass.drawFrost
 import app.atmos.ui.glass.Backdrop
@@ -291,7 +293,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                     .clip(shape)
-                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec, app.atmos.ui.glass.LocalLiquid.current) { controller.drawerTravelPx }
+                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec, app.atmos.ui.glass.LocalLiquid.current, localTint = settings.drawerTintMode == DrawerTintMode.Wallpaper) { controller.drawerTravelPx }
                     .then(if (openForAccessibility) Modifier else Modifier.semantics { hideFromAccessibility() })
                     .testTag("paper-drawer")
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
@@ -600,16 +602,18 @@ private fun Modifier.drawerVeil(
     progress: () -> Float,
     spec: app.atmos.ui.glass.GlassSpec = app.atmos.ui.glass.GlassSpec(),
     field: app.atmos.ui.glass.LiquidField? = null,
+    localTint: Boolean = false,
     travel: () -> Float,
 ): Modifier = drawWithCache {
+    val map = backdrop?.sceneLight?.takeIf { localTint }
     fun surface(c: Color) = c.copy(alpha = when {
         backdrop != null -> (c.alpha - 0.045f).coerceAtLeast(if (appearance.palette.isLight) 0.73f else 0.77f)
         else -> 0.91f
     })
     val veil = Brush.verticalGradient(
-        0f to surface(appearance.top),
-        0.35f to surface(appearance.middle),
-        1f to surface(appearance.bottom),
+        0f to surface(map?.sample(0.5f, 0.22f)?.let { sceneGlassTint(appearance.top, it, true) } ?: appearance.top),
+        0.35f to surface(map?.sample(0.5f, 0.5f)?.let { sceneGlassTint(appearance.middle, it, true) } ?: appearance.middle),
+        1f to surface(map?.sample(0.5f, 0.80f)?.let { sceneGlassTint(appearance.bottom, it, true) } ?: appearance.bottom),
     )
     val outline = shape.createOutline(size, layoutDirection, this)
     val lightSide = ((backdrop?.lightSide ?: -0.4f) * 0.5f + 0.5f).coerceIn(0f, 1f)
@@ -626,14 +630,21 @@ private fun Modifier.drawerVeil(
     val stroke = Stroke(1.3.dp.toPx())
     val behind = backdrop?.let { app.atmos.ui.glass.FrostProgram.behind(it, 0f, 0f, it.screenWidth.toFloat(), it.screenHeight.toFloat()) }
     val tintColor = appearance.middle.copy(alpha = 1f)
-    val tintLuma = 0.2126f * tintColor.red + 0.7152f * tintColor.green + 0.0722f * tintColor.blue
+    val sceneMap = map
+    val lower = sceneMap?.sample(0.5f, 0.85f)
+    val upper = sceneMap?.sample(0.5f, 0.35f)
+    val startTint = lower?.let { sceneGlassTint(tintColor, it, guarded = true) } ?: tintColor
+    val endTint = upper?.let { sceneGlassTint(tintColor, it, guarded = true) } ?: tintColor
     val radius = 28.dp.toPx()
     onDrawWithContent {
         // The shared frosted material: the same blur, light and grain as the Station, dock and cards.
         if (backdrop != null && reactive && behind != null) {
             val p = progress().coerceIn(0f, 1f)
+            val fogTint = if (sceneMap != null) lerp(startTint, endTint, p) else tintColor
+            val tintLuma = 0.2126f * fogTint.red + 0.7152f * fogTint.green + 0.0722f * fogTint.blue
+            val light = if (upper != null && lower != null) lower.light + (upper.light - lower.light) * p else backdrop.lightSide
             val amount = app.atmos.ui.glass.autoTint(spec, appearance.palette.isLight, tintLuma, behind, 1.15f)
-            if (drawFrost(backdrop, spec, 0f, (1f - p) * travel(), radius, 0f, tintColor, amount, appearance.palette.isLight, field = field)) {
+            if (drawFrost(backdrop, spec, 0f, (1f - p) * travel(), radius, 0f, fogTint, amount, appearance.palette.isLight, field = field, lightDirection = light)) {
                 drawContent()
                 return@onDrawWithContent
             }

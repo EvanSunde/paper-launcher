@@ -21,6 +21,8 @@ import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalWindowInfo
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import app.atmos.ui.glass.Backdrop
 import kotlin.math.roundToInt
 import androidx.compose.runtime.staticCompositionLocalOf
@@ -56,6 +58,8 @@ import app.atmos.data.IconBaseStyle
 import app.atmos.data.IconInkStyle
 import app.atmos.data.IconCache
 import app.atmos.data.IconStyle
+import app.atmos.data.IconTreatment
+import androidx.compose.ui.graphics.lerp
 import app.atmos.ui.glass.LocalBackdrop
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.glass.glass
@@ -134,6 +138,56 @@ fun AppIconView(
         }
         clearLens -> Modifier.clearLensRim(glassAmount)
         else -> Modifier.glass(CircleShape, emphasis = glassAmount * if (onGlass) 0.8f else 1f)
+    }
+    // Explicit ink takes precedence. Manual follows the existing rendering path exactly.
+    val treatment = if (inkStyle.isFixed) IconTreatment.Manual else settings.iconTreatment
+    if (treatment != IconTreatment.Manual) {
+        val i = icon
+        val position = remember { mutableStateOf<Offset?>(null) }
+        val window = LocalWindowInfo.current.containerSize
+        Box(modifier.size(size).then(frost).onGloballyPositioned { position.value = it.positionInRoot() },
+            contentAlignment = Alignment.Center) {
+            if (i != null) {
+                if (treatment == IconTreatment.Original) {
+                    Image(i.full, app.label, Modifier.size(size * (if (hasBase) .76f else .92f) * settings.iconSymbolScale))
+                } else {
+                    val symbol = i.line ?: i.full
+                    val line = i.line != null
+                    val fraction = if (!line) (if (hasBase) .69f else .88f) else if (i.lineIsNative) .92f else .81f
+                    // Coordinates are read at draw time: scrolling doesn't recompose every icon tile.
+                    Box(Modifier.size(size * fraction * settings.iconSymbolScale)
+                        .drawWithCache {
+                            val iconSide = this.size.minDimension.roundToInt().coerceAtLeast(1)
+                            onDrawBehind {
+                                val pos = position.value
+                                val local = if (pos != null && pos.x.isFinite() && pos.y.isFinite()) wallpaper?.sceneLight?.sample(
+                                    ((pos.x + px * .5f) / window.width.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                    ((pos.y + px * .5f) / window.height.coerceAtLeast(1)).coerceIn(0f, 1f),
+                                ) else null
+                                val sceneLuma = if (hasBase && settings.drawerLensDarkBacking && base == IconBaseStyle.Lens)
+                                    (local?.luma?.coerceAtMost(.14f) ?: .14f)
+                                else local?.luma ?: if (palette.isLight) .72f else .10f
+                                val optics = adaptiveIconOptics(sceneLuma, local?.detail, i.brand != null)
+                                val shade = when (treatment) {
+                                    IconTreatment.BrandGlass -> i.brand ?: local?.tint ?: palette.accent
+                                    IconTreatment.Adaptive -> if (optics.useBrand) i.brand ?: palette.accent else local?.tint ?: palette.accent
+                                    else -> local?.tint ?: palette.accent
+                                }
+                                val ink = lerp(if (optics.lightInk) Color.White else Color.Black, shade,
+                                    if (treatment == IconTreatment.Adaptive) optics.tintWeight else .28f)
+                                if (hasBase && !lowPower && !clearLens) {
+                                    val radius = this.size.minDimension * .55f
+                                    drawCircle(shade.copy(alpha = (.11f + press * .08f).coerceIn(0f, .19f)), radius)
+                                }
+                                drawImage(symbol, dstSize = IntSize(iconSide, iconSide),
+                                    colorFilter = if (line) ColorFilter.tint(ink) else null,
+                                    filterQuality = FilterQuality.Medium)
+                            }
+                        }.semantics { contentDescription = app.label })
+                }
+            }
+        }
+        return
     }
     val ink = when (inkStyle.resolved(base)) {
         IconInkStyle.White -> Color.White

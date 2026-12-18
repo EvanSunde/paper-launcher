@@ -101,6 +101,7 @@ import app.atmos.data.GlowSource
 import app.atmos.data.IconBaseStyle
 import app.atmos.data.IconInkStyle
 import app.atmos.data.IconStyle
+import app.atmos.data.IconTreatment
 import app.atmos.data.MAX_PREDICTED_DOCK_APPS
 import app.atmos.data.Moods
 import app.atmos.data.SurfaceTone
@@ -270,9 +271,11 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Composed clock", Page.Clock, "Composition", "procedural generative typography font weight width regenerate lock digit motion animation per wallpaper"),
         SettingMatch("Split hours and minutes", Page.Clock, "Composition", "split clock two parts digits placement"),
         SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
+        SettingMatch("Learn shuffle preferences", Page.Wallpaper, "Changing", "taste wallpaper rotation learning shuffle personalization"),
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Paper wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("At a glance", Page.Home, "At a glance", "glance relevance situation meeting timer navigation delivery missed call reply suggestions actions shortcuts private hide details sensitive"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous duotone two tone glowing"),
+        SettingMatch("Wallpaper-driven materials", Page.Look, "Icons", "scene materials local glass lighting temperature frost palette adaptive icon treatments adaptive wallpaper brand glass"),
         SettingMatch("Frosted glass panes", Page.Effects, "Frosted glass", "frost blur darkness clarity vibrancy grain edge light drawer station dock cards auto manual"),
         SettingMatch("Liquid response", Page.Effects, "Liquid response", "reactive touch finger light swell stretch gel squash sway tilt swipe velocity water ripple tap"),
         SettingMatch("Icon glass lens", Page.Effects, "Icon glass", "bead lens refraction frost rim tint icon glass glow diffusion symbol size"),
@@ -750,6 +753,10 @@ class SettingsActivity : ComponentActivity() {
         SettingsSection("Changing") {
             DropdownRow("Change every", Rotation.entries, wall.rotation, { it.label }) { atmos.wallpapers.setRotation(it) }
             SegmentedRow("Order", Order.entries, wall.order, { it.label }) { atmos.wallpapers.setOrder(it) }
+            ToggleRow("Learn shuffle preferences", wall.learnRotationTaste,
+                supporting = "Learn which wallpapers you keep or skip. This never changes how a photo is styled.") {
+                atmos.wallpapers.setLearnRotationTaste(it)
+            }
             ToggleRow("Darker wallpapers at night", wall.nightDarker) { atmos.wallpapers.setNightDarker(it) }
             AdvancedGroup("System theme colors") {
                 DropdownRow("Update system colors", ColorPolicy.entries, wall.colorPolicy, { it.label },
@@ -824,6 +831,21 @@ class SettingsActivity : ComponentActivity() {
             ))
         }
         SettingsSection("Icons") {
+            ToggleRow("Wallpaper-driven materials", s.sceneMaterials,
+                supporting = "Use the Paper photo behind each glass surface for tint, frost and light. Control positions do not change.") {
+                store.update { state -> state.copy(sceneMaterials = it) }
+            }
+            DropdownRow("Icon treatment", IconTreatment.entries, s.iconTreatment, { value ->
+                when (value) {
+                    IconTreatment.Manual -> "Manual"
+                    IconTreatment.Original -> "Original"
+                    IconTreatment.WallpaperGlass -> "Wallpaper glass"
+                    IconTreatment.BrandGlass -> "Brand glass"
+                    IconTreatment.Adaptive -> "Adaptive"
+                }
+            }, supporting = "Manual keeps your current icon style. Other treatments are visible on Home and in the drawer.") { value ->
+                store.update { it.copy(iconTreatment = value) }
+            }
             SegmentedRow("Icon style", IconStyle.entries, s.iconStyle, { it.name }) { v -> store.update { it.copy(iconStyle = v) } }
             SegmentedRow("Glow", GlowSource.entries, s.glowSource, { if (it == GlowSource.App) "App color" else it.name }) { v -> store.update { it.copy(glowSource = v) } }
             Reveal(s.glowSource != GlowSource.Off) {
@@ -1259,7 +1281,7 @@ class SettingsActivity : ComponentActivity() {
             Fact("Usage history", if (UsageAccess.granted(this@SettingsActivity)) "Imported from Android's usage access" else "Not granted (Settings > Usage access)", null)
             Fact("Notification habits", "Which apps and people you open or dismiss, and how fast. Message text is kept only for Needs you, up to 3 days.") { atmos.notifications.resetLearning(); tick++ }
             Fact("Wallpaper taste", if (taste.isEmpty()) "Nothing learned yet" else taste.take(4).joinToString { (k, v) -> "${k.removePrefix("tag:")} ${if (v > 0) "+" else "−"}" }) { atmos.wallpapers.taste.reset(); tick++ }
-            Fact("Clock corrections", "${atmos.clockTweaks.lessonCount()} lessons from your adjustments") { atmos.clockTweaks.resetAll(); tick++ }
+            Fact("Clock corrections", "${atmos.clockTweaks.correctionCount()} saved wallpapers and layouts") { atmos.clockTweaks.resetAll(); tick++ }
             Fact("Situation corrections", "${atmos.contextEngine.corrections()} times you corrected the situation chip") { atmos.contextEngine.reset(); tick++ }
         }
         val triggers = remember(tick) { atmos.usage.learnedTriggers() }

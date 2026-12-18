@@ -9,11 +9,13 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.paper.launcher"
+        val sideBySide = providers.gradleProperty("superchargeInstall").orNull == "true"
+        applicationId = if (sideBySide) "app.paper.launcher.supercharge" else "app.paper.launcher"
+        manifestPlaceholders["paperAppLabel"] = if (sideBySide) "Paper Supercharge" else "@string/app_name"
         minSdk = 31
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.18.2"
+        versionCode = 26
+        versionName = "0.19.0"
         // Ship one APK for 32-bit and 64-bit ARM devices.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

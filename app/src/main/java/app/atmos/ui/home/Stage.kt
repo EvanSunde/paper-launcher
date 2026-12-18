@@ -269,12 +269,11 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         glassStore.forPhoto(sourceProfile?.id, globalGlass)
     }
     val saved = remember(sourceProfile, tweaks) { app.clockTweaks.tweakFor(sourceProfile) }
-    val positionPrior = remember(sourceProfile, tweaks) { app.clockTweaks.positionPrior(sourceProfile) }
     val selectedLayer = edit?.layer ?: saved.layer ?: ClockLayer.Auto
     val positionTweak = edit?.let { saved.copy(y = it.y, x = it.x, centered = null, scale = it.scale, manualScale = it.manualScale, sceneAnchor = it.sceneAnchor, depth = it.depth, split = it.split, face = it.face?.name) } ?: saved
     // Compose the same layout for every layer choice. The old Boolean (including a migrated
     // Front preference) no longer alters the search; stacking is applied after composition.
-    val tweak = positionTweak.copy(layer = null, depth = null)
+    val tweak = positionTweak.copy(layer = null, depth = null, styleVariant = 0)
     val lockedComposition = remember(sourceProfile?.id, tweaks) { ClockComposition.fromJson(app.clockTweaks.lockFor(sourceProfile)) }
     // A locked clock is shown as it was saved; in the editor until it is regenerated, moved or restyled.
     val lockApplies = lockedComposition != null && (edit == null || (edit.useLock && !edit.poseChanged))
@@ -350,7 +349,7 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     fun baseInput(face: ClockFace, tweak: ClockTweak) = ClockPlanner.Input(
         ctx, mapsNow!!, planningProfile!!, read, mode, face, tweak, canOcclude,
         win.width.toFloat(), win.height.toFloat(), with(density) { 1.sp.toPx() }, density.density,
-        splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop, spatial = placementMap, positionPrior = positionPrior,
+        splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop, spatial = placementMap,
         protectDepthSubject = spatialPrefs.protectClockSubject, perspectiveAllowed = spatialPrefs.spatialClockPerspective,
         reserveBottomRowPx = reserveBottom, comparePlacements = edit != null && !manualPosition, anchorUsesDepth = anchorMask != null,
     )
@@ -371,7 +370,7 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         generated = genKey to list.orEmpty()
     }
     val styles = generated?.takeIf { it.first == genKey }?.second?.takeIf { generative }
-    val stepped = if (edit != null) edit.styleIndex else controller.clockStyleIndex?.takeIf { it.first == sourceProfile?.id }?.second ?: 0
+    val stepped = edit?.styleIndex ?: saved.styleVariant
     val pick = styles?.takeIf { it.isNotEmpty() }?.let { it[stepped.mod(it.size)] }
     val style = if (lockedComposition != null && (edit == null || edit.useLock)) lockedComposition.style
         else pick?.style ?: generated?.second?.firstOrNull()?.style?.takeIf { generative }
@@ -381,7 +380,7 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         ClockLayout.place(profile, mode, anchor?.let { tweak.copy(x = it.u, y = (it.v - .08f).coerceIn(.05f, .71f)) } ?: tweak, canOcclude && face != ClockFace.Lane, face, read)
     }
     // The finger's position previews immediately. Only the settled editor pose runs the glyph search.
-    val key = listOf(planningProfile, anchorMask, mode, tweak, canOcclude, face, style, mapsNow, win, read, safeTop, reserveBottom, placementMap, positionPrior, spatialPrefs.protectClockSubject, spatialPrefs.spatialClockPerspective, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
+    val key = listOf(planningProfile, anchorMask, mode, tweak, canOcclude, face, style, mapsNow, win, read, safeTop, reserveBottom, placementMap, spatialPrefs.protectClockSubject, spatialPrefs.spatialClockPerspective, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
     var asyncPlan by remember(bitmap, mode) { mutableStateOf<Pair<List<Any?>, ClockPlacement>?>(null) }
     LaunchedEffect(key, planned, edit != null, lockApplies) {
         if (!planned || lockApplies) return@LaunchedEffect
