@@ -1,5 +1,7 @@
 package app.atmos.ui.home
 
+import app.atmos.ui.glass.liquidPress
+import app.atmos.ui.glass.liquidDrift
 import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.ui.layout.onSizeChanged
 import android.os.SystemClock
@@ -87,6 +89,17 @@ import app.atmos.data.HomeGesture
 import app.atmos.data.ChipKind
 import app.atmos.data.GlanceState
 import app.atmos.data.StatusChip
+import app.atmos.data.GlanceActionKind
+import app.atmos.data.GlanceDetail
+import app.atmos.ui.PredictedAction
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.layout.layout
+import kotlin.math.roundToInt
 import app.atmos.ui.LauncherController
 import app.atmos.ui.common.AppIconView
 import app.atmos.ui.common.Glyphs
@@ -172,6 +185,8 @@ private suspend fun androidx.compose.ui.input.pointer.AwaitPointerEventScope.mul
         s0 > 0f && s1 / s0 < 0.72f -> controller.runGesture(HomeGesture.Pinch)
         dy > travel -> controller.runGesture(HomeGesture.TwoFingerDown)
         dy < -travel -> controller.runGesture(HomeGesture.TwoFingerUp)
+        // Both fingers barely moved: a two-finger tap (two of them = two-finger double-tap).
+        abs(dy) < travel * 0.25f && (s0 <= 0f || abs(s1 - s0) < travel * 0.3f) -> controller.onTwoFingerTap()
     }
 }
 
@@ -187,7 +202,10 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
     val preferredIcon = settings.dockIconDp + if (settings.adaptiveDockSize) settings.dockBoost else 0
     val nav = WindowInsets.navigationBars.getBottom(density)
     var dockHeight by remember { mutableIntStateOf(0) }
-    var glanceHeight by remember { mutableIntStateOf(0) }
+    // The line and chips only: the detail opening in place must not re-run this layout every frame.
+    var lineHeight by remember { mutableIntStateOf(0) }
+    var chipsHeight by remember { mutableIntStateOf(0) }
+    val glanceHeight = lineHeight + chipsHeight
     val screenH = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize.height.coerceAtLeast(1)
     val bottomPx = with(density) {
         if (predictions.isEmpty()) nav + 14.dp.roundToPx() else maxOf(dockHeight, nav + (preferredIcon + 36).dp.roundToPx()) + 9.dp.roundToPx()
@@ -213,16 +231,23 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
             Column(
                 placement.fillMaxWidth()
                     .testTag("home-glance")
-                    .onSizeChanged { glanceHeight = it.height }
+                    .then(Modifier.liquidDrift(0.55f))
                     .padding(horizontal = 26.dp)
                     .graphicsLayer { alpha = if (controller.clockEdit != null) 0.25f else 1f },
                 horizontalAlignment = align,
             ) {
-                GlanceLine(now, glance, controller)
-                if (settings.showStatusChips && glance.chips.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    ChipRow(glance.chips, controller)
+                Box(Modifier.onSizeChanged { lineHeight = it.height }) { GlanceLine(now, glance, controller) }
+                GlanceDetailPanel(glance, controller)
+                val statusChips = if (settings.showStatusChips) glance.chips else emptyList()
+                val actions = if (settings.actionSuggestions) controller.predictedActions else emptyList()
+                if (statusChips.isNotEmpty() || actions.isNotEmpty()) {
+                    Column(Modifier.onSizeChanged { chipsHeight = it.height }) {
+                        Spacer(Modifier.height(12.dp))
+                        ChipRow(statusChips, actions, controller, private = settings.glancePrivate)
+                    }
                 }
+                val hasChips = statusChips.isNotEmpty() || actions.isNotEmpty()
+                LaunchedEffect(hasChips) { if (!hasChips) chipsHeight = 0 }
             }
         }
         // The strongest prediction remains in the physical right slot, even if the dock is centered.
@@ -254,7 +279,8 @@ private fun GlanceLine(now: Long, glance: GlanceState, controller: LauncherContr
     val ctx = LocalContext.current
     val pattern = remember { DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEMMMd") }
     val date = remember(now / 60_000) { SimpleDateFormat(pattern, Locale.getDefault()).format(Date(now)) }
-    val text = listOfNotNull(date, glance.line).joinToString("  ·  ")
+    // With the card open, the card carries the item; the line steps back to just the date.
+    val text = listOfNotNull(date, glance.line.takeIf { controller.glanceExpanded == null }).joinToString("  ·  ")
     AnimatedContent(
         targetState = text,
         transitionSpec = { fadeIn(Springs.Gentle.spec()) togetherWith fadeOut(Springs.Snappy.spec()) },
@@ -270,23 +296,169 @@ private fun GlanceLine(now: Long, glance: GlanceState, controller: LauncherContr
                 },
             ),
             maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.pointerInput(glance.lineKind) {
-                detectTapGestures { controller.onGlanceLine(glance.lineKind) }
-            },
+            modifier = Modifier
+                .testTag("glance-line")
+                .semantics(mergeDescendants = true) {
+                    role = Role.Button
+                    onClick(label = if (glance.detail != null) "Show more" else null) { controller.toggleGlance(glance); true }
+                }
+                .pointerInput(glance) { detectTapGestures { controller.toggleGlance(glance) } },
         )
     }
 }
 
+/**
+ * The glance line opened in place: a fuller title, one supporting line, progress and 1-3 actions, on
+ * glass. It grows from the line with one spring read only in layout and draw, so it never recomposes per
+ * frame; tapping the line again, or any swipe on Home, closes it.
+ */
 @Composable
-private fun ChipRow(chips: List<StatusChip>, controller: LauncherController) {
-    val ctx = LocalContext.current
+private fun GlanceDetailPanel(glance: GlanceState, controller: LauncherController) {
+    val detail = glance.detail
+    val expanded = detail != null && glance.id != null && controller.glanceExpanded == glance.id
+    val motion = LocalMotionScale.current
+    val open = remember { Animatable(0f) }
+    // The content stays while it closes, even if the line has already moved on.
+    var shown by remember { mutableStateOf<Pair<GlanceState, GlanceDetail>?>(null) }
+    LaunchedEffect(expanded, detail) { if (expanded && detail != null) shown = glance to detail }
+    LaunchedEffect(expanded) { open.animateTo(if (expanded) 1f else 0f, Springs.Gentle.spec(motion)) }
+    val present by remember { derivedStateOf { open.value > 0.002f || open.targetValue > 0f } }
+    val (owner, content) = shown ?: return
+    if (!present) return
+    Box(
+        Modifier
+            .layout { m, c ->
+                val pl = m.measure(c.copy(minHeight = 0))
+                val f = open.value.coerceIn(0f, 1f)
+                layout(pl.width, (pl.height * f).roundToInt()) { pl.placeRelative(0, 0) }
+            }
+            .graphicsLayer {
+                val f = open.value.coerceIn(0f, 1f)
+                alpha = f; clip = true
+                val k = 0.94f + 0.06f * f
+                scaleX = k; scaleY = k
+                transformOrigin = TransformOrigin(0.5f, 0f)
+            }
+            .padding(top = 10.dp)
+            .testTag("glance-detail"),
+    ) {
+        GlanceCard(owner, content, controller)
+    }
+}
+
+@Composable
+private fun GlanceCard(glance: GlanceState, detail: GlanceDetail, controller: LauncherController) {
+    val palette = LocalPalette.current
+    val replyAction = detail.actions.firstOrNull { it.kind == GlanceActionKind.Reply && it.ref != null && it.ref == controller.glanceReplying }
+    Column(
+        Modifier
+            .widthIn(max = 360.dp)
+            .liquidPress(swell = 0.45f, stretch = 0.5f)
+            .glass(RoundedCornerShape(22.dp))
+            .padding(horizontal = 16.dp, vertical = 13.dp),
+    ) {
+        Text(detail.title, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 15.sp, color = palette.onGlass), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        detail.subtitle?.takeIf { it.isNotBlank() }?.let {
+            Spacer(Modifier.height(3.dp))
+            Text(it, style = TextStyle(fontFamily = Flex.ui, fontSize = 13.sp, color = palette.onGlassMuted), maxLines = 2, overflow = TextOverflow.Ellipsis)
+        }
+        detail.progress?.let { f ->
+            Spacer(Modifier.height(10.dp))
+            Box(Modifier.fillMaxWidth().height(4.dp).clip(RoundedCornerShape(50)).background(palette.onGlass.copy(alpha = 0.14f))) {
+                Box(Modifier.fillMaxWidth(f.coerceIn(0f, 1f)).height(4.dp).clip(RoundedCornerShape(50)).background(palette.accent))
+            }
+        }
+        if (replyAction != null) {
+            Spacer(Modifier.height(10.dp))
+            ReplyBox(onSend = { controller.sendGlanceReply(replyAction, it) })
+        } else if (detail.actions.isNotEmpty()) {
+            Spacer(Modifier.height(11.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                detail.actions.take(3).forEach { a ->
+                    androidx.compose.runtime.key(a.kind, a.index, a.ref) {
+                        Pill(glyphFor(a.kind), a.label, palette.onGlass, tag = "glance-action-${a.kind.name}", subtle = true) { controller.runGlanceAction(glance, a) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** A one-line reply sent through the app's own notification reply (RemoteInput). */
+@Composable
+private fun ReplyBox(onSend: (String) -> Unit) {
+    val palette = LocalPalette.current
+    var text by remember { mutableStateOf("") }
+    val focus = remember { androidx.compose.ui.focus.FocusRequester() }
+    LaunchedEffect(Unit) { runCatching { focus.requestFocus() } }
+    Row(verticalAlignment = Alignment.CenterVertically) {
+        androidx.compose.foundation.text.BasicTextField(
+            text, { text = it },
+            Modifier.weight(1f).focusRequester(focus)
+                .clip(RoundedCornerShape(50)).background(palette.onGlass.copy(alpha = 0.08f))
+                .padding(horizontal = 12.dp, vertical = 8.dp),
+            textStyle = TextStyle(fontFamily = Flex.ui, fontSize = 14.sp, color = palette.onGlass),
+            singleLine = true,
+            cursorBrush = androidx.compose.ui.graphics.SolidColor(palette.accent),
+            keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(imeAction = androidx.compose.ui.text.input.ImeAction.Send),
+            keyboardActions = androidx.compose.foundation.text.KeyboardActions(onSend = { onSend(text) }),
+            decorationBox = { inner -> Box { if (text.isEmpty()) Text("Reply", style = TextStyle(fontFamily = Flex.ui, fontSize = 14.sp, color = palette.onGlassMuted)); inner() } },
+        )
+        Spacer(Modifier.width(8.dp))
+        Pill(Glyphs.Reply, "Send", palette.onGlass, subtle = true) { onSend(text) }
+    }
+}
+
+private fun glyphFor(kind: GlanceActionKind) = when (kind) {
+    GlanceActionKind.OpenEvent -> Glyphs.Calendar
+    GlanceActionKind.JoinCall -> Glyphs.Video
+    GlanceActionKind.Directions -> Glyphs.Navigate
+    GlanceActionKind.PlayPause -> Glyphs.Play
+    GlanceActionKind.NextTrack -> Glyphs.SkipNext
+    GlanceActionKind.OutputPicker -> Glyphs.Speaker
+    GlanceActionKind.OpenLive, GlanceActionKind.OpenNotification, GlanceActionKind.OpenStation -> Glyphs.Open
+    GlanceActionKind.NotifAction -> Glyphs.Sparkle
+    GlanceActionKind.Reply -> Glyphs.Reply
+    GlanceActionKind.MarkRead -> Glyphs.Check
+    GlanceActionKind.CallBack -> Glyphs.Call
+    GlanceActionKind.Notifications -> Glyphs.Bell
+    GlanceActionKind.OpenTimers -> Glyphs.Timer
+    GlanceActionKind.OpenAlarms -> Glyphs.Alarm
+    GlanceActionKind.CopyCode -> Glyphs.Copy
+    GlanceActionKind.BatterySaver, GlanceActionKind.BatteryUsage -> Glyphs.Battery
+    GlanceActionKind.ChangeSituation -> Glyphs.Sparkle
+    GlanceActionKind.RunShortcut -> Glyphs.Shortcut
+}
+
+@Composable
+private fun ChipRow(chips: List<StatusChip>, actions: List<PredictedAction>, controller: LauncherController, private: Boolean) {
     Row(Modifier.horizontalScroll(androidx.compose.foundation.rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         chips.forEach { chip ->
             key(chip.kind) {
                 Chip(chip) { controller.onChip(chip) }
             }
         }
+        actions.forEach { a ->
+            key(a.suggestion.id) { ActionChip(a, controller, private) }
+        }
     }
+}
+
+/**
+ * A predicted action (an app shortcut you usually start around now): the app's icon, the action and
+ * why. Long-press for "Don't suggest this".
+ */
+@Composable
+private fun ActionChip(a: PredictedAction, controller: LauncherController, private: Boolean) {
+    val palette = LocalPalette.current
+    val bounds = remember { arrayOfNulls<Rect>(1) }
+    Pill(
+        icon = null, label = if (private) a.app.label else a.suggestion.label, tint = palette.onGlass,
+        hint = a.suggestion.reason, tag = "home-action-${a.suggestion.shortcutId}",
+        leading = { AppIconView(a.app, 17.dp, glassAmount = 0f) },
+        modifier = Modifier.onGloballyPositioned { bounds[0] = it.boundsInRoot() },
+        onLongPress = { bounds[0]?.let { controller.actionMenu(a, it) } },
+    ) { controller.runPredictedAction(a, bounds[0]) }
 }
 
 @Composable
@@ -295,30 +467,56 @@ private fun key(k: Any, content: @Composable () -> Unit) = androidx.compose.runt
 @Composable
 private fun Chip(chip: StatusChip, onTap: () -> Unit) {
     val palette = LocalPalette.current
+    Pill(Glyphs.forChip(chip.kind), chip.label, if (chip.warning) palette.accentAlt else palette.onGlass, onTap = onTap)
+}
+
+/**
+ * The Home pill: a glass capsule with the liquid press. [subtle] draws a lighter fill for pills that
+ * already sit on a glass card (so glass is never stacked on glass).
+ */
+@Composable
+private fun Pill(
+    icon: androidx.compose.ui.graphics.vector.ImageVector?, label: String, tint: androidx.compose.ui.graphics.Color,
+    modifier: Modifier = Modifier, hint: String? = null, tag: String? = null, subtle: Boolean = false,
+    leading: (@Composable () -> Unit)? = null, onLongPress: (() -> Unit)? = null, onTap: () -> Unit,
+) {
+    val palette = LocalPalette.current
     val motion = LocalMotionScale.current
     val press = remember { Animatable(0f) }
     val scope = rememberCoroutineScope()
-    val tint = if (chip.warning) palette.accentAlt else palette.onGlass
+    val shape = RoundedCornerShape(50)
     Row(
-        Modifier
+        modifier
+            .then(if (tag != null) Modifier.testTag(tag) else Modifier)
+            .liquidPress(swell = 1.3f, stretch = 0.7f)
             .graphicsLayer { val s = 1f - 0.06f * press.value; scaleX = s; scaleY = s }
-            .glass(RoundedCornerShape(50))
-            .pointerInput(chip) {
+            .then(if (subtle) Modifier.clip(shape).background(palette.onGlass.copy(alpha = 0.1f)) else Modifier.glass(shape))
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick(label = label) { onTap(); true }
+                if (onLongPress != null) onLongClick(label = "Options") { onLongPress(); true }
+            }
+            .pointerInput(onTap, onLongPress) {
                 detectTapGestures(
                     onPress = {
                         scope.launch { press.animateTo(1f, Springs.Snappy.spec(motion)) }
                         tryAwaitRelease()
                         scope.launch { press.animateTo(0f, Springs.Snappy.spec(motion)) }
                     },
+                    onLongPress = onLongPress?.let { f -> { _: Offset -> f() } },
                     onTap = { onTap() },
                 )
             }
             .padding(horizontal = 11.dp, vertical = 6.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Image(Glyphs.forChip(chip.kind), null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(tint))
-        Spacer(Modifier.width(6.dp))
-        Text(chip.label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = tint), maxLines = 1)
+        if (leading != null) { leading(); Spacer(Modifier.width(6.dp)) }
+        else if (icon != null) { Image(icon, null, Modifier.size(15.dp), colorFilter = ColorFilter.tint(tint)); Spacer(Modifier.width(6.dp)) }
+        Text(label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = tint), maxLines = 1)
+        hint?.let {
+            Spacer(Modifier.width(6.dp))
+            Text(it, style = TextStyle(fontFamily = Flex.ui, fontSize = 12.sp, color = palette.onGlassMuted), maxLines = 1)
+        }
     }
 }
 
@@ -353,7 +551,8 @@ fun Dock(controller: LauncherController, apps: List<AppEntry?>, modifier: Modifi
         return best
     }
 
-    Box(modifier.fillMaxWidth()) {
+    // The dock is one piece of liquid glass: it swells under the finger and is drawn out along a glide.
+    Box(modifier.fillMaxWidth().liquidPress(swell = 0.55f, drift = 0.45f, stretch = 0.8f)) {
     if (showPanel) Box(Modifier.matchParentSize().glass(RoundedCornerShape(32.dp)))
     Row(
         Modifier

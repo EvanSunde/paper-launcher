@@ -44,6 +44,7 @@ internal object IconLens {
     fun DrawScope.drawBead(
         backdrop: Backdrop, windowX: Float, windowY: Float, screenW: Int, screenH: Int,
         refraction: Float, frost: Float, rim: Float, tint: Color, tintAmount: Float,
+        liquid: app.atmos.ui.glass.LiquidField? = null,
     ): Boolean {
         val sh = program(backdrop) ?: return false
         return runCatching {
@@ -55,7 +56,11 @@ internal object IconLens {
             sh.setFloatUniform("frosting", frost.coerceIn(0f, 1f))
             sh.setFloatUniform("rim", rim.coerceIn(0f, 1f))
             sh.setFloatUniform("tint", tint.red, tint.green, tint.blue, tintAmount.coerceIn(0f, 0.9f))
-            sh.setFloatUniform("light", -0.25f + backdrop.lightSide.coerceIn(-1f, 1f) * 0.5f, -0.9f)
+            val tilt = liquid?.tiltX?.floatValue ?: 0f
+            sh.setFloatUniform("light", -0.25f + backdrop.lightSide.coerceIn(-1f, 1f) * 0.5f + tilt * 0.6f, -0.9f)
+            // A finger nearby becomes the light: the bead's highlight turns toward it and it brightens.
+            sh.setFloatUniform("touch", liquid?.touchX?.floatValue ?: -1e4f, liquid?.touchY?.floatValue ?: -1e4f,
+                (liquid?.touchGlow?.floatValue ?: 0f) * (liquid?.let { 0.5f + it.amount } ?: 0f))
             drawRect(ShaderBrush(sh))
             true
         }.getOrDefault(false)
@@ -73,6 +78,7 @@ uniform float frosting;
 uniform float rim;
 uniform half4 tint;
 uniform float2 light;
+uniform float3 touch;
 
 half4 main(float2 p) {
     float R = min(size.x, size.y) * 0.5;
@@ -90,7 +96,10 @@ half4 main(float2 p) {
         wall.eval((origin + C + (p - C) * (k - disp)) * wallScale).b);
     c = mix(c, frost.eval(s * frostScale).rgb, frosting);
     c = mix(c, tint.rgb, tint.a);
-    float2 L = normalize(light);
+    float2 tp = (touch.xy - (origin + C)) / R;
+    float near = clamp(touch.z, 0.0, 1.5) * exp(-dot(tp, tp) / 9.0);
+    float2 L = normalize(mix(light, normalize(tp + float2(0.0, -0.001)), clamp(near, 0.0, 0.85)));
+    c = c + (1.0 - c) * half3(near * 0.16);
     float2 far = d + L * 0.55;
     c += c * exp(-dot(far, far) * 7.0) * 0.5 * rim;
     float fres = pow(1.0 - z, 2.6);

@@ -62,6 +62,8 @@ import app.atmos.wallpaper.Scene
 import app.atmos.wallpaper.WallEntry
 import com.github.takahirom.roborazzi.captureRoboImage
 import org.junit.Rule
+import app.atmos.notify.LiveKind
+import androidx.compose.ui.test.assert
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.robolectric.RobolectricTestRunner
@@ -342,6 +344,43 @@ class ScreensTest {
         stationData()
         setUp(shore(), ClockMode.Balanced)
         shot("17_home_glance_live")
+    }
+
+    private fun deliveryGlance() {
+        val app = compose.activity.atmos
+        app.notifications
+        Thread.sleep(400)
+        app.notifications.setForPreview(
+            live = listOf(LiveItem("l1", "demo.food", "Food order", "Arriving in 6 min", 0.72f, null, null, System.currentTimeMillis(), kind = LiveKind.Delivery)),
+            needs = emptyList(), media = null, digest = emptyList(),
+        )
+    }
+
+    @Test fun homeGlanceExpandsInPlace() {
+        deliveryGlance()
+        setUp(shore(), ClockMode.Balanced)
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).performClick()
+        compose.mainClock.advanceTimeBy(900)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-detail", useUnmergedTree = true).assertExists()
+        compose.onNodeWithTag("glance-action-OpenLive", useUnmergedTree = true).assertExists()
+        shot("41_home_glance_expanded")
+        // Tapping the line again closes it.
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).performClick()
+        compose.mainClock.advanceTimeBy(1200)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-detail", useUnmergedTree = true).assertDoesNotExist()
+    }
+
+    @Test fun privateGlanceShowsOnlyTheKind() {
+        deliveryGlance()
+        setUp(shore(), ClockMode.Balanced)
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).assert(androidx.compose.ui.test.hasText("Food order", substring = true))
+        compose.runOnUiThread { compose.activity.atmos.settings.update { it.copy(glancePrivate = true) } }
+        compose.mainClock.advanceTimeBy(600)
+        compose.waitForIdle()
+        compose.onNodeWithTag("glance-line", useUnmergedTree = true).assert(androidx.compose.ui.test.hasText("Delivery on its way", substring = true))
+        shot("42_home_glance_private")
     }
 
     /** A rounded rock rising from the lower left: broad enough to tuck under the clock's digits. */

@@ -35,6 +35,15 @@ data class GlanceState(
     val lineKind: ChipKind? = null,
     /** Chips appear only when something is unusual or relevant. */
     val chips: List<StatusChip> = emptyList(),
+    /** Stable identity of what the line shows (for hysteresis and expand-in-place). */
+    val id: String? = null,
+    val surface: GlanceKind? = null,
+    /** What the line expands into when tapped: a little more, and 1-3 actions. */
+    val detail: GlanceDetail? = null,
+    /** Urgent and actionable: Home may open the detail by itself, once. */
+    val prominent: Boolean = false,
+    /** Device facts behind the chips, read by the glance ranker. */
+    val device: DeviceFacts = DeviceFacts(),
 )
 
 /**
@@ -109,10 +118,13 @@ class StatusMonitor(private val context: Context) {
         val chips = mutableListOf<StatusChip>()
         var line: String? = null
         var lineKind: ChipKind? = null
+        val now = System.currentTimeMillis()
+        var facts = DeviceFacts(powerSave = runCatching { context.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode }.getOrDefault(false))
 
         // Imminent: an alarm within the next 12 hours, with the sleep time it leaves.
         alarms.nextAlarmClock?.let { next ->
             val delta = next.triggerTime - System.currentTimeMillis()
+            if (delta in 1..12 * 3_600_000L) facts = facts.copy(alarmAt = next.triggerTime)
             if (delta in 1..12 * 3_600_000L) {
                 val time = DateFormat.getTimeFormat(context).format(Date(next.triggerTime))
                 line = "Alarm $time · in ${duration(delta)}"
@@ -125,6 +137,10 @@ class StatusMonitor(private val context: Context) {
             val scale = b.getIntExtra(BatteryManager.EXTRA_SCALE, 100).coerceAtLeast(1)
             val pct = if (level >= 0) level * 100 / scale else -1
             val plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
+            if (plugged && pluggedSince == 0L) pluggedSince = now
+            if (!plugged) pluggedSince = 0L
+            facts = facts.copy(batteryPct = pct, plugged = plugged, pluggedSince = pluggedSince,
+                chargeLeftMs = if (plugged) battery.computeChargeTimeRemaining() else -1L)
             if (pct >= 0 && plugged) {
                 val toFull = battery.computeChargeTimeRemaining()
                 val label = if (pct >= 100) "Charged" else if (toFull > 0) "$pct% · ${duration(toFull)} to full" else "$pct% · charging"
@@ -144,7 +160,13 @@ class StatusMonitor(private val context: Context) {
                 AudioDeviceInfo.TYPE_WIRED_HEADPHONES, AudioDeviceInfo.TYPE_WIRED_HEADSET, AudioDeviceInfo.TYPE_USB_HEADSET,
             )
         }
-        headphones?.let { chips += StatusChip(ChipKind.Headphones, it.productName?.toString()?.takeIf { n -> n.isNotBlank() && n.length < 24 } ?: "Headphones") }
+        if (headphones != null && headphonesSince == 0L) headphonesSince = now
+        if (headphones == null) headphonesSince = 0L
+        headphones?.let {
+            val name = it.productName?.toString()?.takeIf { n -> n.isNotBlank() && n.length < 24 } ?: "Headphones"
+            facts = facts.copy(headphones = name, headphonesSince = headphonesSince)
+            chips += StatusChip(ChipKind.Headphones, name)
+        }
 
         if (notifications.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL) {
             chips += StatusChip(ChipKind.Dnd, "Do Not Disturb")
@@ -153,8 +175,10 @@ class StatusMonitor(private val context: Context) {
             AudioManager.RINGER_MODE_VIBRATE -> chips += StatusChip(ChipKind.Ringer, "Vibrate")
         }
 
-        _state.value = GlanceState(line, lineKind, chips)
+        _state.value = GlanceState(line, lineKind, chips, device = facts)
     }
+    private var pluggedSince = 0L
+    private var headphonesSince = 0L
 
     /** What tapping a chip opens: Android's own quick panels wherever one exists. */
     fun intentFor(kind: ChipKind): Intent? = when (kind) {

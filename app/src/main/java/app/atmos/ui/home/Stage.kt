@@ -12,6 +12,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
@@ -111,6 +112,8 @@ import app.atmos.data.ClockMode
 import app.atmos.data.ClockLayer
 import app.atmos.ui.LauncherController
 import app.atmos.ui.clock.ClockFace
+import app.atmos.ui.clock.ClockStyle
+import app.atmos.data.ClockTweak
 import app.atmos.ui.clock.GlassClockSettings
 import app.atmos.ui.clock.WaterlineMode
 import app.atmos.ui.clock.GlassLook
@@ -184,6 +187,17 @@ class ClockEdit(face: ClockFace?, mode: ClockMode, y: Float?, x: Float?, scale: 
     var partLayersChanged by mutableStateOf(false)
     var allWallpapers by mutableStateOf(false)
     var finishDraft by mutableStateOf<GlassLook?>(null)
+    /** Which generated clock the editor previews (Regenerate steps it; it wraps after the good ones). */
+    var styleIndex by mutableIntStateOf(0)
+    /** Preview the locked clock; Regenerate leaves it, and so does moving or restyling it. */
+    var useLock by mutableStateOf(false)
+    /** Lock state to save on Done. */
+    var lockDraft by mutableStateOf(false)
+    private var initialPose: List<Any?> = emptyList()
+    private fun pose(): List<Any?> = listOf(face, inheritFace, mode, y, x, scale, manualScale, sceneAnchor, depth, split, layer, splitHoursLayer, splitMinutesLayer)
+    /** True once anything that moves or reshapes the clock changed in this edit. */
+    val poseChanged: Boolean get() = pose() != initialPose
+    fun markPose() { initialPose = pose() }
 }
 
 /** Everything the clock and the depth layers need, decided once per frame of state. */
@@ -212,6 +226,14 @@ class ClockSetup(
     val splitModelSubject: SpatialForeground? = null,
     val splitUsesModelSubject: Boolean = false,
     val spatialReady: Boolean = false,
+    /** The composed style shown (null: a fixed face). */
+    val style: ClockStyle? = null,
+    /** A composition is locked to this wallpaper, and whether it is what is shown now. */
+    val locked: Boolean = false,
+    val lockShown: Boolean = false,
+    /** Generated clocks available for this wallpaper, and which one is shown. */
+    val styleCount: Int = 0,
+    val styleIndex: Int = 0,
 )
 
 @Composable
@@ -253,7 +275,10 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     // Compose the same layout for every layer choice. The old Boolean (including a migrated
     // Front preference) no longer alters the search; stacking is applied after composition.
     val tweak = positionTweak.copy(layer = null, depth = null)
-    val mode = edit?.mode ?: settings.clockMode
+    val lockedComposition = remember(sourceProfile?.id, tweaks) { ClockComposition.fromJson(app.clockTweaks.lockFor(sourceProfile)) }
+    // A locked clock is shown as it was saved; in the editor until it is regenerated, moved or restyled.
+    val lockApplies = lockedComposition != null && (edit == null || (edit.useLock && !edit.poseChanged))
+    val mode = if (lockApplies) lockedComposition!!.mode else edit?.mode ?: settings.clockMode
     val bitmap = scene?.bitmap
     val anchor = tweak.sceneAnchor.takeIf { scene != null }
     val anchorLayer = anchor?.overlap == true && selectedLayer == ClockLayer.Auto
@@ -310,8 +335,8 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     }
     val facePreference = if (edit == null) tweak.face else if (edit.inheritFace) null else edit.face?.name ?: AUTOMATIC_CLOCK_FACE
     val selectedFace = ClockFace.parse(effectiveClockFace(facePreference, settings.clockFace))
-    var face = selectedFace ?: autoFace
-    if (face == ClockFace.Window && scene == null) face = ClockFace.Poster // the cutout needs the picture
+    var legacyFace = selectedFace ?: autoFace
+    if (legacyFace == ClockFace.Window && scene == null) legacyFace = ClockFace.Poster // the cutout needs the picture
     val density = LocalDensity.current
     val win = androidx.compose.ui.platform.LocalWindowInfo.current.containerSize
     val planned = profile != null && mapsNow != null && win.width > 0 && win.height > 0
@@ -322,36 +347,65 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     // Fixed coordinates stay fixed, but can still read the surface slope under Perspective.
     val placementMap = if (anchor != null) depthMap else geometryMap
     val reserveBottom = if (settings.bottomGlance) with(density) { 72.dp.toPx() } else 0f
-    fun input() = ClockPlanner.Input(
+    fun baseInput(face: ClockFace, tweak: ClockTweak) = ClockPlanner.Input(
         ctx, mapsNow!!, planningProfile!!, read, mode, face, tweak, canOcclude,
         win.width.toFloat(), win.height.toFloat(), with(density) { 1.sp.toPx() }, density.density,
         splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop, spatial = placementMap, positionPrior = positionPrior,
         protectDepthSubject = spatialPrefs.protectClockSubject, perspectiveAllowed = spatialPrefs.spatialClockPerspective,
         reserveBottomRowPx = reserveBottom, comparePlacements = edit != null && !manualPosition, anchorUsesDepth = anchorMask != null,
     )
+    // Procedural typography: compose clocks for this photo once (off the main thread), best first. Position
+    // edits do not regenerate them: dragging moves the clock, it does not change its type.
+    val generative = settings.clockGenerative && scene != null
+    val genTweak = tweak.copy(y = null, x = null, centered = null, sceneAnchor = null, scale = 1f, manualScale = false)
+    val sceneGeometry = spatialAsset?.geometry
+    val genKey = listOf(planningProfile, anchorMask, mode, selectedFace, autoFace, mapsNow, read, win, safeTop, reserveBottom, placementMap,
+        canOcclude, genTweak, sceneGeometry, spatialPrefs.protectClockSubject, settings.splitClock, settings.splitAnywhere)
+    var generated by remember(bitmap) { mutableStateOf<Pair<List<Any?>, List<ClockGenerator.Generated>>?>(null) }
+    LaunchedEffect(genKey, planned, generative) {
+        if (!planned || !generative) return@LaunchedEffect
+        val base = baseInput(selectedFace ?: autoFace, genTweak)
+        val list = withContext(Dispatchers.Default) {
+            runCatching { ClockGenerator.generate(base, autoFace, selectedFace, sceneGeometry) }.getOrNull()
+        }
+        generated = genKey to list.orEmpty()
+    }
+    val styles = generated?.takeIf { it.first == genKey }?.second?.takeIf { generative }
+    val stepped = if (edit != null) edit.styleIndex else controller.clockStyleIndex?.takeIf { it.first == sourceProfile?.id }?.second ?: 0
+    val pick = styles?.takeIf { it.isNotEmpty() }?.let { it[stepped.mod(it.size)] }
+    val style = if (lockedComposition != null && (edit == null || edit.useLock)) lockedComposition.style
+        else pick?.style ?: generated?.second?.firstOrNull()?.style?.takeIf { generative }
+    val face = if (lockApplies) lockedComposition!!.face else style?.material ?: legacyFace
+    fun input() = with(ClockGenerator) { baseInput(face, tweak).with(style) }
     val fallback = remember(profile, mode, tweak, canOcclude, face, read, foreground, onlyModel) {
         ClockLayout.place(profile, mode, anchor?.let { tweak.copy(x = it.u, y = (it.v - .08f).coerceIn(.05f, .71f)) } ?: tweak, canOcclude && face != ClockFace.Lane, face, read)
     }
     // The finger's position previews immediately. Only the settled editor pose runs the glyph search.
-    val key = listOf(planningProfile, anchorMask, mode, tweak, canOcclude, face, mapsNow, win, read, safeTop, reserveBottom, placementMap, positionPrior, spatialPrefs.protectClockSubject, spatialPrefs.spatialClockPerspective, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
-    var asyncPlan by remember(bitmap, face, mode) { mutableStateOf<Pair<List<Any?>, ClockPlacement>?>(null) }
-    LaunchedEffect(key, planned, edit != null) {
-        if (!planned) return@LaunchedEffect
+    val key = listOf(planningProfile, anchorMask, mode, tweak, canOcclude, face, style, mapsNow, win, read, safeTop, reserveBottom, placementMap, positionPrior, spatialPrefs.protectClockSubject, spatialPrefs.spatialClockPerspective, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
+    var asyncPlan by remember(bitmap, mode) { mutableStateOf<Pair<List<Any?>, ClockPlacement>?>(null) }
+    LaunchedEffect(key, planned, edit != null, lockApplies) {
+        if (!planned || lockApplies) return@LaunchedEffect
         if (edit != null) kotlinx.coroutines.delay(110)
         val inp = input()
         val p = withContext(Dispatchers.Default) { runCatching { ClockPlanner.plan(inp) }.getOrNull() }
         if (p != null) asyncPlan = key to p
     }
     val asyncNow = asyncPlan?.takeIf { it.first == key }?.second
+    // While the full plan for a newly picked style runs, its quick generator plan stands in, so the clock
+    // glides once to the generated pose instead of passing through a stale one.
+    val interim = pick?.takeIf { it.style == style && !manualPosition && edit == null }?.placement
     val composed = when {
+        lockApplies -> lockedComposition!!.placement
         !planned -> fallback
         asyncNow != null -> asyncNow
+        interim != null -> interim
         edit != null || manualPosition -> fallback.copy(depth = false, ink = asyncPlan?.second?.ink)
         else -> asyncPlan?.second ?: fallback
     }
     val placement = composed.withLayer(selectedLayer, manualMaskReady)
-    val hoursLayer = if (edit != null) edit.splitHoursLayer else saved.splitHoursLayer
-    val minutesLayer = if (edit != null) edit.splitMinutesLayer else saved.splitMinutesLayer
+    // A generated style may put the two halves at different depths; a hand-picked layer always wins.
+    val hoursLayer = (if (edit != null) edit.splitHoursLayer else saved.splitHoursLayer) ?: style?.hoursLayer?.takeIf { depthMap != null }
+    val minutesLayer = (if (edit != null) edit.splitMinutesLayer else saved.splitMinutesLayer) ?: style?.minutesLayer?.takeIf { depthMap != null }
     val requestedPlanes = remember(hoursLayer, minutesLayer, selectedLayer, placement.split != null) {
         if (placement.split == null) emptySet() else setOfNotNull(hoursLayer, minutesLayer).filter {
             it.usesSpatial && it != selectedLayer
@@ -375,7 +429,16 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
             ClockStage(s.bitmap, s.blur, s.profile.lightSide, s.bitmap.width, s.bitmap.height, read, subjectCoverage)
         }
     }
-    val reading = scene != null && ((!onlyModel && depthStatus == DepthStatus.Finding) || mapsNow == null || (planned && edit == null && asyncNow == null))
+    val generating = generative && planned && generated?.first != genKey && lockedComposition == null
+    val reading = scene != null && ((!onlyModel && depthStatus == DepthStatus.Finding) || mapsNow == null || generating ||
+        (planned && edit == null && !lockApplies && asyncNow == null && interim == null))
+    // A lock asked for in the editor is captured once the finished clock for the saved pose is planned.
+    val pendingLock = controller.clockLockPending
+    LaunchedEffect(pendingLock, composed, edit == null, reading) {
+        if (pendingLock == null || pendingLock != sourceProfile?.id || edit != null || reading || asyncNow == null) return@LaunchedEffect
+        app.clockTweaks.setLock(sourceProfile, ClockComposition(face, style, mode, composed).toJson())
+        controller.clockLockPending = null
+    }
     val status = when {
         scene == null -> DepthStatus.NoScene
         onlyModel && foreground != null -> DepthStatus.Ready
@@ -405,7 +468,9 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         settled = !reading, modelOnlyClock = chosenUsesModel, spatialForeground = displayedForeground, glassLook = glass,
         chosenLayer = selectedLayer, layerMessage = layerMessage, spatialReady = depthMap != null,
         splitHoursLayer = hoursLayer, splitMinutesLayer = minutesLayer, splitPlanes = splitPlanes,
-        splitModelSubject = foreground, splitUsesModelSubject = onlyModel)
+        splitModelSubject = foreground, splitUsesModelSubject = onlyModel,
+        style = style, locked = lockedComposition != null, lockShown = lockApplies,
+        styleCount = styles?.size ?: 0, styleIndex = styles?.takeIf { it.isNotEmpty() }?.let { stepped.mod(it.size) } ?: 0)
 }
 
 // ------------------------------------------------------------------------------------------------- the stage
@@ -431,6 +496,10 @@ fun StageBack(
     spatial: SpatialWarp? = null, drawer: () -> Float = { 0f }, drawerFocus: Boolean = true,
     /** Background effect while a panel (drawer, Station) is open, 0..1 each: blur, dim and a gentle zoom. */
     panelBlur: Float = 0.6f, panelDim: Float = 0.3f, panelZoom: Float = 0.5f,
+    /** 0..1: light moving over the photo's depth surfaces (needs spatial depth). */
+    depthLight: Float = 0f,
+    photoLight: Boolean = true,
+    atmosphere: Float = 0f,
 ) {
     val scene = setup.scene ?: return
     val softImage = scene.blur
@@ -442,7 +511,7 @@ fun StageBack(
         if (current === img) return@LaunchedEffect
         previous = current; current = img
         fade.snapTo(0f)
-        fade.animateTo(1f, androidx.compose.animation.core.tween(700, easing = androidx.compose.animation.core.FastOutSlowInEasing))
+        fade.animateTo(1f, androidx.compose.animation.core.tween(820, easing = androidx.compose.animation.core.CubicBezierEasing(0.2f, 0f, 0f, 1f)))
         previous = null
     }
     val view = LocalView.current
@@ -452,6 +521,7 @@ fun StageBack(
     val box = scene.profile.subjectBox
     val plateAt = remember(box, scene.bitmap) { box?.let { SceneAnalyzer.plateRect(it, scene.bitmap.width, scene.bitmap.height) } }
     val spatialMesh = remember(spatial) { spatial?.mesh() }
+    val lightMap = remember(spatial?.scene?.map) { spatial?.scene?.map?.let { runCatching { DepthLight.normals(it) }.getOrNull() } }
     val spatialPlate = remember(spatial, plateAt) { if (plateAt != null) spatial?.mesh(plateAt) else null }
     val spatialCutout = remember(spatial, box) { if (box != null) spatial?.mesh(box) else null }
     val showDepth = !setup.modelOnlyClock && depthOn && scene.cutout != null && box != null
@@ -469,6 +539,7 @@ fun StageBack(
     } else 0f
     val accent = setup.ink.accent
     val loc = remember { IntArray(2) }
+    val liquid = app.atmos.ui.glass.LocalLiquid.current
     Canvas(
         Modifier.fillMaxSize().graphicsLayer {
             val r = if (spatial == null) blurA * motion.reveal.floatValue * blurPx else 0f
@@ -479,24 +550,35 @@ fun StageBack(
         val t = motion.tilt.value
         val panel = drawer().coerceIn(0f, 1f).let { it * it * (3f - 2f * it) }
         val z = DepthReveal.zoom(motion.reveal.floatValue) * (1f + 0.05f * panelZoom * panel)
-        val bgShift = Offset(t.x * bg, t.y * bg)
+        // The wallpaper sits under the liquid: it drifts the other way from the glass and icons.
+        val bgShift = Offset(t.x * bg - (liquid?.sloshX?.floatValue ?: 0f) * 0.3f, t.y * bg - (liquid?.sloshY?.floatValue ?: 0f) * 0.3f)
         val zc = z * cover(bgShift)
         sceneLayer(bgShift, zc) {
-            previous?.let { drawImage(it, dstOffset = IntOffset(-loc[0], -loc[1])) }
+            // Zoom-through: the outgoing photo recedes a touch while the new one settles in from slightly closer.
+            val through = if (previous != null) 1f - fade.value else 0f
+            previous?.let { old -> withTransform({ scale(1f - 0.025f * (1f - through), 1f - 0.025f * (1f - through), center) }) { drawImage(old, dstOffset = IntOffset(-loc[0], -loc[1])) } }
             val alpha = if (previous != null) fade.value else 1f
             val reveal = motion.reveal.floatValue
+            withTransform({ scale(1f + 0.05f * through * through, 1f + 0.05f * through * through, center) }) {
             if (spatialMesh != null && spatial != null && current === img) {
                 spatialMesh.draw(this, scene.bitmap, loc, t, reveal, alpha)
                 val soft = spatial.scene.farBlur
                 val p = if (drawerFocus) drawer().coerceIn(0f, 1f) else 0f
                 val blur = maxOf(p * p * (3f - 2f * p) * (0.35f + 0.6f * panelBlur), blurA * reveal * 0.52f)
                 if (soft != null && blur > 0.01f) spatialMesh.draw(this, soft, loc, t, reveal, blur * alpha)
+                // The photo's own shapes catch the light: the sun's side through the day, and the tilt.
+                if (lightMap != null && (depthLight > 0f || atmosphere > 0f)) with(DepthLight) {
+                    drawDepthLight(lightMap, Offset(-loc[0].toFloat(), -loc[1].toFloat()), scene.bitmap.width, scene.bitmap.height,
+                        spatial.nearShift(t, reveal), t, depthLight * alpha * (1f - 0.6f * blur),
+                        spatial.scene.geometry, photoLight, atmosphere * alpha)
+                }
             } else {
                 drawImage(current, dstOffset = IntOffset(-loc[0], -loc[1]), alpha = alpha)
                 // The wallpaper softens behind an open drawer or Station, for every photo (not only with depth).
                 val b = panel * panelBlur * 0.9f
                 if (softImage != null && b > 0.01f) drawImage(softImage, dstOffset = IntOffset(-loc[0], -loc[1]),
                     dstSize = IntSize(current.width, current.height), alpha = b * alpha, filterQuality = androidx.compose.ui.graphics.FilterQuality.Low)
+            }
             }
             val plate = scene.plate
             if (showDepth && previous == null && plate != null && plateAt != null) {
@@ -515,6 +597,8 @@ fun StageBack(
             val cut = scene.cutout!!
             val at = IntOffset(box!!.left - loc[0], box.top - loc[1]); val sz = IntSize(box.width(), box.height())
             val a = if (previous != null) fade.value else 1f
+            val through = if (previous != null) 1f - fade.value else 0f
+            withTransform({ scale(1f + 0.05f * through * through, 1f + 0.05f * through * through, center) }) {
             if (pulse > 0f) {
                 // While editing, the subject's outline glows so you can see what the clock tucks behind.
                 val g = 6.dp.roundToPx()
@@ -522,6 +606,7 @@ fun StageBack(
             }
             if (spatialCutout != null) spatialCutout.draw(this, cut.asAndroidBitmap(), loc, t, motion.reveal.floatValue, a)
             else drawImage(cut, dstOffset = at, dstSize = sz, alpha = a)
+            }
         }
     }
 }
@@ -645,42 +730,102 @@ private fun animatedInk(ink: AtmosPalette): AtmosPalette {
     return toned.copy(onWallpaper = on, onWallpaperMuted = muted, accent = acc, accentAlt = alt)
 }
 
+/** What makes two clocks different things to draw (rather than one clock in two places): crossfaded, not glided. */
+@Immutable
+private data class ClockLook(val face: ClockFace, val style: ClockStyle?, val mode: ClockMode, val split: Boolean)
+
+/** The clock's pose, animated once for every look so a morph glides and crossfades at the same time. */
+@Stable
+private class ClockPose(
+    val y: State<Float>, val x: State<Float>, val scale: State<Float>,
+    val hx: State<Float>, val hy: State<Float>, val hs: State<Float>,
+    val mx: State<Float>, val my: State<Float>, val ms: State<Float>,
+)
+
 @Composable
 fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMotion, layout: HomeLayoutState, visible: State<Float>, modifier: Modifier = Modifier, depthOn: Boolean = false, spatial: SpatialWarp? = null) {
+    LaunchedEffect(controller.clockEditRequested) {
+        if (controller.clockEditRequested) { controller.clockEditRequested = false; controller.editClock(setup) }
+    }
+    val motionScale = app.atmos.core.motion.LocalMotionScale.current
+    val look = ClockLook(setup.face, setup.style, setup.mode, setup.placement.split != null)
+    val morphMillis = (480f / motionScale.coerceAtLeast(0.05f)).toInt().coerceIn(140, 1600)
+    // Dragging in the editor follows the finger exactly; everything else glides, including a
+    // regenerated or restyled clock while the editor is open.
+    var gliding by remember { mutableStateOf(false) }
+    var firstLook by remember { mutableStateOf(true) }
+    LaunchedEffect(look) {
+        if (firstLook) { firstLook = false; return@LaunchedEffect }
+        gliding = true
+        kotlinx.coroutines.delay(morphMillis + 400L)
+        gliding = false
+    }
+    val follow = controller.clockEdit != null && !gliding
+    fun spec(): androidx.compose.animation.core.AnimationSpec<Float> =
+        if (follow || motionScale <= 0f) androidx.compose.animation.core.snap()
+        else androidx.compose.animation.core.spring(0.86f, 160f * motionScale)
+    val p = setup.placement
+    var heldSplit by remember { mutableStateOf(p.split) }
+    androidx.compose.runtime.SideEffect { if (p.split != null) heldSplit = p.split }
+    val sp = p.split ?: heldSplit
+    val glide = spec()
+    val pose = ClockPose(
+        animateFloatAsState(p.y, glide, label = "y"), animateFloatAsState(p.x, glide, label = "x"),
+        animateFloatAsState(p.scale, glide, label = "scale"),
+        animateFloatAsState(sp?.hours?.x ?: p.x, glide, label = "hx"), animateFloatAsState(sp?.hours?.y ?: p.y, glide, label = "hy"),
+        animateFloatAsState(sp?.hours?.scale ?: p.scale, glide, label = "hs"),
+        animateFloatAsState(sp?.minutes?.x ?: p.x, glide, label = "mx"), animateFloatAsState(sp?.minutes?.y ?: p.y, glide, label = "my"),
+        animateFloatAsState(sp?.minutes?.scale ?: p.scale, glide, label = "ms"),
+    )
+    val latest = remember { HashMap<ClockLook, ClockSetup>() }
+    latest[look] = setup
+    if (motionScale <= 0f) {
+        latest.keys.retainAll { it == look }
+        HomeClockBody(controller, setup, motion, layout, visible, modifier, depthOn, spatial, pose, primary = true)
+        return
+    }
+    LaunchedEffect(look) {
+        kotlinx.coroutines.delay(morphMillis + 250L)
+        latest.keys.retainAll { it == look }
+    }
+    androidx.compose.animation.Crossfade(look, Modifier.fillMaxSize(), androidx.compose.animation.core.tween(morphMillis), label = "clock-morph") { shown ->
+        HomeClockBody(controller, latest[shown] ?: setup, motion, layout, visible, modifier, depthOn, spatial, pose, primary = shown == look)
+    }
+}
+
+@Composable
+private fun HomeClockBody(
+    controller: LauncherController, setup: ClockSetup, motion: DepthMotion, layout: HomeLayoutState, visible: State<Float>,
+    modifier: Modifier, depthOn: Boolean, spatial: SpatialWarp?, pose: ClockPose, primary: Boolean,
+) {
     val density = LocalDensity.current
     val topInset = WindowInsets.statusBars.getTop(density)
     val clockPx = with(density) { CLOCK_SHIFT.dp.toPx() }
     val sink = with(density) { 26.dp.toPx() }
     val now = rememberMinute()
     val edit = controller.clockEdit
-    LaunchedEffect(controller.clockEditRequested) {
-        if (controller.clockEditRequested) { controller.clockEditRequested = false; controller.editClock(setup) }
-    }
     val p = setup.placement
     val split = p.split
     if (split != null) {
-        SplitHomeClock(controller, setup, motion, layout, visible, modifier, depthOn, split, now, spatial)
+        SplitHomeClock(controller, setup, motion, layout, visible, modifier, depthOn, split, now, spatial, pose, primary)
         return
     }
-    // Dragging in the editor follows the finger exactly; everything else glides.
-    val follow = edit != null
-    fun spec() = if (follow) androidx.compose.animation.core.snap() else androidx.compose.animation.core.spring<Float>(0.86f, 160f)
-    val ay by androidx.compose.animation.core.animateFloatAsState(p.y, spec(), label = "y")
-    val ax by androidx.compose.animation.core.animateFloatAsState(p.x, spec(), label = "x")
-    val asc by androidx.compose.animation.core.animateFloatAsState(p.scale, spec(), label = "scale")
+    val ay = pose.y.value
+    val ax = pose.x.value
+    val asc = pose.scale.value
     val ink = animatedInk(setup.ink)
     val halo = p.ink?.halo ?: 0f
     BoxWithConstraints(clockMotion(modifier.fillMaxSize(), motion, visible, clockPx, sink)) {
         val height = constraints.maxHeight
         val width = constraints.maxWidth
         val clockMaxW = (width - with(density) { 52.dp.toPx() }).coerceAtLeast(1f)
-        val tap = if (edit == null) Modifier.pointerInput(setup.profile?.id) {
+        val tap = if (edit == null && primary) Modifier.pointerInput(setup.profile?.id) {
             detectTapGestures(onTap = { controller.openClockApp() }, onLongPress = { controller.editClock(setup) })
         } else Modifier
         val clockY = maxOf(topInset + with(density) { 20.dp.roundToPx() }, (ay * height).toInt())
         var clockH by remember { mutableIntStateOf(0) }
         val clockBottom = clockY + clockH
-        androidx.compose.runtime.SideEffect {
+        if (primary) androidx.compose.runtime.SideEffect {
             layout.clockBottom = clockBottom
             layout.glanceAlign = when { ax < 0.3f -> 0f; ax > 0.7f -> 1f; else -> 0.5f }
         }
@@ -696,9 +841,10 @@ fun HomeClock(controller: LauncherController, setup: ClockSetup, motion: DepthMo
                 tilt = { motion.tilt.value }, reveal = { motion.reveal.floatValue }, revealKey = motion.revealKey.value,
                 lowPower = controller.lowPower, align = ax, glassFinish = LocalSettings.current.clockGlassFrost, waterFlow = LocalSettings.current.waterFlow, waterReacts = LocalSettings.current.waterMotion, active = { controller.drawerProgress < 0.05f && controller.stationProgress < 0.05f }, maxWidth = clockMaxW, halo = halo, glassLook = setup.glassLook,
                 perspectiveStrength = LocalSettings.current.clockPerspectiveStrength, perspectiveSurface = setup.placement.surface,
+                style = setup.style, digitMotion = LocalSettings.current.clockDigitMotion,
                 modifier = Modifier
                     .onSizeChanged { clockH = it.height }
-                    .onGloballyPositioned { c -> val b = c.boundsInWindow(); layout.clockRect.set(b.left, b.top, b.right, b.bottom) }
+                    .onGloballyPositioned { c -> if (primary) { val b = c.boundsInWindow(); layout.clockRect.set(b.left, b.top, b.right, b.bottom) } }
                     .then(tap),
             )
         }
@@ -744,6 +890,7 @@ private fun Modifier.splitMaskLayer(bounds: () -> Rect, viewOrigin: () -> Offset
 private fun SplitHomeClock(
     controller: LauncherController, setup: ClockSetup, motion: DepthMotion, layout: HomeLayoutState,
     visible: State<Float>, modifier: Modifier, depthOn: Boolean, split: SplitPlan, now: Long, spatial: SpatialWarp?,
+    pose: ClockPose, primary: Boolean,
 ) {
     val density = LocalDensity.current
     val palette = LocalPalette.current
@@ -759,18 +906,23 @@ private fun SplitHomeClock(
         val height = constraints.maxHeight
         val width = constraints.maxWidth
         val maxWidth = (width - with(density) { 44.dp.toPx() }).coerceAtLeast(1f)
+        // Each half glides on its own when the composition changes (the pose is shared across a morph).
+        val glided = listOf(
+            split.hours.copy(x = pose.hx.value, y = pose.hy.value, scale = pose.hs.value),
+            split.minutes.copy(x = pose.mx.value, y = pose.my.value, scale = pose.ms.value),
+        )
         fun y(at: PartAt) = (at.y * height).toInt().coerceAtLeast(top)
         // Read measured heights in composition so the first layout invalidates this block.
-        val clockBottom = maxOf(y(split.hours) + hourH, y(split.minutes) + minuteH)
-        androidx.compose.runtime.SideEffect {
+        val clockBottom = maxOf(y(glided[0]) + hourH, y(glided[1]) + minuteH)
+        if (primary) androidx.compose.runtime.SideEffect {
             layout.clockBottom = clockBottom
             val lower = if (split.minutes.y >= split.hours.y) split.minutes else split.hours
             layout.glanceAlign = when { lower.x < 0.25f -> 0f; lower.x > 0.45f -> 1f; else -> 0.5f }
         }
-        val tap = if (controller.clockEdit == null) Modifier.pointerInput(setup.profile?.id) {
+        val tap = if (controller.clockEdit == null && primary) Modifier.pointerInput(setup.profile?.id) {
             detectTapGestures(onTap = { controller.openClockApp() }, onLongPress = { controller.editClock(setup) })
         } else Modifier
-        val positions = listOf(split.hours, split.minutes)
+        val positions = glided
         // The cutout is composited between independent clock layers. A front digit does not
         // require punching a rectangular hole through the foreground subject.
         val independent = listOfNotNull(setup.splitHoursLayer, setup.splitMinutesLayer).any { it != ClockLayer.Auto }
@@ -798,6 +950,7 @@ private fun SplitHomeClock(
                                 part = if (index == 0) ClockPart.Hours else ClockPart.Minutes,
                                 halo = at.ink?.halo ?: 0f, maxWidth = maxWidth, glassLook = setup.glassLook,
                                 perspectiveStrength = LocalSettings.current.clockPerspectiveStrength, perspectiveSurface = setup.placement.surface,
+                                style = setup.style, digitMotion = LocalSettings.current.clockDigitMotion,
                                 modifier = Modifier.offset { IntOffset(x, y) }
                                     .testTag(if (index == 0) "clock-hours" else "clock-minutes")
                                     .onSizeChanged { if (index == 0) hourH = it.height else minuteH = it.height }
@@ -805,8 +958,7 @@ private fun SplitHomeClock(
                                         val b = c.boundsInWindow()
                                         drawRects[index].value = b
                                         rects[index].set(b.left, b.top, b.right, b.bottom)
-                                        layout.clockRect.set(rects[0])
-                                        layout.clockRect.union(rects[1])
+                                        if (primary) { layout.clockRect.set(rects[0]); layout.clockRect.union(rects[1]) }
                                     }.then(tap),
                             )
                             }
@@ -945,7 +1097,7 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                     0 -> {
                         StudioStrip {
                             item { EditChip("Use default", selected = e.inheritFace) { e.inheritFace = true; e.face = null; DepthReveal.trigger() } }
-                            item { EditChip("Auto · ${setup.autoFace.label}", selected = !e.inheritFace && e.face == null) { e.inheritFace = false; e.face = null; DepthReveal.trigger() } }
+                            item { EditChip("Auto · ${if (LocalSettings.current.clockGenerative && setup.scene != null) "composed" else setup.autoFace.label}", selected = !e.inheritFace && e.face == null) { e.inheritFace = false; e.face = null; DepthReveal.trigger() } }
                             items(ClockFace.entries) { face ->
                                 EditChip(face.label, selected = !e.inheritFace && face == e.face, announceSelection = true) {
                                     e.inheritFace = false; e.face = face; DepthReveal.trigger()
@@ -1098,6 +1250,27 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                 }
                 }
                 Spacer(Modifier.height(8.dp))
+                if (setup.profile != null && (setup.styleCount > 0 || setup.locked)) {
+                    // Composition: step through the clocks composed for this photo, and pin the one shown.
+                    StudioStrip {
+                        if (setup.styleCount > 1 || setup.locked) item {
+                            EditChip("Regenerate") { controller.regenerateClock() }
+                        }
+                        item {
+                            EditChip(if (e.lockDraft) "Locked to this photo" else "Lock to this photo", selected = e.lockDraft, announceSelection = true) {
+                                e.lockDraft = !e.lockDraft; controller.haptics.tick()
+                            }
+                        }
+                    }
+                    StudioHint(when {
+                        setup.lockShown -> "Locked: this clock stays as it is on this photo." + (setup.style?.let { " ${it.label}." } ?: "")
+                        e.lockDraft && setup.locked -> "Saving locks the clock as it looks now."
+                        e.lockDraft -> "Done locks this clock to this photo."
+                        setup.style != null && setup.styleCount > 0 ->
+                            "Composed for this photo · ${setup.styleIndex + 1} of ${setup.styleCount} · ${setup.style.label}"
+                        else -> "Lock keeps this clock as it is on this photo."
+                    })
+                }
                 StudioStrip {
                     if (setup.profile != null) {
                         item { EditChip("This photo", selected = !e.allWallpapers, announceSelection = true) { e.allWallpapers = false } }

@@ -303,7 +303,7 @@ class AiRouter(private val context: Context) {
                 Tier.Auto -> "Uses Gemini Nano when this phone has it, otherwise Claude if you add a key, otherwise stays local."
                 Tier.OnDevice -> "Only Gemini Nano on this phone. Falls back to local when it isn't available."
                 Tier.Cloud -> "Only Claude with your own API key."
-                Tier.Off -> "No AI models. Atmos still learns your habits locally."
+                Tier.Off -> "No AI models. Paper still learns your habits locally."
             }, color = muted, fontSize = 13.sp,
         )
 

@@ -1,0 +1,123 @@
+name: Paper Launcher APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      publish:
+        description: Publish the signed APK and checksum as a public GitHub Release
+        type: boolean
+        required: false
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: paper-launcher-release
+  cancel-in-progress: false
+
+jobs:
+  apk:
+    name: Build and sign Paper Launcher
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      version: ${{ steps.sign.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install Android SDK components
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "platforms;android-36" "build-tools;35.0.0"
+      - name: Build optimized unsigned APK
+        run: ./gradlew --no-daemon --stacktrace :app:assembleRelease
+      - name: Sign, verify and checksum APK
+        id: sign
+        shell: bash
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          : "${KEYSTORE_BASE64:?Add the KEYSTORE_BASE64 repository secret}"
+          : "${KEYSTORE_PASSWORD:?Add the KEYSTORE_PASSWORD repository secret}"
+          : "${KEY_ALIAS:?Add the KEY_ALIAS repository secret}"
+          export KEY_PASSWORD="${KEY_PASSWORD:-$KEYSTORE_PASSWORD}"
+          umask 077
+          tmp="$(mktemp -d "$RUNNER_TEMP/paper.XXXXXXXX")"
+          trap 'rm -rf -- "$tmp"' EXIT
+          printf '%s' "$KEYSTORE_BASE64" | tr -d '[:space:]' | base64 --decode > "$tmp/release.keystore"
+          unset KEYSTORE_BASE64
+
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          dir=app/build/outputs/apk/release
+          version="$(jq -er '.elements[0].versionName' "$dir/output-metadata.json")"
+          [[ "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          name="Paper-Launcher-$version.apk"
+          mkdir -p dist
+          "$tools/zipalign" -P 16 -f 4 "$dir/app-release-unsigned.apk" "$tmp/aligned.apk"
+          "$tools/apksigner" sign --ks "$tmp/release.keystore" --ks-key-alias "$KEY_ALIAS" \
+            --ks-pass env:KEYSTORE_PASSWORD --key-pass env:KEY_PASSWORD --v4-signing-enabled false \
+            --out "dist/$name" "$tmp/aligned.apk"
+          unset KEYSTORE_PASSWORD KEY_ALIAS KEY_PASSWORD
+          "$tools/apksigner" verify --verbose --print-certs "dist/$name"
+          "$tools/zipalign" -c -P 16 4 "dist/$name"
+          "$tools/aapt" dump badging "dist/$name" > "$tmp/badging"
+          grep -Fq "package: name='app.paper.launcher' " "$tmp/badging"
+          grep -Fq "versionName='$version'" "$tmp/badging"
+          grep -Fxq "application-label:'Paper Launcher'" "$tmp/badging"
+          (cd dist && sha256sum "$name" > "$name.sha256" && sha256sum -c "$name.sha256")
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+          echo "### Paper Launcher $version by Evan" >> "$GITHUB_STEP_SUMMARY"
+          cat "dist/$name.sha256" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload verified release files
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: Paper-Launcher-${{ steps.sign.outputs.version }}
+          path: |
+            dist/Paper-Launcher-*.apk
+            dist/Paper-Launcher-*.apk.sha256
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+
+  publish:
+    name: Publish GitHub Release
+    needs: apk
+    if: inputs.publish && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: Paper-Launcher-${{ needs.apk.outputs.version }}
+          path: dist
+      - name: Publish new version
+        working-directory: dist
+        env:
+          VERSION: ${{ needs.apk.outputs.version }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          name="Paper-Launcher-$VERSION.apk"
+          sha256sum -c "$name.sha256"
+          tag="v$VERSION"
+          existing="$(gh api "repos/$GITHUB_REPOSITORY/git/matching-refs/tags/$tag" --jq '.[].ref')"
+          if grep -Fxq "refs/tags/$tag" <<< "$existing"; then
+            echo "::error::Tag $tag already exists. Use a new version."
+            exit 1
+          fi
+          gh release create "$tag" "$name" "$name.sha256" \
+            --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "Paper Launcher $VERSION" \
+            --notes "Paper Launcher by Evan. For Android 12 or newer on ARM devices. Installs alongside Paper Preview. Download the APK below to install."

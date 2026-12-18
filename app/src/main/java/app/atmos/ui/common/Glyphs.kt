@@ -78,6 +78,14 @@ object Glyphs {
     val Grid = line("grid", "M4 4 H10 V10 H4 Z", "M14 4 H20 V10 H14 Z", "M4 14 H10 V20 H4 Z", "M14 14 H20 V20 H14 Z")
     val Clock = line("clock", "M12 21 A9 9 0 1 0 12 3 A9 9 0 1 0 12 21 Z", "M12 7.5 V12 L15 14")
 
+    val Reply = line("reply", "M10 6 L4 11.5 L10 17", "M4.5 11.5 H14 C17.5 11.5 20 14 20 18")
+    val Call = line("call", "M5 4 H9 L10.5 8.5 L8.3 10 C9.3 12.2 11.8 14.7 14 15.7 L15.5 13.5 L20 15 V19 C20 19.6 19.6 20 19 20 C11 20 4 13 4 5 C4 4.4 4.4 4 5 4 Z")
+    val Video = line("video", "M3.5 7 H15 V17 H3.5 Z", "M15 10.5 L20.5 7.5 V16.5 L15 13.5")
+    val Navigate = line("navigate", "M12 3 L19.5 20 L12 16 L4.5 20 Z")
+    val Copy = line("copy", "M8 8 H19 V20 H8 Z", "M5 16 V4 H16")
+    val Speaker = line("speaker", "M4 9.5 H8 L13 5 V19 L8 14.5 H4 Z", "M16.5 9 C17.7 10.7 17.7 13.3 16.5 15", "M19 6.5 C21.4 9.8 21.4 14.2 19 17.5")
+    val Open = line("open", "M14 4 H20 V10", "M20 4 L11 13", "M18 14 V20 H4 V6 H10")
+
     fun forChip(kind: ChipKind): ImageVector = when (kind) {
         ChipKind.Battery -> Battery
         ChipKind.Charging -> Bolt

@@ -147,7 +147,7 @@ fun WallpaperSheet(controller: LauncherController) {
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
                     Text(
-                        "Turn on Atmos wallpapers for playlists, frosted glass and the depth clock: on Home and the lock screen, or Home only.",
+                        "Turn on Paper wallpapers for playlists, frosted glass and the depth clock: on Home and the lock screen, or Home only.",
                         style = TextStyle(fontFamily = Flex.ui, fontSize = 13.sp, color = palette.onGlass), modifier = Modifier.weight(1f),
                     )
                     Spacer(Modifier.width(10.dp))

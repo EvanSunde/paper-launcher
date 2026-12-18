@@ -40,6 +40,7 @@ data class GlassSpec(
 
 val LocalGlassSpec = compositionLocalOf { GlassSpec() }
 
+
 /** Shared material programs, compiled once per frost image. */
 internal object FrostProgram {
     private var image: Bitmap? = null
@@ -113,6 +114,7 @@ internal fun autoTint(spec: GlassSpec, lightGlass: Boolean, tintLuma: Float, beh
 internal fun DrawScope.drawFrost(
     backdrop: Backdrop, spec: GlassSpec, x: Float, y: Float, rTop: Float, rBottom: Float,
     tint: Color, tintAmount: Float, lightGlass: Boolean, raised: Float = 0f, area: Size = size,
+    field: LiquidField? = null,
 ): Boolean {
     val sh = FrostProgram.get(backdrop) ?: return false
     return runCatching {
@@ -128,7 +130,14 @@ internal fun DrawScope.drawFrost(
         sh.setFloatUniform("lip", density * (2f + 14f * spec.thickness.coerceIn(0f, 1f)))
         sh.setFloatUniform("edgeLight", spec.edgeLight.coerceIn(0f, 1f) * (if (lightGlass) 0.8f else 1f))
         sh.setFloatUniform("grain", 0.05f * spec.grain.coerceIn(0f, 1f))
-        sh.setFloatUniform("lightX", backdrop.lightSide.coerceIn(-1f, 1f) * 0.6f)
+        val tilt = field?.tiltX?.floatValue ?: 0f
+        val drift = (field?.sloshX?.floatValue ?: 0f) / (24f * density)
+        sh.setFloatUniform("lightX", (backdrop.lightSide.coerceIn(-1f, 1f) * 0.6f + tilt * 0.5f + drift * 0.4f).coerceIn(-1f, 1f))
+        val glow = field?.touchGlow?.floatValue ?: 0f
+        sh.setFloatUniform("touch", field?.touchX?.floatValue ?: -1e4f, field?.touchY?.floatValue ?: -1e4f, glow * (field?.let { 0.5f + it.amount } ?: 0f), 64f)
+        sh.setFloatUniform("stir", field?.energy?.floatValue ?: 0f)
+        val age = field?.rippleAge?.floatValue ?: -1f
+        sh.setFloatUniform("ripple", field?.rippleX?.floatValue ?: 0f, field?.rippleY?.floatValue ?: 0f, age)
         sh.setFloatUniform("density", density)
         sh.setFloatUniform("lifted", raised)
         drawRect(ShaderBrush(sh), size = area)
@@ -152,6 +161,9 @@ uniform float grain;
 uniform float lightX;
 uniform float density;
 uniform float lifted;
+uniform float3 ripple;
+uniform float4 touch;
+uniform float stir;
 
 float sdBox(float2 p) {
     float r = p.y < 0.0 ? rTop : rBottom;
@@ -173,7 +185,21 @@ half4 main(float2 p) {
     float2 n = float2(sdBox(c + float2(1.0, 0.0)) - sdBox(c - float2(1.0, 0.0)), sdBox(c + float2(0.0, 1.0)) - sdBox(c - float2(0.0, 1.0)));
     n = n / max(length(n), 1e-4);
     float rim = 1.0 - smoothstep(0.0, lip, d);
-    half3 col = soft(origin + p + n * rim * rim * lip * 0.85);
+    // A tap sends one ring through the glass: it bends what is behind and catches a little light.
+    float2 rp = origin + p - ripple.xy;
+    float rr = length(rp);
+    float wave = 0.0;
+    if (ripple.z >= 0.0) {
+        float front = ripple.z * 620.0 * density;
+        float ring = exp(-pow((rr - front) / (46.0 * density), 2.0));
+        wave = ring * exp(-ripple.z * 2.6) * sin(rr / (8.0 * density) - ripple.z * 16.0);
+    }
+    float2 bend = rr > 0.5 ? rp / rr * wave * 5.0 * density : float2(0.0);
+    // Under a finger the glass gathers light and swells into a lens: what is behind is magnified.
+    float2 tp = origin + p - touch.xy;
+    float lit = touch.z * exp(-dot(tp, tp) / pow(touch.w * density, 2.0));
+    bend -= tp * lit * 0.18;
+    half3 col = soft(origin + p + n * rim * rim * lip * (0.85 + 0.5 * lit) + bend);
     float lum = dot(col, half3(0.2126, 0.7152, 0.0722));
     col = clamp(mix(half3(lum), col, vibrancy), 0.0, 1.0);
     half3 g = mix(col, tint.rgb + (col - lum) * 0.35, tint.a);
@@ -183,6 +209,11 @@ half4 main(float2 p) {
     g += half3(edgeLight * (exp(-dd / (0.9 * density)) * (0.15 + 0.55 * facing) + exp(-dd / (10.0 * density)) * 0.07 * facing));
     g *= 1.0 - edgeLight * 0.12 * exp(-dd / (5.0 * density)) * (1.0 - facing);
     g += lifted * 0.035;
+    // Lit glass: a soft bloom under the finger, a brighter rim near it, and edges that wake up while stirred.
+    g = g + (1.0 - g) * half3(lit * 0.26);
+    g += half3(lit * 0.7 * exp(-dd / (1.6 * density)) + lit * 0.12 * exp(-dd / (9.0 * density)));
+    g += half3(stir * edgeLight * 0.10 * exp(-dd / (1.2 * density)) * facing);
+    g += half3(max(wave, 0.0) * 0.05);
     g += (hash(floor(p / density)) - 0.5) * grain;
     float a = clamp(d + 0.5, 0.0, 1.0);
     return half4(clamp(g, 0.0, 1.0) * a, a);

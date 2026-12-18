@@ -47,6 +47,7 @@ import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.glass.glass
+import app.atmos.ui.glass.liquidPress
 import app.atmos.ui.theme.Flex
 import kotlinx.coroutines.launch
 
@@ -84,6 +85,7 @@ fun Tile(
     val shape = RoundedCornerShape(28.dp)
     Column(
         modifier
+            .liquidPress(swell = 0.45f, drift = 0.2f, stretch = 0f, cancelOnDrag = true)
             .graphicsLayer { val s = 1f - 0.022f * press.value; scaleX = s; scaleY = s }
             .stationSurface(shape)
             .then(if (tint != null) Modifier.background(androidx.compose.ui.graphics.Brush.linearGradient(listOf(tint.copy(alpha = 0.24f), tint.copy(alpha = 0.08f)))) else Modifier)
@@ -152,6 +154,7 @@ fun ActionChip(label: String, icon: ImageVector? = null, strong: Boolean = false
     val p = LocalPalette.current
     Row(
         Modifier
+            .liquidPress(swell = 1.4f, stretch = 0.6f)
             .clip(RoundedCornerShape(50))
             .background(if (strong) p.accent.copy(alpha = 0.22f) else p.glassTint)
             .pressable(onTap)
@@ -166,7 +169,7 @@ fun ActionChip(label: String, icon: ImageVector? = null, strong: Boolean = false
 @Composable
 fun IconButton(icon: ImageVector, desc: String, size: Dp = 40.dp, tint: Color? = null, onTap: () -> Unit) {
     val p = LocalPalette.current
-    Box(Modifier.size(size).glass(CircleShape, emphasis = 1.1f).pressable(onTap), contentAlignment = Alignment.Center) {
+    Box(Modifier.size(size).liquidPress(swell = 1.6f, stretch = 0.6f).glass(CircleShape, emphasis = 1.1f).pressable(onTap), contentAlignment = Alignment.Center) {
         Image(icon, desc, Modifier.size(size * 0.46f), colorFilter = ColorFilter.tint(tint ?: p.onGlass))
     }
 }

@@ -56,6 +56,28 @@ class SpatialMap(val width: Int, val height: Int, internal val proximity: ByteAr
     }
 }
 
+/**
+ * Depth models Paper can run, each downloaded on demand (no model ships in the APK). Both are Apache-2.0.
+ * V2 Small is compact and quick. V3 Small reads geometry more faithfully (continuous distance, cleaner
+ * edges, real ground and sky gradients) at about twice the download and a few more seconds per new photo.
+ */
+enum class SpatialModel(
+    val label: String, val blurb: String,
+    internal val file: String, internal val url: String, internal val hash: String, internal val size: Long,
+    internal val inputW: Int, internal val inputH: Int,
+    /** True when the model outputs distance (far = larger), not nearness. */
+    internal val outputsDistance: Boolean, internal val threads: Int,
+) {
+    V2Small("Depth Anything V2 Small", "28 MB · fast · good everyday depth",
+        "depth-anything-v2-small-int8.tflite",
+        "https://huggingface.co/litert-community/depth-anything-v2-small/resolve/3bcf9458f0491af76e60346ab3cd2d2cd4bbc566/tflite/depth_anything_v2_small_wi8_afp32.tflite",
+        "f74509422e4a9270a354b249a9193abdd4903354be63701262238a7f4b869611", 27_733_680L, 686, 518, false, 2),
+    V3Small("Depth Anything 3 Small", "55 MB · a few seconds per new photo · sharper, more faithful geometry",
+        "depth-anything-3-small-fp16.tflite",
+        "https://huggingface.co/litert-community/Depth-Anything-3-Small/resolve/5cd25d936e3fde2edef68f53b4123401454ac9c8/da3_small_gpu_fp16.tflite",
+        "e170369a72ba1bba7486a4d2de555639fccd0595a9bb5b5349f7733ed4aebd1f", 55_035_456L, 504, 896, true, 4),
+}
+
 enum class SpatialStrength(val label: String, val fraction: Float) {
     Still("Still", 0f), Gentle("Gentle", 0.58f), Balanced("Balanced", 1f), Strong("Strong", 1.28f),
 }
@@ -73,11 +95,22 @@ data class SpatialPreferences(
     val camera: SpatialCamera = SpatialCamera.Layered,
     val drawerFocusPlane: FocusPlane = FocusPlane.Foreground,
     val drawerFocusStrength: Float = 0.74f,
+    /** 0..1: light that moves over the photo's surfaces (its own sun, the time of day, the tilt). 0 = off. */
+    val depthLight: Float = 0.5f,
+    /** Start that light from the direction the photo was actually lit from (when it can be read). */
+    val photoLight: Boolean = true,
+    /** Move the parallax camera along the photo's own ground plane and horizon. */
+    val photoCamera: Boolean = true,
+    /** 0..1: haze in the distance, in the colour of the photo's own far air. */
+    val atmosphere: Float = 0.25f,
 )
 class SpatialScene(
     val bitmap: Bitmap, val map: SpatialMap, val farBlur: Bitmap?,
     val clockMask: SpatialClockMask = SpatialClockMask.Subject,
     val foreground: SpatialForeground? = null,
+    val model: SpatialModel = SpatialModel.V2Small,
+    /** The camera and light read from this photo's depth (single view). */
+    val geometry: SceneGeometry? = null,
 )
 
 /** Downloads only the signed-by-hash model asset. Photos and all inference stay on this device. */
@@ -92,8 +125,16 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
     }
 
     private val settings = context.getSharedPreferences("spatial", Context.MODE_PRIVATE)
-    private val model = File(context.noBackupFilesDir, "spatial/depth-anything-v2-small-int8.tflite")
-    private val cache = File(context.cacheDir, "spatial-v1")
+    private val _model = MutableStateFlow(SpatialModel.entries.firstOrNull { it.name == settings.getString("model", null) } ?: SpatialModel.V2Small)
+    /** The depth model in use. Switching re-reads the current photo; each model keeps its own cache. */
+    val depthModel = _model.asStateFlow()
+    private fun fileOf(m: SpatialModel) = File(context.noBackupFilesDir, "spatial/" + m.file)
+    private val model: File get() = fileOf(_model.value)
+    // Depth maps live with the app's files (not the cache the system may clear), bounded by size.
+    private val cache = File(context.filesDir, "spatial-maps").also { dir ->
+        File(context.cacheDir, "spatial-v1").takeIf { it.isDirectory }?.let { old -> runCatching { old.deleteRecursively() } }
+        dir.mkdirs()
+    }
     private val _enabled = MutableStateFlow(settings.getBoolean("enabled", false) && model.isFile)
     val enabled = _enabled.asStateFlow()
     private val _preferences = MutableStateFlow(SpatialPreferences(
@@ -107,6 +148,10 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         camera = SpatialCamera.entries.firstOrNull { it.name == settings.getString("camera", null) } ?: SpatialCamera.Layered,
         drawerFocusPlane = FocusPlane.entries.firstOrNull { it.name == settings.getString("drawerFocusPlane", null) } ?: FocusPlane.Foreground,
         drawerFocusStrength = settings.getFloat("drawerFocusStrength", 0.74f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.74f,
+        depthLight = settings.getFloat("depthLight", 0.5f).coerceIn(0f, 1f),
+        photoLight = settings.getBoolean("photoLight", true),
+        photoCamera = settings.getBoolean("photoCamera", true),
+        atmosphere = settings.getFloat("atmosphere", 0.25f).coerceIn(0f, 1f),
     ))
     val preferences = _preferences.asStateFlow()
 
@@ -117,11 +162,35 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
             .putBoolean("protectClockSubject", next.protectClockSubject).putBoolean("spatialClockOverlap", next.spatialClockOverlap)
             .putBoolean("spatialClockPerspective", next.spatialClockPerspective).putString("clockMask", next.clockMask.name)
             .putString("camera", next.camera.name).putString("drawerFocusPlane", next.drawerFocusPlane.name)
-            .putFloat("drawerFocusStrength", next.drawerFocusStrength.coerceIn(0f, 1f)).apply()
+            .putFloat("drawerFocusStrength", next.drawerFocusStrength.coerceIn(0f, 1f))
+            .putFloat("depthLight", next.depthLight.coerceIn(0f, 1f)).putBoolean("photoLight", next.photoLight)
+            .putBoolean("photoCamera", next.photoCamera).putFloat("atmosphere", next.atmosphere.coerceIn(0f, 1f)).apply()
         _preferences.value = next
     }
 
-    private val _installed = MutableStateFlow(model.length() == SIZE)
+    private val _installed = MutableStateFlow(model.length() == _model.value.size)
+    /** Which models are on the phone. */
+    fun isDownloaded(m: SpatialModel) = fileOf(m).length() == m.size
+
+    /** Choose the depth model. If it isn't downloaded yet, it downloads (and then turns Spatial on). */
+    fun selectModel(m: SpatialModel) {
+        if (m == _model.value) return
+        settings.edit().putString("model", m.name).apply()
+        _model.value = m
+        _installed.value = isDownloaded(m)
+        if (!_installed.value) {
+            _enabled.value = false
+            _status.value = Status.Missing
+            if (settings.getBoolean("enabled", false)) downloadAndEnable()
+        } else if (settings.getBoolean("enabled", false)) _enabled.value = true
+    }
+
+    /** Remove a model that is not in use, to free space. */
+    fun deleteModel(m: SpatialModel) { if (m != _model.value) fileOf(m).delete() }
+
+    /** Space used by cached depth maps, in bytes. */
+    fun cacheBytes(): Long = cache.listFiles()?.sumOf { it.length() } ?: 0L
+    fun clearCache() { cache.listFiles()?.forEach { it.delete() } }
     val installed = _installed.asStateFlow()
     private val _status = MutableStateFlow(if (_installed.value) Status.Off else Status.Missing)
     val status = _status.asStateFlow()
@@ -161,7 +230,7 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
 
     fun observe(scenes: kotlinx.coroutines.flow.StateFlow<Scene?>) {
         scope.launch {
-            val requests = combine(scenes, enabled, batterySaver) { scene, on, saver -> Triple(scene, on, saver) }
+            val requests = combine(scenes, enabled, batterySaver, _model) { scene, on, saver, _ -> Triple(scene, on, saver) }
             val masks = preferences.map { it.clockMask }.distinctUntilChanged()
             combine(requests, masks) { request, mask -> request to mask }
                 .collectLatest { (request, mask) ->
@@ -174,7 +243,7 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
                         return@collectLatest
                     }
                     if (scene == null) { _result.value = null; _status.value = Status.Waiting; return@collectLatest }
-                    val previous = _result.value?.takeIf { it.bitmap === scene.bitmap }
+                    val previous = _result.value?.takeIf { it.bitmap === scene.bitmap && it.model == _model.value }
                     if (previous?.clockMask == mask) return@collectLatest
                     if (previous == null) _result.value = null
                     val item = File(cache, cacheKey(scene) + ".png")
@@ -193,7 +262,8 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
                             }
                             map?.let {
                                 val foreground = if (mask == SpatialClockMask.DepthOnly) spatialForeground(scene.bitmap, it) else null
-                                SpatialScene(scene.bitmap, it, previous?.farBlur ?: buildFarBlur(scene, it), mask, foreground)
+                                SpatialScene(scene.bitmap, it, previous?.farBlur ?: buildFarBlur(scene, it), mask, foreground, _model.value,
+                                    previous?.geometry ?: runCatching { SceneGeometry.estimate(it, scene.bitmap) }.getOrNull())
                             }
                         }
                         _result.value = ready
@@ -208,6 +278,10 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
                     } catch (e: Exception) {
                         Log.w(TAG, "Spatial depth is unavailable", e)
                         _status.value = Status.Unavailable
+                    } catch (e: OutOfMemoryError) {
+                        // V3 needs a few hundred MB for a moment; on a tight phone, keep the standard layers.
+                        Log.w(TAG, "Not enough memory for depth", e)
+                        _status.value = Status.Unavailable
                     } catch (e: LinkageError) {
                         Log.w(TAG, "LiteRT is unavailable on this device", e)
                         _status.value = Status.Unavailable
@@ -216,15 +290,43 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         }
     }
 
-    private fun cacheKey(scene: Scene): String {
-        val e = scene.entry
-        return digest("$REV|${e.id}|${e.modified}|${scene.bitmap.width}x${scene.bitmap.height}".toByteArray()).take(36)
+    private fun cacheKey(scene: Scene): String = cacheKey(scene.entry, scene.bitmap.width, scene.bitmap.height)
+
+    // The model, the photo (id and modification time) and the crop size identify a map.
+    private fun cacheKey(e: WallEntry, w: Int, h: Int): String =
+        digest("${_model.value.hash.take(16)}|${e.id}|${e.modified}|${w}x$h".toByteArray()).take(36)
+
+    /**
+     * Reads depth for a photo that is not on screen yet (the next few in the queue), so the depth
+     * layers are there the moment it is shown. Skipped in Battery Saver or when it is already cached.
+     * Returns true if it ran the model.
+     */
+    suspend fun prefetch(entry: WallEntry, bitmap: Bitmap): Boolean = withContext(Dispatchers.IO) {
+        if (!_enabled.value || batterySaver.value || !_installed.value) return@withContext false
+        val key = cacheKey(entry, bitmap.width, bitmap.height)
+        val item = File(cache, "$key.png")
+        val blank = File(cache, "$key.flat")
+        if (item.isFile || blank.isFile) return@withContext false
+        runCatching {
+            inference.withLock {
+                if (item.isFile) return@withLock
+                val depth = infer(bitmap)
+                cache.mkdirs()
+                if (depth != null) writeMap(item, depth) else blank.writeText("")
+                trim()
+            }
+        }.onFailure { if (it is CancellationException) throw it; Log.w(TAG, "Depth prefetch skipped", it) }
+        true
     }
 
     private suspend fun download() {
+        val m = _model.value
+        val model = fileOf(m)
+        val SIZE = m.size
+        val HASH = m.hash
         model.parentFile?.mkdirs()
         val part = File(model.parentFile, model.name + ".part")
-        var url = URL(MODEL_URL)
+        var url = URL(m.url)
         try {
             repeat(5) {
                 currentCoroutineContext().ensureActive()
@@ -270,6 +372,9 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
 
     /** Bounded CPU-only inference, called on a worker and not from either rendering path. */
     private fun infer(crop: Bitmap): SpatialMap? {
+        val m = _model.value
+        val INPUT_W = m.inputW
+        val INPUT_H = m.inputH
         val scaled = Bitmap.createScaledBitmap(crop, INPUT_W, INPUT_H, true)
         val pixels = IntArray(INPUT_W * INPUT_H)
         scaled.getPixels(pixels, 0, INPUT_W, 0, 0, INPUT_W, INPUT_H)
@@ -281,16 +386,19 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
         }
         input.rewind()
         val output = ByteBuffer.allocateDirect(pixels.size * 4).order(ByteOrder.nativeOrder())
-        Interpreter(model, Interpreter.Options().setNumThreads(2)).use { interpreter ->
+        Interpreter(model, Interpreter.Options().setNumThreads(m.threads)).use { interpreter ->
             check(interpreter.getInputTensor(0).dataType() == DataType.FLOAT32)
             check(interpreter.getInputTensor(0).shape().contentEquals(intArrayOf(1, 3, INPUT_H, INPUT_W)))
             check(interpreter.getOutputTensor(0).dataType() == DataType.FLOAT32)
-            check(interpreter.getOutputTensor(0).shape().contentEquals(intArrayOf(1, INPUT_H, INPUT_W)))
+            val out = interpreter.getOutputTensor(0).shape()
+            check(out.fold(1) { a, b -> a * b } == INPUT_H * INPUT_W && out.last() == INPUT_W)
             interpreter.run(input, output)
         }
         output.rewind()
         val raw = FloatArray(pixels.size)
         output.asFloatBuffer().get(raw)
+        // V3 outputs distance; Paper works in nearness (inverse distance), like V2's output.
+        if (m.outputsDistance) for (i in raw.indices) raw[i] = 1f / raw[i].coerceAtLeast(1e-3f)
         val h = (CACHE_W * crop.height.toFloat() / crop.width).roundToInt().coerceIn(80, 560)
         return normalizeDepth(raw, INPUT_W, INPUT_H, CACHE_W, h)
     }
@@ -323,7 +431,12 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
 
     private fun trim() {
         val files = cache.listFiles()?.filter { it.extension in setOf("png", "flat") } ?: return
-        files.sortedByDescending { it.lastModified() }.drop(64).forEach { it.delete() }
+        // Keep the most recently used maps, up to about 24 MB (a map is ~20-60 KB, so hundreds of photos).
+        var used = 0L
+        files.sortedByDescending { it.lastModified() }.forEach { f ->
+            used += f.length()
+            if (used > CACHE_BYTES) f.delete()
+        }
     }
 
     private fun buildFarBlur(scene: Scene, map: SpatialMap): Bitmap? {
@@ -343,12 +456,7 @@ class SpatialDepth(private val context: Context, private val scope: CoroutineSco
 
     companion object {
         private const val TAG = "PaperSpatial"
-        private const val REV = "3bcf9458f0491af76e60346ab3cd2d2cd4bbc566"
-        private const val HASH = "f74509422e4a9270a354b249a9193abdd4903354be63701262238a7f4b869611"
-        private const val SIZE = 27_733_680L
-        private const val MODEL_URL = "https://huggingface.co/litert-community/depth-anything-v2-small/resolve/$REV/tflite/depth_anything_v2_small_wi8_afp32.tflite"
-        private const val INPUT_W = 686
-        private const val INPUT_H = 518
+        private const val CACHE_BYTES = 24L * 1024 * 1024
         private const val CACHE_W = 180
         private val MEAN = floatArrayOf(0.485f, 0.456f, 0.406f)
         private val STD = floatArrayOf(0.229f, 0.224f, 0.225f)

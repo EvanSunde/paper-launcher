@@ -1,5 +1,7 @@
 package app.atmos.ui.drawer
 
+import app.atmos.ui.glass.liquidPress
+import app.atmos.ui.glass.liquidDrift
 import app.atmos.ui.common.pressable
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -37,6 +39,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -119,6 +122,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.itemsIndexed
 import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
@@ -134,6 +138,9 @@ import app.atmos.ui.common.glideTarget
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.glass.glass
 import app.atmos.ui.theme.Flex
+import app.atmos.ui.PredictedAction
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.semantics.onLongClick
 import kotlinx.coroutines.launch
 import kotlin.math.exp
 import kotlin.math.roundToInt
@@ -142,9 +149,14 @@ private sealed interface Cell {
     data class Header(val letter: Char) : Cell
     data class App(val app: AppEntry, val prediction: Boolean = false) : Cell
     data class Group(val label: String, val count: Int? = null) : Cell
+    /** A predicted app shortcut, shown under Next up. */
+    data class Action(val action: PredictedAction) : Cell
 }
 
-private fun cellKey(c: Cell): String = when (c) { is Cell.Header -> "h:${c.letter}"; is Cell.App -> (if (c.prediction) "next:" else "app:") + c.app.key; is Cell.Group -> "g:${c.label}" }
+private fun cellKey(c: Cell): String = when (c) {
+    is Cell.Header -> "h:${c.letter}"; is Cell.App -> (if (c.prediction) "next:" else "app:") + c.app.key; is Cell.Group -> "g:${c.label}"
+    is Cell.Action -> "act:" + c.action.suggestion.id
+}
 
 /**
  * The app drawer. It is always composed so it opens instantly, and is moved off-screen while closed so it
@@ -275,7 +287,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                     .clip(shape)
-                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec) { controller.drawerTravelPx }
+                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec, app.atmos.ui.glass.LocalLiquid.current) { controller.drawerTravelPx }
                     .then(if (openForAccessibility) Modifier else Modifier.semantics { hideFromAccessibility() })
                     .testTag("paper-drawer")
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
@@ -329,18 +341,22 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         }
                     }
                     val nextUp = if (settings.drawerShowNextUp && filter == "all") controller.nextUp else emptyList()
+                    val actions = if (settings.actionSuggestions && filter == "all") controller.predictedActions else emptyList()
                     val rightToLeft = LocalLayoutDirection.current == LayoutDirection.Rtl
-                    val entries = remember(cellsShown, nextUp, settings.drawerList, rightToLeft, cols) {
+                    val entries = remember(cellsShown, nextUp, actions, settings.drawerList, rightToLeft, cols) {
                         val predictions = nextUp.take(minOf(3, cols))
-                        if (predictions.isEmpty()) cellsShown else buildList<Cell> {
+                        if (predictions.isEmpty() && actions.isEmpty()) cellsShown else buildList<Cell> {
                             add(Cell.Group("Next up"))
                             // Fill the normal grid from its logical start, with the best of these
                             // cells on the physical right, without reserving any empty columns.
                             val ordered = if (settings.drawerList || rightToLeft) predictions else predictions.asReversed()
                             ordered.forEach { add(Cell.App(it, prediction = true)) }
+                            // Learned actions (app shortcuts) follow the apps, each on its own row.
+                            actions.forEach { add(Cell.Action(it)) }
+                            if (actions.isNotEmpty() && cellsShown.firstOrNull() is Cell.App) add(Cell.Group("All apps"))
                             // Non-alphabetical, uncategorized sorting otherwise lets library
                             // items share the tail of the prediction grid row.
-                            if (cellsShown.firstOrNull() is Cell.App) add(Cell.Group("All apps"))
+                            if (actions.isEmpty() && cellsShown.firstOrNull() is Cell.App) add(Cell.Group("All apps"))
                             addAll(cellsShown)
                         }
                     }
@@ -353,6 +369,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         translationY = (1f - p) * (1f - p) * 64.dp.toPx()
                         alpha = ((p - 0.12f) / 0.45f).coerceIn(0f, 1f)
                     }) {
+                        val cascadeOn = settings.motionScale > 0f
                         val badge = { a: AppEntry -> a.packageName in badges }
                         val isNew = { a: AppEntry -> a.firstInstallTime > newCutoff }
                         if (settings.drawerList) {
@@ -360,11 +377,14 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                                 state = listState, modifier = Modifier.fillMaxSize().nestedScroll(nested).padding(end = if (headers) 30.dp else 0.dp),
                                 contentPadding = PaddingValues(start = 12.dp, end = 6.dp, bottom = 32.dp),
                             ) {
-                                items(entries, key = ::cellKey, contentType = { it::class }) { c ->
+                                itemsIndexed(entries, key = { _, c -> cellKey(c) }, contentType = { _, c -> c::class }) { i, c ->
+                                    Box(Modifier.cascade(cascadeOn, drawerProgress) { i - listState.firstVisibleItemIndex }.liquidDrift(0.2f)) {
                                     when (c) {
                                         is Cell.Header -> SectionHeader(c.letter)
                                         is Cell.Group -> GroupHeader(c.label, c.count)
                                         is Cell.App -> DrawerRow(controller, c.app, badge(c.app), isNew(c.app), prediction = c.prediction)
+                                        is Cell.Action -> ActionRow(controller, c.action)
+                                    }
                                     }
                                 }
                             }
@@ -375,12 +395,16 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                                 modifier = Modifier.fillMaxSize().nestedScroll(nested).padding(end = if (headers) 30.dp else 0.dp),
                                 contentPadding = PaddingValues(start = 10.dp, end = 10.dp, bottom = 32.dp),
                             ) {
-                                items(entries, key = ::cellKey,
-                                    span = { c -> if (c is Cell.App) GridItemSpan(1) else GridItemSpan(maxLineSpan) }, contentType = { c -> c::class }) { c ->
+                                itemsIndexed(entries, key = { _, c -> cellKey(c) },
+                                    span = { _, c -> if (c is Cell.App) GridItemSpan(1) else GridItemSpan(maxLineSpan) }, contentType = { _, c -> c::class }) { i, c ->
+                                    // Columns float at slightly different depths, so a fling makes the grid sway like water.
+                                    Box(Modifier.cascade(cascadeOn, drawerProgress) { (i - gridState.firstVisibleItemIndex) / cols }.liquidDrift(0.18f + 0.07f * (i % cols))) {
                                     when (c) {
                                         is Cell.Header -> SectionHeader(c.letter)
                                         is Cell.Group -> GroupHeader(c.label, c.count)
                                         is Cell.App -> DrawerApp(controller, c.app, settings.drawerLabels, badge(c.app), isNew(c.app), prediction = c.prediction, iconSize = gridIcon)
+                                        is Cell.Action -> ActionRow(controller, c.action)
+                                    }
                                     }
                                 }
                             }
@@ -416,10 +440,15 @@ private fun DrawerApp(controller: LauncherController, app: AppEntry, labels: Boo
                 .align(Alignment.TopCenter)
                 .fillMaxWidth()
                 .padding(vertical = LocalSettings.current.drawerSpacing.tilePadding.dp, horizontal = 3.dp)
-                .graphicsLayer { val s = 1f - 0.08f * press.value; scaleX = s; scaleY = s }
+                .graphicsLayer {
+                    // Gel: pressed, the icon squashes into the glass; let go, it overshoots and wobbles.
+                    val p = press.value
+                    scaleX = 1f - 0.055f * p; scaleY = 1f - 0.10f * p
+                    transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 0.62f)
+                }
                 .glideTarget(
                     key = app.key, menu = controller.menu,
-                    onPress = { down -> scope.launch { if (down) press.animateTo(1f, Springs.Snappy.spec(motion)) else press.animateTo(0f, androidx.compose.animation.core.spring(0.45f, 520f)) } },
+                    onPress = { down -> scope.launch { if (down) press.animateTo(1f, Springs.Snappy.spec(motion)) else press.animateTo(0f, androidx.compose.animation.core.spring(0.3f, 420f)) } },
                     onTap = { b -> controller.launch(app, b, fromPrediction = prediction) },
                     onLongPress = { b -> controller.appMenu(app, b) },
                 ),
@@ -481,6 +510,44 @@ private fun DrawerRow(controller: LauncherController, app: AppEntry, badge: Bool
     }
 }
 
+/** A learned action under Next up: the app's icon, the shortcut, and why it is suggested now. */
+@Composable
+private fun ActionRow(controller: LauncherController, action: PredictedAction) {
+    val palette = LocalPalette.current
+    val bounds = remember { arrayOfNulls<Rect>(1) }
+    val private = LocalSettings.current.glancePrivate
+    Row(
+        Modifier
+            .padding(horizontal = 6.dp, vertical = 3.dp)
+            .fillMaxWidth()
+            .testTag("drawer-action-${action.suggestion.shortcutId}")
+            .clip(RoundedCornerShape(16.dp))
+            .background(palette.onGlass.copy(alpha = 0.065f))
+            .onGloballyPositioned { bounds[0] = it.boundsInRoot() }
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                onClick { controller.runPredictedAction(action, bounds[0]); true }
+                onLongClick(label = "Options") { bounds[0]?.let { controller.actionMenu(action, it) }; true }
+            }
+            .pointerInput(action) {
+                detectTapGestures(
+                    onTap = { controller.runPredictedAction(action, bounds[0]) },
+                    onLongPress = { bounds[0]?.let { controller.actionMenu(action, it) } },
+                )
+            }
+            .padding(horizontal = 12.dp, vertical = 9.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        AppIconView(action.app, 26.dp, glassAmount = 0f)
+        Spacer(Modifier.width(12.dp))
+        Column(Modifier.weight(1f)) {
+            Text(if (private) action.app.label else action.suggestion.label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 14.5.sp, color = palette.onGlass), maxLines = 1, overflow = TextOverflow.Ellipsis)
+            Text("${action.app.label} · ${action.suggestion.reason}", style = TextStyle(fontFamily = Flex.ui, fontSize = 12.sp, color = palette.onGlassMuted), maxLines = 1, overflow = TextOverflow.Ellipsis)
+        }
+        Image(Glyphs.Shortcut, null, Modifier.size(16.dp), colorFilter = ColorFilter.tint(palette.onGlassMuted))
+    }
+}
+
 /** "All", "Most used", "New", the categories this phone has, and "Work"; plus the view options. */
 private fun drawerFilters(apps: List<AppEntry>, counts: Map<String, Float>, now: Long): List<Pair<String, String>> = buildList {
     add("all" to "All")
@@ -528,6 +595,7 @@ private fun Modifier.drawerVeil(
     reactive: Boolean,
     progress: () -> Float,
     spec: app.atmos.ui.glass.GlassSpec = app.atmos.ui.glass.GlassSpec(),
+    field: app.atmos.ui.glass.LiquidField? = null,
     travel: () -> Float,
 ): Modifier = drawWithCache {
     fun surface(c: Color) = c.copy(alpha = when {
@@ -561,7 +629,7 @@ private fun Modifier.drawerVeil(
         if (backdrop != null && reactive && behind != null) {
             val p = progress().coerceIn(0f, 1f)
             val amount = app.atmos.ui.glass.autoTint(spec, appearance.palette.isLight, tintLuma, behind, 1.15f)
-            if (drawFrost(backdrop, spec, 0f, (1f - p) * travel(), radius, 0f, tintColor, amount, appearance.palette.isLight)) {
+            if (drawFrost(backdrop, spec, 0f, (1f - p) * travel(), radius, 0f, tintColor, amount, appearance.palette.isLight, field = field)) {
                 drawContent()
                 return@onDrawWithContent
             }
@@ -711,6 +779,7 @@ private fun SearchBar(controller: LauncherController, focus: FocusRequester, app
     val shape = RoundedCornerShape(18.dp)
     Row(
         Modifier.padding(start = 18.dp, end = 18.dp, top = 3.dp, bottom = 10.dp)
+            .liquidPress(swell = 0.5f, stretch = 0.5f)
             .fillMaxWidth().heightIn(min = 52.dp).clip(shape)
             .background(palette.onGlass.copy(alpha = if (focused) 0.10f else 0.07f))
             .border(1.dp, (if (focused) palette.accent else palette.onGlass).copy(alpha = if (focused) 0.46f else 0.13f), shape)
@@ -811,13 +880,13 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
         }
         if (shortcutHits.isNotEmpty()) items(shortcutHits, key = { it.second.id + it.first.key }) { (owner, sc) ->
             ResultCard(Glyphs.Shortcut, sc.shortLabel?.toString() ?: "Shortcut", owner.label) {
-                appGraph.apps.startShortcut(sc, null); controller.haptics.confirm()
+                controller.startShortcut(owner, sc, null)
             }
         }
         items(results.filterIsInstance<SearchResult.SettingsPage>()) { s -> ResultCard(Glyphs.Gear, s.title, "Settings") { perform(ctx, controller, s) } }
         if (canAsk) {
             item {
-                ResultCard(Glyphs.Sparkle, askReply ?: "Ask Atmos", if (askReply == null) "\u201c${controller.query.trim()}\u201d" else "Tap to ask again", tag = "drawer-ask") {
+                ResultCard(Glyphs.Sparkle, askReply ?: "Ask Paper", if (askReply == null) "\u201c${controller.query.trim()}\u201d" else "Tap to ask again", tag = "drawer-ask") {
                     val q = controller.query
                     askReply = "Thinking\u2026"
                     controller.haptics.tick()
@@ -940,4 +1009,18 @@ private fun AlphabetScrubber(letters: List<Char>, modifier: Modifier, onLetter: 
             }
         }
     }
+}
+
+/**
+ * Rows arrive one after another as the drawer opens: each visible row trails the one above by a beat,
+ * so the grid pours in like a liquid instead of landing as a slab. Read in the draw phase only.
+ */
+private fun Modifier.cascade(on: Boolean, progress: () -> Float, row: () -> Int): Modifier = if (!on) this else graphicsLayer {
+    val p = progress()
+    if (p >= 0.999f) return@graphicsLayer
+    val r = row().coerceIn(0, 8)
+    val t = ((p - 0.15f - 0.055f * r) / 0.5f).coerceIn(0f, 1f)
+    val e = 1f - (1f - t) * (1f - t) * (1f - t)
+    translationY = (1f - e) * (14f + 9f * r) * density
+    alpha = 0.35f + 0.65f * e
 }

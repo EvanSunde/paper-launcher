@@ -1,5 +1,8 @@
 package app.atmos
 
+import androidx.compose.ui.test.hasAnyAncestor
+import androidx.compose.ui.test.hasTestTag
+import androidx.compose.ui.test.hasText
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -24,8 +27,9 @@ class SettingsNavigationTest {
     @Test fun searchOpensDrawerIconBaseAndDoesNotChangeDock() {
         compose.onNodeWithText("Find a setting").performTextInput("frosted drawer")
         compose.onNodeWithText("Drawer icon glass").performClick()
-        compose.onNodeWithText("Drawer icon base").performScrollTo().performClick()
-        compose.onNodeWithText("     None").performClick()
+        compose.onNodeWithText("Drawer icon base").performScrollTo()
+        // Icon bases are a segmented choice now: pick None inside the drawer's group only.
+        compose.onNode(hasText("None") and hasAnyAncestor(hasTestTag("choice:Drawer icon base"))).performScrollTo().performClick()
         val settings = compose.activity.atmos.settings.settings.value
         assertEquals(IconBaseStyle.None, settings.drawerIconBaseStyle)
         assertNull(settings.dockIconBaseStyle)

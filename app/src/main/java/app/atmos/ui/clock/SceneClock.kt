@@ -124,12 +124,16 @@ fun SceneClock(
     active: () -> Boolean = { true },
     perspectiveStrength: Float = 0.70f,
     perspectiveSurface: app.atmos.ui.home.SpatialClockSurface? = null,
+    /** A composed style for this wallpaper; null draws the fixed face. */
+    style: ClockStyle? = null,
+    /** Changed digits slide and soften into the next minute (also needs launcher motion). */
+    digitMotion: Boolean = true,
 ) {
     val ctx = LocalContext.current
     val density = LocalDensity.current
     val partBoost = if (part != ClockPart.Both && mode == ClockMode.Balanced) 1.25f else 1f
-    val sizePx = with(density) { (face.sizeSp(mode) * scale * partBoost).sp.toPx() }
-    val spec = face.font(mode)
+    val sizePx = with(density) { (face.sizeSp(mode) * (style?.size ?: 1f) * scale * partBoost).sp.toPx() }
+    val spec = style?.font() ?: face.font(mode)
 
     // The atlas for this face and size: built off the main thread. Meanwhile the previous one is drawn
     // scaled to the new size, so resizing is continuous instead of jumping when each atlas arrives.
@@ -148,18 +152,25 @@ fun SceneClock(
     val cal = Calendar.getInstance().apply { timeInMillis = now }
     val hh = cal.get(Calendar.HOUR_OF_DAY).let { if (is24) "%02d".format(it) else ((it + 11) % 12 + 1).toString() }
     val mm = "%02d".format(cal.get(Calendar.MINUTE))
-    val stacked = part == ClockPart.Both && face.stacked(mode)
+    val stacked = part == ClockPart.Both && (style?.stacked ?: face.stacked(mode))
     val text = when (part) { ClockPart.Hours -> hh; ClockPart.Minutes -> mm; ClockPart.Both -> if (stacked) "$hh\n$mm" else "$hh:$mm" }
 
-    // Roll / flip: when the text changes, changed characters animate from the previous text.
+    // Digit motion: when the minute turns, each changed digit (rightmost first, slightly staggered)
+    // slides up and softens away while the next one rises in and sharpens. Only on a change; with
+    // motion off it is instant. [roll] is linear time; each slot eases its own window of it.
     var shown by remember { mutableStateOf(text) }
     var previous by remember { mutableStateOf(text) }
     val roll = remember { Animatable(1f) }
+    val motionScale = LocalMotionScale.current
+    val animateDigits by androidx.compose.runtime.rememberUpdatedState(digitMotion && motionScale > 0f)
+    val digitMillis by androidx.compose.runtime.rememberUpdatedState(
+        ((if (face == ClockFace.Board) 900f else 700f) / motionScale.coerceAtLeast(0.05f)).toInt().coerceIn(160, 2400))
     LaunchedEffect(text) {
         if (text != shown) {
             previous = shown; shown = text
+            if (!animateDigits) { roll.snapTo(1f); return@LaunchedEffect }
             roll.snapTo(0f)
-            roll.animateTo(1f, spring(dampingRatio = 0.86f, stiffness = if (face == ClockFace.Board) 160f else 240f))
+            roll.animateTo(1f, androidx.compose.animation.core.tween(digitMillis, easing = androidx.compose.animation.core.LinearEasing))
         }
     }
 
@@ -208,7 +219,8 @@ fun SceneClock(
         }
     }
 
-    val geo = remember(atlas, shown, face, align) { geometry(atlas, shown, face, align) }
+    val geo = remember(atlas, shown, face, align, style?.tracking) { geometry(atlas, shown, face, align, style?.tracking) }
+    val look = remember(style) { style?.let(::lookOf) ?: Look.NONE }
     val k = kSize * (maxWidth / (geo.width * kSize).coerceAtLeast(1f)).coerceAtMost(1f)
     val pos = remember { WindowPos() }
     val glassRefraction = glassLook.refractionAmount.coerceIn(0f, 1f)
@@ -237,10 +249,25 @@ fun SceneClock(
             .onGloballyPositioned { val p = it.positionInWindow(); pos.x = p.x; pos.y = p.y },
     ) {
         val r = reveal()
+        val native = drawContext.canvas.nativeCanvas
+        val skew = style?.appliedSkew ?: 0f
+        val rotation = style?.appliedRotation ?: 0f
+        val opacity = style?.opacity?.coerceIn(0.35f, 1f) ?: 1f
+        val restoreTo = native.save()
+        if (skew != 0f || rotation != 0f) {
+            // Perspective that follows the photo's lines, about the clock's centre.
+            native.translate(size.width / 2f, size.height / 2f)
+            native.rotate(rotation)
+            native.skew(skew, 0f)
+            native.translate(-size.width / 2f, -size.height / 2f)
+        }
+        if (opacity < 0.99f) native.saveLayerAlpha(-size.width * 0.5f, -size.height * 0.6f, size.width * 1.5f, size.height * 1.6f,
+            (opacity * 255).roundToInt())
+        val rollNow = roll.value
         if (halo > 0.02f && face != ClockFace.Window && face != ClockFace.Lane) {
             // Readability: a soft glow in the opposite tone, as wide as the background needs.
             val hc = if (ink.isLight) Color.White else Color.Black
-            val dd = DrawCtx(this, atlas, geo, previous, roll.value, stacked)
+            val dd = DrawCtx(this, atlas, geo, previous, shown, rollNow, stacked, look)
             if (k != 1f) drawContext.transform.scale(k, k, Offset.Zero)
             val spread = atlas.size * 0.025f
             val haloK = if (face == ClockFace.Glass) 0.6f else 1f
@@ -252,7 +279,7 @@ fun SceneClock(
             if (k != 1f) drawContext.transform.scale(1f / k, 1f / k, Offset.Zero)
         }
         val prev = previous
-        val d = DrawCtx(this, atlas, geo, prev, roll.value, stacked)
+        val d = DrawCtx(this, atlas, geo, prev, shown, rollNow, stacked, look)
         if (k != 1f) drawContext.transform.scale(k, k, Offset.Zero)
         when (face) {
             ClockFace.Poster -> drawPoster(d, ink, mode)
@@ -273,12 +300,29 @@ fun SceneClock(
             ClockFace.Outline -> drawOutline(d, ink)
             ClockFace.Window -> drawWindow(d, ink, stage, pos, k)
         }
+        native.restoreToCount(restoreTo)
     }
+}
+
+/**
+ * The style values the faces read while drawing. [NONE] reproduces the fixed faces exactly.
+ * [shadowX]/[shadowY] are the shadow's offset as a fraction of the type size.
+ */
+private class Look(val styled: Boolean, val shadowX: Float, val shadowY: Float, val shadow: Float, val gradient: Float, val keyline: Float) {
+    companion object { val NONE = Look(false, 0f, 0.025f, 0.5f, 0.5f, 0f) }
+}
+
+private fun lookOf(style: ClockStyle): Look {
+    val reach = 0.012f + 0.03f * style.shadow.coerceIn(0f, 1f)
+    return Look(true, kotlin.math.cos(style.shadowAngle) * reach, sin(style.shadowAngle) * reach,
+        style.shadow.coerceIn(0f, 1f), style.gradient.coerceIn(0f, 1f),
+        // Heavier outlines on a solid face read as a fine keyline around the paint.
+        ((style.outline - 0.022f) * 14f).coerceIn(0f, 0.55f))
 }
 
 // ---------------------------------------------------------------------------------------------- layout
 
-private fun geometry(a: DigitAtlas, text: String, face: ClockFace, align: Float): Geometry {
+private fun geometry(a: DigitAtlas, text: String, face: ClockFace, align: Float, trackingOverride: Float? = null): Geometry {
     val lines = text.split('\n')
     val slots = ArrayList<Slot>()
     if (face == ClockFace.Board) {
@@ -299,7 +343,8 @@ private fun geometry(a: DigitAtlas, text: String, face: ClockFace, align: Float)
         }
         return Geometry(slots, maxW, lines.size * th + (lines.size - 1) * lineGap)
     }
-    val tracking = when (face) { ClockFace.Poster, ClockFace.Monolith, ClockFace.Lane -> -0.012f * a.size; ClockFace.Neon, ClockFace.Outline -> 0.01f * a.size; else -> 0f }
+    val tracking = trackingOverride?.let { it * a.size }
+        ?: when (face) { ClockFace.Poster, ClockFace.Monolith, ClockFace.Lane -> -0.012f * a.size; ClockFace.Neon, ClockFace.Outline -> 0.01f * a.size; else -> 0f }
     val gap = a.capHeight * (if (face == ClockFace.Monolith) 0.16f else 0.10f)
     val widths = lines.map { line -> line.sumOf { a.advance(it).toDouble() }.toFloat() + tracking * (line.length - 1) }
     val total = widths.maxOrNull() ?: 0f
@@ -317,17 +362,59 @@ private fun geometry(a: DigitAtlas, text: String, face: ClockFace, align: Float)
 
 // ---------------------------------------------------------------------------------------------- drawing kit
 
-private class DrawCtx(val s: DrawScope, val a: DigitAtlas, val g: Geometry, val prev: String, val roll: Float, val stacked: Boolean) {
-    private val prevChars = prev.replace("\n", "")
+private class DrawCtx(
+    val s: DrawScope, val a: DigitAtlas, val g: Geometry, val prev: String, text: String, val roll: Float, val stacked: Boolean,
+    val look: Look = Look.NONE,
+) {
+    /** The character each slot showed before, lined up from the right of its line (9:59 → 10:00 keeps the minutes aligned). */
+    private val old = arrayOfNulls<Char>(g.slots.size)
+    private val start = FloatArray(g.slots.size)
+    private val span: Float
 
-    /** Calls [draw] for every visible character, including the outgoing one while a digit rolls. */
+    /** While drawing a digit in motion: 0 = sharp, 1 = fully softened. Read by [glyph]. */
+    var fading = 0f
+
+    init {
+        val before = prev.split('\n')
+        var i = 0
+        text.split('\n').forEachIndexed { li, line ->
+            val p = before.getOrNull(li).orEmpty()
+            line.forEachIndexed { ci, c ->
+                // The board has no slot for the colon.
+                if (i < g.slots.size && g.slots[i].ch == c) { old[i] = p.getOrNull(p.length - line.length + ci); i++ }
+            }
+        }
+        var rank = 0
+        for (k in g.slots.indices.reversed()) {
+            val o = old[k]
+            if (o != null && o != g.slots[k].ch) { start[k] = rank * STAGGER; rank++ }
+        }
+        span = 1f - (rank - 1).coerceAtLeast(0) * STAGGER
+    }
+
+    /** The digit in slot [k] before the change, or null when it did not change. */
+    fun before(k: Int): Char? = old[k]?.takeIf { it != g.slots[k].ch }
+
+    /** Eased progress of slot [k]'s change, 0..1. */
+    fun progress(k: Int): Float {
+        if (roll >= 1f) return 1f
+        val t = ((roll - start[k]) / span).coerceIn(0f, 1f)
+        val u = 1f - t
+        return 1f - u * u * u
+    }
+
+    /** Calls [draw] for every visible character, including the outgoing one while a digit changes. */
     inline fun each(draw: (ch: Char, x: Float, base: Float, alpha: Float, dy: Float, slot: Slot) -> Unit) {
         val dist = a.capHeight * 0.6f
-        g.slots.forEach { sl ->
-            val old = prevChars.getOrNull(sl.index)
-            if (roll < 1f && old != null && old != sl.ch) {
-                draw(old, sl.x, sl.base, 1f - roll, -roll * dist, sl)
-                draw(sl.ch, sl.x, sl.base, roll, (1f - roll) * dist, sl)
+        g.slots.forEachIndexed { k, sl ->
+            val was = before(k)
+            val p = if (was != null) progress(k) else 1f
+            if (was != null && p < 1f) {
+                fading = p
+                draw(was, sl.x, sl.base, 1f - p, -p * dist, sl)
+                fading = 1f - p
+                draw(sl.ch, sl.x, sl.base, p, (1f - p) * dist, sl)
+                fading = 0f
             } else draw(sl.ch, sl.x, sl.base, 1f, 0f, sl)
         }
     }
@@ -335,11 +422,21 @@ private class DrawCtx(val s: DrawScope, val a: DigitAtlas, val g: Geometry, val 
     fun glyph(map: Map<Char, Glyph>, ch: Char, x: Float, base: Float, color: Color, alpha: Float = 1f, dx: Float = 0f, dy: Float = 0f, blend: BlendMode = BlendMode.SrcOver) {
         val gl = map[ch] ?: return
         if (alpha <= 0.003f) return
-        s.drawImage(
+        // A digit in motion trades its sharp mask for the soft one: a cheap blur-fade.
+        val soften = if (map !== a.soft) fading else 0f
+        if (soften < 0.98f) s.drawImage(
             gl.image, IntOffset.Zero, IntSize(gl.image.width, gl.image.height),
             IntOffset((x + gl.dx + dx).roundToInt(), (base + gl.dy + dy).roundToInt()), IntSize(gl.w, gl.h),
-            alpha = alpha.coerceIn(0f, 1f), colorFilter = ColorFilter.tint(color), blendMode = blend, filterQuality = FilterQuality.Low,
+            alpha = (alpha * (1f - 0.85f * soften)).coerceIn(0f, 1f), colorFilter = ColorFilter.tint(color), blendMode = blend, filterQuality = FilterQuality.Low,
         )
+        if (soften > 0.02f) {
+            val sg = a.soft[ch] ?: return
+            s.drawImage(
+                sg.image, IntOffset.Zero, IntSize(sg.image.width, sg.image.height),
+                IntOffset((x + sg.dx + dx).roundToInt(), (base + sg.dy + dy).roundToInt()), IntSize(sg.w, sg.h),
+                alpha = (alpha * 0.9f * soften).coerceIn(0f, 1f), colorFilter = ColorFilter.tint(color), blendMode = blend, filterQuality = FilterQuality.Low,
+            )
+        }
     }
 
     /** All characters in one call: [map] masks tinted [color], shifted by (dx, dy). */
@@ -357,18 +454,25 @@ private class DrawCtx(val s: DrawScope, val a: DigitAtlas, val g: Geometry, val 
     }
 }
 
+/** Share of the digit-motion time by which each further changed digit starts later. */
+private const val STAGGER = 0.14f
+
 private fun darker(c: Color, f: Float) = lerp(c, Color.Black, f)
 private fun lighter(c: Color, f: Float) = lerp(c, Color.White, f)
 
 // ---------------------------------------------------------------------------------------------- faces
 
 private fun drawPoster(d: DrawCtx, ink: AtmosPalette, mode: ClockMode) = with(d) {
+    val gk = look.gradient / 0.5f
+    fun mix(to: Color, f: Float) = lerp(ink.onWallpaper, to, (f * gk).coerceIn(0f, 1f))
     val (top, bottom) = when (mode) {
-        ClockMode.Expressive -> lerp(ink.onWallpaper, ink.accent, 0.38f) to lerp(ink.onWallpaper, ink.accentAlt, 0.62f)
-        ClockMode.Balanced -> lerp(ink.onWallpaper, ink.accent, 0.35f) to lerp(ink.onWallpaper, ink.accent, 0.6f)
-        ClockMode.Subtle -> ink.onWallpaper to lerp(ink.onWallpaper, ink.accent, 0.25f)
+        ClockMode.Expressive -> mix(ink.accent, 0.38f) to mix(ink.accentAlt, 0.62f)
+        ClockMode.Balanced -> mix(ink.accent, 0.35f) to mix(ink.accent, 0.6f)
+        ClockMode.Subtle -> ink.onWallpaper to mix(ink.accent, 0.25f)
     }
-    all(a.soft, if (ink.isLight) Color.White else Color.Black, alpha = if (ink.isLight) 0.45f else 0.32f, dy = a.size * 0.025f)
+    val shade = if (ink.isLight) Color.White else Color.Black
+    all(a.soft, shade, alpha = (if (ink.isLight) 0.45f else 0.32f) * look.shadow / 0.5f, dx = a.size * look.shadowX, dy = a.size * look.shadowY)
+    if (look.keyline > 0f) all(a.line, shade, alpha = look.keyline)
     layer {
         all(a.fill, Color.White)
         val middle = lerp(top, bottom, 0.28f)
@@ -405,7 +509,8 @@ private fun drawMonolith(d: DrawCtx, ink: AtmosPalette, tilt: Offset, r: Float, 
 private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float, photoFilter: ColorFilter?, contrast: Float, finish: Float = 0.25f) = with(d) {
     val darkInk = ink.isLight
     val edgeInk = if (darkInk) Color.Black else Color.White
-    all(a.soft, if (darkInk) Color.White else Color.Black, alpha = 0.32f * contrast, dy = a.size * 0.018f)
+    all(a.soft, if (darkInk) Color.White else Color.Black, alpha = 0.32f * contrast * (if (look.styled) look.shadow / 0.5f else 1f),
+        dx = if (look.styled) a.size * look.shadowX * 0.7f else 0f, dy = if (look.styled) a.size * look.shadowY * 0.7f else a.size * 0.018f)
     layer {
         all(a.fill, Color.White)
         val scene = stage?.sceneImage
@@ -696,15 +801,14 @@ private fun drawBoard(d: DrawCtx, ink: AtmosPalette, r: Float) = with(d) {
     val tileTop = lerp(Color(0xFF26262B), ink.accent, 0.10f)
     val tileBottom = lerp(Color(0xFF151518), ink.accent, 0.06f)
     val digit = Color(0xFFF4EFE6)
-    val prevChars = prev.replace("\n", "").replace(":", "")
-    g.slots.forEach { sl ->
-        val t = sl.tile ?: return@forEach
+    g.slots.forEachIndexed { k, sl ->
+        val t = sl.tile ?: return@forEachIndexed
         val radius = CornerRadius(t.width * 0.12f)
         s.drawRoundRect(Color.Black.copy(alpha = 0.32f), Offset(t.left, t.top + t.height * 0.05f), t.size, radius)
         s.drawRoundRect(Brush.verticalGradient(listOf(tileTop, tileBottom), t.top, t.bottom), t.topLeft, t.size, radius)
         val stagger = ((r - sl.index * 0.06f) / 0.45f).coerceIn(0f, 1f)
-        var old: Char? = prevChars.getOrNull(sl.index)
-        var f = if (old != null && old != sl.ch) roll else 1f
+        var old: Char? = before(k)
+        var f = if (old != null) progress(k) else 1f
         if (stagger < 1f) { old = ' '; f = stagger }
         val split = t.top + t.height / 2f
         // Static halves: new digit on top, old on the bottom until the flap lands.
@@ -744,7 +848,9 @@ private fun drawNeon(d: DrawCtx, ink: AtmosPalette, r: Float) = with(d) {
 }
 
 private fun drawOutline(d: DrawCtx, ink: AtmosPalette) = with(d) {
-    all(a.soft, if (ink.isLight) Color.White else Color.Black, alpha = 0.18f)
+    if (look.styled) all(a.soft, if (ink.isLight) Color.White else Color.Black, alpha = 0.12f + 0.2f * look.shadow,
+        dx = a.size * look.shadowX * 0.6f, dy = a.size * look.shadowY * 0.6f)
+    else all(a.soft, if (ink.isLight) Color.White else Color.Black, alpha = 0.18f)
     all(a.line, ink.onWallpaper)
 }
 

@@ -84,7 +84,7 @@ fun WidgetPicker(controller: LauncherController) {
                 .navigationBarsPadding().padding(horizontal = 18.dp, vertical = 14.dp),
         ) {
             Big("Add a widget", 22.sp)
-            Body("Widgets take the wallpaper's colors. Add several to one stack and Atmos shows the one you use at each hour.", muted = true, lines = 3, size = 13.sp)
+            Body("Widgets take the wallpaper's colors. Add several to one stack and Paper shows the one you use at each hour.", muted = true, lines = 3, size = 13.sp)
             Spacer(Modifier.height(10.dp))
             // Grouped by app; each preview keeps the widget's own shape, at the width it will really have.
             val groups = remember(providers) { providers.groupBy { it.provider.packageName }.entries.toList() }

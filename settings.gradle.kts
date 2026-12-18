@@ -14,5 +14,5 @@ dependencyResolutionManagement {
         mavenCentral()
     }
 }
-rootProject.name = "Atmos"
+rootProject.name = "Paper Launcher"
 include(":app")

@@ -1,8 +1,12 @@
 package app.atmos.data
 
-/** Overrides the symbol in Line mode only. Original icon artwork is never recolored. */
+/**
+ * How symbols are coloured. Auto/Wallpaper/White/Black override the symbol in Line mode only (original
+ * artwork is never recoloured by them). Duotone and Luminous are explicit looks: Duotone paints the
+ * symbol, or a full-colour icon, in two tones from the wallpaper; Luminous makes it a light source.
+ */
 enum class IconInkStyle {
-    Auto, Wallpaper, White, Black;
+    Auto, Wallpaper, White, Black, Duotone, Luminous;
 
     internal val isFixed: Boolean get() = this == White || this == Black
 

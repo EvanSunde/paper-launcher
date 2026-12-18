@@ -1,8 +1,8 @@
 <resources>
-    <string name="app_name">Paper Preview</string>
-    <string name="settings_title">Paper Preview</string>
-    <string name="wallpaper_name">Paper Preview</string>
-    <string name="wallpaper_description">Your photo playlists, with colors and depth shared with the Atmos launcher.</string>
-    <string name="a11y_description">Lets Atmos run system actions you map to Home gestures: lock screen, recent apps and screenshot. It reads nothing on screen.</string>
-    <string name="preview_gestures_title">Paper Preview gestures</string>
+    <string name="app_name">Paper Launcher</string>
+    <string name="settings_title">@string/app_name</string>
+    <string name="wallpaper_name">@string/app_name</string>
+    <string name="wallpaper_description">Photo playlists with colors and depth shared with Paper Launcher.</string>
+    <string name="a11y_description">Lets Paper Launcher lock the screen, open recent apps and take screenshots using your Home gestures. It does not read screen content.</string>
+    <string name="preview_gestures_title">Paper Launcher gestures</string>
 </resources>

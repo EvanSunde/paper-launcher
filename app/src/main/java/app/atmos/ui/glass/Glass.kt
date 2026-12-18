@@ -131,7 +131,8 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
                     frostTint = t.copy(alpha = 1f)
                     frostAmount = autoTint(spec, palette.isLight, tl, FrostProgram.behind(backdrop, originX, originY, size.width, size.height), emphasis * boost)
                 }
-                if (drawFrost(backdrop, spec, originX, originY, radii.first, radii.second, frostTint, frostAmount, palette.isLight)) {
+                if (drawFrost(backdrop, spec, originX, originY, radii.first, radii.second, frostTint, frostAmount, palette.isLight,
+                        field = currentValueOf(LocalLiquid))) {
                     drawContent()
                     return
                 }

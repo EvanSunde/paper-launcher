@@ -39,6 +39,9 @@ import app.atmos.data.ContextSnapshot
 import app.atmos.data.Mood
 import app.atmos.data.Moods
 import app.atmos.data.StatusChip
+import app.atmos.data.GlanceAction
+import app.atmos.data.GlanceActionKind
+import app.atmos.data.GlanceState
 import app.atmos.wallpaper.SceneProfile
 import app.atmos.station.CalendarSource
 import app.atmos.station.Event
@@ -95,7 +98,7 @@ class LauncherController(private val activity: ComponentActivity) {
         private set
     /** Full-screen wallpaper preview while gliding through the wallpaper filmstrip. */
     var previewImage by mutableStateOf<ImageBitmap?>(null)
-    /** True while the Atmos live wallpaper is the system wallpaper: glass, depth and playlists depend on it. */
+    /** True while the Paper Launcher live wallpaper is the system wallpaper: glass, depth and playlists depend on it. */
     var wallpaperActive by mutableStateOf(false)
         private set
     @androidx.annotation.VisibleForTesting
@@ -148,6 +151,7 @@ class LauncherController(private val activity: ComponentActivity) {
     private var dragOnDrawer = false
 
     fun onDragStart(x: Float = 0f, fromDrawer: Boolean = drawerProgress > 0f) {
+        collapseGlance()
         settleJob?.cancel()
         drawerStretch = 0f
         downDrag = 0f; shadeOpened = false; crossedHalf = drawerProgress >= 0.5f
@@ -240,7 +244,7 @@ class LauncherController(private val activity: ComponentActivity) {
 
     // ---- Station physics (horizontal) ----------------------------------------------------------
 
-    fun onHDragStart() { stationJob?.cancel() }
+    fun onHDragStart() { stationJob?.cancel(); collapseGlance() }
 
     /** [dx]: positive = finger moving right. */
     fun onHDrag(dx: Float) {
@@ -409,9 +413,9 @@ class LauncherController(private val activity: ComponentActivity) {
             items += MenuItem(title.ifEmpty { entry.label }, Glyphs.Bell, subtitle = text.ifEmpty { null }) { app.notifications.open(key, entry.packageName) }
         }
         repo.shortcuts(entry).take(4).forEach { sc ->
-            items += MenuItem(sc.shortLabel?.toString() ?: "Shortcut", Glyphs.Shortcut) { repo.startShortcut(sc, anchor.toAndroid()) }
+            items += MenuItem(sc.shortLabel?.toString() ?: "Shortcut", Glyphs.Shortcut) { startShortcut(entry, sc, anchor) }
         }
-        items += MenuItem("Atmos options", Glyphs.Sparkle, children = { launcherOptions(entry) })
+        items += MenuItem("Paper options", Glyphs.Sparkle, children = { launcherOptions(entry) })
         val quick = buildList {
             add(MenuItem("App info", Glyphs.Info) { repo.openAppInfo(entry, anchor.toAndroid()) })
             add(MenuItem("Share", Glyphs.Share) {
@@ -455,7 +459,35 @@ class LauncherController(private val activity: ComponentActivity) {
             it.manualScale = t.manualScale || kotlin.math.abs(t.scale - 1f) > 0.01f
             it.splitHoursLayer = t.splitHoursLayer
             it.splitMinutesLayer = t.splitMinutesLayer
+            it.styleIndex = setup.styleIndex
+            it.useLock = setup.locked
+            it.lockDraft = setup.locked
+            it.markPose()
         }
+    }
+
+    /** Which generated clock each wallpaper shows this session: (wallpaper id, step). Regenerate advances it. */
+    var clockStyleIndex by mutableStateOf<Pair<String, Int>?>(null)
+
+    /** A lock chosen in Clock Studio, captured once the finished clock has been planned (wallpaper id). */
+    var clockLockPending by mutableStateOf<String?>(null)
+
+    /**
+     * The next distinct, still-good composed clock for this wallpaper (wrapping round to the first).
+     * In Clock Studio it previews; on Home it applies at once. A locked clock stays as it is.
+     */
+    fun regenerateClock() {
+        clockEdit?.let { e ->
+            e.useLock = false
+            e.styleIndex++
+            haptics.tick()
+            return
+        }
+        if (!wallpaperActive) return
+        val id = app.wallpapers.scene.value?.profile?.id ?: return
+        if (app.clockTweaks.isLocked(id)) return
+        val step = clockStyleIndex?.takeIf { it.first == id }?.second ?: 0
+        clockStyleIndex = id to step + 1
     }
 
     fun resetClockEdit() {
@@ -479,6 +511,14 @@ class LauncherController(private val activity: ComponentActivity) {
         val face = if (e.inheritFace) null else e.face?.name ?: AUTOMATIC_CLOCK_FACE
         settings.update { it.copy(clockMode = e.mode, clockFace = if (e.allWallpapers && face != null) face else it.clockFace) }
         if (e.resetRequested) app.clockTweaks.reset(setup.profile)
+        setup.profile?.let { profile ->
+            clockStyleIndex = profile.id to e.styleIndex
+            when {
+                !e.lockDraft -> app.clockTweaks.setLock(profile, null)
+                e.useLock && !e.poseChanged -> Unit // The locked clock was kept as it is.
+                else -> { app.clockTweaks.setLock(profile, null); clockLockPending = profile.id }
+            }
+        }
         val ownLayer = app.clockTweaks.ownLayer(setup.profile)
         if (e.allWallpapers && e.layerChanged) app.clockTweaks.setGlobalLayer(e.layer)
         if (e.allWallpapers && e.partLayersChanged) app.clockTweaks.setGlobalSplitLayers(e.splitHoursLayer, e.splitMinutesLayer)
@@ -513,6 +553,140 @@ class LauncherController(private val activity: ComponentActivity) {
         }
     }
 
+    // ---- The glance surface (0.18) ----------------------------------------------------------------
+
+    /** The id of the glance item opened in place, or null. A new item on the line starts closed. */
+    var glanceExpanded by mutableStateOf<String?>(null)
+        private set
+    /** Items the user closed: an urgent item opens by itself only once. */
+    private val glanceAutoOpened = HashSet<String>()
+    /** The notification key whose inline reply box is open. */
+    var glanceReplying by mutableStateOf<String?>(null)
+        private set
+
+    fun toggleGlance(g: GlanceState) {
+        val id = g.id ?: return
+        if (glanceExpanded == id) { collapseGlance(); haptics.tick(); return }
+        if (g.detail == null) { g.surface?.let { app.glanceMemory.tapped(it, g.detail?.actions?.firstOrNull()?.pkg) }; onGlanceLine(g.lineKind); return }
+        glanceExpanded = id
+        glanceAutoOpened += id
+        g.surface?.let { app.glanceMemory.tapped(it, g.detail.actions.firstOrNull()?.pkg) }
+        haptics.tick()
+    }
+
+    /** Urgent and actionable: opens by itself the first time it reaches the line. */
+    fun autoExpand(g: GlanceState) {
+        val id = g.id ?: return
+        if (!g.prominent || id in glanceAutoOpened || drawerProgress > 0f || stationProgress > 0f) return
+        glanceAutoOpened += id
+        if (glanceAutoOpened.size > 64) glanceAutoOpened.remove(glanceAutoOpened.first())
+        glanceExpanded = id
+    }
+
+    fun collapseGlance() { glanceExpanded = null; glanceReplying = null }
+
+    fun runGlanceAction(g: GlanceState, a: GlanceAction) {
+        haptics.confirm()
+        g.surface?.let { app.glanceMemory.tapped(it, a.pkg) }
+        val hub = app.notifications
+        val event = a.ref?.toLongOrNull()?.let { id -> events.firstOrNull { it.id == id } }
+        fun media(block: (android.media.session.MediaController) -> Unit) { hub.media()?.let(block) }
+        when (a.kind) {
+            GlanceActionKind.OpenEvent -> event?.let { startIntent(CalendarSource.openIntent(it)) }
+            GlanceActionKind.JoinCall -> event?.let { CalendarSource.joinIntent(it)?.let(::startIntent) }
+            GlanceActionKind.Directions -> event?.let { CalendarSource.directionsIntent(it)?.let(::startIntent) }
+            GlanceActionKind.PlayPause -> media { c ->
+                if (c.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING) c.transportControls.pause() else c.transportControls.play()
+            }
+            GlanceActionKind.NextTrack -> media { it.transportControls.skipToNext() }
+            GlanceActionKind.OutputPicker -> openOutputPicker(a.pkg ?: hub.media.value?.pkg)
+            GlanceActionKind.OpenLive -> hub.live.value.firstOrNull { it.key == a.ref }?.let { hub.openLive(it) } ?: a.pkg?.let { hub.open(a.ref.orEmpty(), it) }
+            GlanceActionKind.NotifAction, GlanceActionKind.MarkRead, GlanceActionKind.CallBack ->
+                if (a.ref == null || !hub.runAction(a.ref, a.index)) a.pkg?.let { hub.open(a.ref.orEmpty(), it) }
+            GlanceActionKind.Reply -> { glanceReplying = a.ref; return }
+            GlanceActionKind.OpenNotification -> a.pkg?.let { hub.open(a.ref.orEmpty(), it) }
+            GlanceActionKind.Notifications -> expandNotificationShade()
+            GlanceActionKind.OpenStation -> openStation()
+            GlanceActionKind.OpenTimers -> runCatching { activity.startActivity(Intent(android.provider.AlarmClock.ACTION_SHOW_TIMERS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }
+                .onFailure { openClockApp() }
+            GlanceActionKind.OpenAlarms -> if (status.let { runCatching { activity.getSystemService(android.app.AlarmManager::class.java).nextAlarmClock?.showIntent != null }.getOrDefault(false) }) status.openAlarm() else openClockApp()
+            GlanceActionKind.CopyCode -> a.ref?.let { v ->
+                activity.getSystemService(android.content.ClipboardManager::class.java).setPrimaryClip(android.content.ClipData.newPlainText("code", v))
+            }
+            GlanceActionKind.BatterySaver -> startIntent(Intent(android.provider.Settings.ACTION_BATTERY_SAVER_SETTINGS))
+            GlanceActionKind.BatteryUsage -> startIntent(Intent(Intent.ACTION_POWER_USAGE_SUMMARY))
+            GlanceActionKind.ChangeSituation -> contextMenu()
+            GlanceActionKind.RunShortcut -> predictedActions.firstOrNull { it.suggestion.id == a.ref }?.let { runPredictedAction(it, null) }
+        }
+        // Media controls keep the card open; everything else has done its job.
+        if (a.kind != GlanceActionKind.PlayPause && a.kind != GlanceActionKind.NextTrack && a.kind != GlanceActionKind.CopyCode) collapseGlance()
+    }
+
+    /** Sends an inline reply through the notification's own reply box. */
+    fun sendGlanceReply(a: GlanceAction, text: String) {
+        val key = a.ref ?: return
+        if (text.isBlank()) return
+        if (app.notifications.reply(key, a.index, text.trim())) haptics.confirm() else app.notifications.open(key, a.pkg.orEmpty())
+        collapseGlance()
+    }
+
+    /** Android's own media output switcher (where the sound plays). */
+    private fun openOutputPicker(pkg: String?) {
+        val shown = Build.VERSION.SDK_INT >= 34 && runCatching {
+            android.media.MediaRouter2.getInstance(activity).showSystemOutputSwitcher()
+        }.getOrDefault(false)
+        if (shown) return
+        val panel = Intent("com.android.settings.panel.action.MEDIA_OUTPUT").apply { pkg?.let { putExtra("com.android.settings.panel.extra.PACKAGE_NAME", it) } }
+        runCatching { activity.startActivity(panel.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.onFailure { startIntent(Intent(android.provider.Settings.ACTION_BLUETOOTH_SETTINGS)) }
+    }
+
+    // ---- Predicted actions (0.18) -------------------------------------------------------------
+
+    /** App shortcuts you usually start around now; empty unless Atmos is fairly sure. */
+    var predictedActions by mutableStateOf<List<PredictedAction>>(emptyList())
+        private set
+    private var actionsJob: Job? = null
+
+    /** Re-reads the learned actions for this moment; called with the app predictions (on events, never polled). */
+    fun refreshActions() {
+        val s = settings.settings.value
+        if (!s.actionSuggestions) { predictedActions = emptyList(); return }
+        val suggestions = app.actions.predict(snapshot.features, System.currentTimeMillis())
+        if (suggestions.isEmpty()) { predictedActions = emptyList(); return }
+        val byKey = repo.apps.value.associateBy { it.key }
+        actionsJob?.cancel()
+        actionsJob = activity.lifecycleScope.launch {
+            predictedActions = kotlinx.coroutines.withContext(Dispatchers.IO) {
+                suggestions.mapNotNull { sug ->
+                    val owner = byKey[sug.appKey]?.takeIf { it.key !in s.hiddenApps } ?: return@mapNotNull null
+                    // Dynamic shortcuts come and go: offer only ones the app still publishes.
+                    val sc = repo.findShortcut(owner, sug.shortcutId) ?: return@mapNotNull null
+                    PredictedAction(sug.copy(label = (sc.shortLabel ?: sc.longLabel)?.toString() ?: sug.label), owner, sc)
+                }
+            }
+        }
+    }
+
+    /** Starts an app shortcut and remembers it for action prediction. */
+    fun startShortcut(owner: AppEntry, sc: android.content.pm.ShortcutInfo, bounds: Rect?) {
+        repo.startShortcut(sc, bounds?.toAndroid())
+        haptics.confirm()
+        app.actions.record(owner.key, sc.id, (sc.shortLabel ?: sc.longLabel)?.toString() ?: "Shortcut", snapshot.features)
+    }
+
+    fun runPredictedAction(a: PredictedAction, bounds: Rect?) = startShortcut(a.app, a.shortcut, bounds)
+
+    fun actionMenu(a: PredictedAction, anchor: Rect) {
+        haptics.longPress()
+        menu.open(MenuRequest(anchor, a.suggestion.label, listOf(
+            MenuItem("Open ${a.app.label}", Glyphs.Shortcut) { launch(a.app, anchor) },
+            MenuItem("Don't suggest this", Glyphs.Ban) {
+                app.actions.block(a.suggestion.id)
+                predictedActions = predictedActions.filter { it.suggestion.id != a.suggestion.id }
+            },
+        ), subtitle = a.suggestion.reason))
+    }
+
     /** The situation Atmos thinks you are in ("Commute", "Work"...), shown as a chip. Set by the context engine. */
     var contextLabel by mutableStateOf<String?>(null)
 
@@ -536,7 +710,7 @@ class LauncherController(private val activity: ComponentActivity) {
     /** Turning the Atmos wallpaper on: on Home and the lock screen (live wallpaper), or Home only. */
     fun chooseWallpaperMode(anchor: Rect) {
         haptics.tick()
-        menu.open(MenuRequest(anchor, "Show Atmos wallpapers on", listOf(
+        menu.open(MenuRequest(anchor, "Show Paper wallpapers on", listOf(
             MenuItem("Home and lock screen", Glyphs.Check, subtitle = "As the phone's live wallpaper") {
                 settings.update { it.copy(wallpaperHomeOnly = false) }; startIntent(app.wallpapers.liveWallpaperIntent())
             },
@@ -613,6 +787,7 @@ class LauncherController(private val activity: ComponentActivity) {
         val inDock = slots.filterNotNull().toSet()
         nextUp = ranked.asSequence().map { it.key }.filter { it !in inDock }.take(NEXT_UP).mapNotNull { byKey[it] }.toList()
         usage.shown(inDock + nextUp.map { it.key })
+        refreshActions()
     }
 
     private var predictionRefreshPending = false
@@ -652,6 +827,7 @@ class LauncherController(private val activity: ComponentActivity) {
         lowPower = activity.getSystemService(android.os.PowerManager::class.java).isPowerSaveMode ||
             activity.getSystemService(android.os.BatteryManager::class.java).getIntProperty(android.os.BatteryManager.BATTERY_PROPERTY_CAPACITY) in 0..20
         autoNight()
+        app.glanceMemory.resumed(System.currentTimeMillis())
         refreshContext()
         wallpaperActive = app.wallpapers.isActive()
         if (wallpaperActive) app.wallpapers.onHomeVisible()
@@ -678,6 +854,14 @@ class LauncherController(private val activity: ComponentActivity) {
     /** Double-tap on empty Home: next wallpaper, or the wallpaper sheet when Atmos wallpaper is off. */
     fun onDoubleTap() = runGesture(HomeGesture.DoubleTap)
 
+    private var lastTwoFingerTap = 0L
+    /** Two fingers tapped without moving; two of those in quick succession is a two-finger double-tap. */
+    fun onTwoFingerTap() {
+        val now = android.os.SystemClock.uptimeMillis()
+        if (now - lastTwoFingerTap < 420) { lastTwoFingerTap = 0L; runGesture(HomeGesture.TwoFingerDoubleTap) }
+        else lastTwoFingerTap = now
+    }
+
     /** Opens the drawer with the keyboard up. */
     var searchRequested by mutableStateOf(false)
 
@@ -693,8 +877,10 @@ class LauncherController(private val activity: ComponentActivity) {
             GestureAction.Search -> { searchRequested = true; open() }
             GestureAction.Station -> openStation()
             GestureAction.NextWallpaper -> if (wallpaperActive) app.wallpapers.next(manual = true) else openSheet(Sheet.Wallpaper)
+            GestureAction.PreviousWallpaper -> if (wallpaperActive) app.wallpapers.previous() else openSheet(Sheet.Wallpaper)
             GestureAction.WallpaperSheet -> openSheet(Sheet.Wallpaper)
             GestureAction.EditClock -> clockEditRequested = true
+            GestureAction.RegenerateClock -> regenerateClock()
             GestureAction.Mood -> moodMenu(Rect(widthPx / 2f - 1f, 600f, widthPx / 2f + 1f, 602f))
             GestureAction.Torch -> app.device.toggleTorch()
             GestureAction.PlayPause -> app.notifications.media()?.let { c ->
@@ -721,6 +907,8 @@ class LauncherController(private val activity: ComponentActivity) {
     }
 
     fun onStop() {
+        collapseGlance()
+        app.glanceMemory.left(System.currentTimeMillis())
         // Leaving Home (an app opened): come back to a closed drawer, like every launcher users know.
         menu.dismiss()
         previewImage = null
@@ -749,3 +937,7 @@ class LauncherController(private val activity: ComponentActivity) {
 }
 
 enum class Sheet { None, Wallpaper, Widgets }
+
+/** A predicted app shortcut, resolved against what the app publishes now. */
+@androidx.compose.runtime.Immutable
+data class PredictedAction(val suggestion: app.atmos.data.ActionSuggestion, val app: AppEntry, val shortcut: android.content.pm.ShortcutInfo)

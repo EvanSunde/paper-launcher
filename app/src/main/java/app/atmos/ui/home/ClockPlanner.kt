@@ -7,6 +7,7 @@ import app.atmos.core.color.OkLch
 import app.atmos.data.ClockMode
 import app.atmos.data.ClockTweak
 import app.atmos.ui.clock.ClockFace
+import app.atmos.ui.clock.ClockStyle
 import app.atmos.ui.clock.DigitAtlas
 import app.atmos.ui.clock.SceneRead
 import app.atmos.wallpaper.SceneProfile
@@ -23,7 +24,26 @@ import kotlin.math.sqrt
  * The wallpaper as the planner sees it: a 24 x 48 grid over the screen with, per cell, the real
  * luminance (linear, as contrast is measured), how busy it is (fine detail), and its colour.
  */
-class SceneMaps private constructor(val luma: FloatArray, val busy: FloatArray, val sat: FloatArray, val hue: FloatArray) {
+class SceneMaps private constructor(
+    val luma: FloatArray, val busy: FloatArray, val sat: FloatArray, val hue: FloatArray,
+    /** Structure read from a small luma image: see [Lines]. */
+    val lines: Lines = Lines.NONE,
+    /** Where the picture's visual weight sits, relative to the centre (-1..1 each way). */
+    val balanceX: Float = 0f, val balanceY: Float = 0f,
+    /** Colour temperature, -1 cool (blue) .. 1 warm (orange). */
+    val warmth: Float = 0f,
+) {
+    /**
+     * The picture's dominant lines: a magnitude-weighted orientation histogram of its edges.
+     * [angle] is the lines' direction in radians (0 = level, ±π/2 = upright), [strength] 0..1 how much
+     * of the edge energy agrees, [vertical]/[level] the shares of upright and level structure, and [lean]
+     * -1..1 which way the oblique lines run (a rough direction toward a vanishing point).
+     */
+    @Immutable
+    data class Lines(val angle: Float, val strength: Float, val vertical: Float, val level: Float, val lean: Float) {
+        companion object { val NONE = Lines(0f, 0f, 0f, 0f, 0f) }
+    }
+
     companion object {
         const val C = 24
         const val R = 48
@@ -54,7 +74,50 @@ class SceneMaps private constructor(val luma: FloatArray, val busy: FloatArray, 
                 val lch = OkLch.from(androidx.compose.ui.graphics.Color(rr / 16f, gg / 16f, bb / 16f))
                 sat[k] = lch.c.toFloat(); hue[k] = lch.h.toFloat()
             }
-            return SceneMaps(luma, busy, sat, hue)
+            val lines = lines(lum, w, h)
+            // Visual weight: detail and departure from the mean brightness, both draw the eye.
+            val meanL = luma.average().toFloat()
+            var mx = 0f; var my = 0f; var mass = 0f
+            for (cy in 0 until R) for (cx in 0 until C) {
+                val k = cy * C + cx
+                val m = busy[k] + abs(luma[k] - meanL) * 1.5f + sat[k] * 2f
+                mx += m * ((cx + 0.5f) / C - 0.5f) * 2f; my += m * ((cy + 0.5f) / R - 0.5f) * 2f; mass += m
+            }
+            var warm = 0f
+            for (i in px.indices step 3) { val c = px[i]; warm += (((c shr 16) and 255) - (c and 255)) / 255f }
+            warm = (warm / (px.size / 3).coerceAtLeast(1) * 2.5f).coerceIn(-1f, 1f)
+            return SceneMaps(luma, busy, sat, hue, lines,
+                if (mass > 0f) (mx / mass).coerceIn(-1f, 1f) else 0f, if (mass > 0f) (my / mass).coerceIn(-1f, 1f) else 0f, warm)
+        }
+
+        /** Sobel gradients binned by orientation (12 bins over half a turn), weighted by magnitude. */
+        internal fun lines(lum: FloatArray, w: Int, h: Int): Lines {
+            val bins = FloatArray(12); var total = 0f; var leanSum = 0f
+            for (y in 1 until h - 1) for (x in 1 until w - 1) {
+                fun l(dx: Int, dy: Int) = sqrt(lum[(y + dy) * w + x + dx])
+                val gx = (l(1, -1) + 2 * l(1, 0) + l(1, 1)) - (l(-1, -1) + 2 * l(-1, 0) + l(-1, 1))
+                val gy = (l(-1, 1) + 2 * l(0, 1) + l(1, 1)) - (l(-1, -1) + 2 * l(0, -1) + l(1, -1))
+                val m = sqrt(gx * gx + gy * gy)
+                if (m < 0.08f) continue
+                // The line runs across the gradient.
+                var a = kotlin.math.atan2(gy, gx) + (Math.PI / 2).toFloat()
+                while (a < 0f) a += Math.PI.toFloat()
+                while (a >= Math.PI.toFloat()) a -= Math.PI.toFloat()
+                bins[(a / Math.PI.toFloat() * 12f).toInt().coerceIn(0, 11)] += m
+                total += m
+                // Oblique lines: + when they fall to the right (image y grows down).
+                val s = kotlin.math.sin(2f * a)
+                if (abs(s) > 0.5f) leanSum += m * s
+            }
+            if (total <= 0f) return Lines.NONE
+            val top = bins.indices.maxByOrNull { bins[it] + 0.5f * (bins[(it + 11) % 12] + bins[(it + 1) % 12]) } ?: 0
+            val share = (bins[top] + 0.5f * (bins[(top + 11) % 12] + bins[(top + 1) % 12])) / total
+            var angle = (top + 0.5f) / 12f * Math.PI.toFloat()
+            if (angle > Math.PI.toFloat() / 2) angle -= Math.PI.toFloat()
+            val level = (bins[0] + bins[11]) / total
+            val vertical = (bins[5] + bins[6]) / total
+            // A uniform histogram puts 2/12 in the top bin and its half-neighbours: map that to 0.
+            return Lines(angle, ((share - 0.167f) / 0.5f).coerceIn(0f, 1f), vertical, level, (leanSum / total * 2f).coerceIn(-1f, 1f))
         }
     }
 }
@@ -104,7 +167,18 @@ object ClockPlanner {
         val reserveBottomRowPx: Float = 0f,
         val anchorUsesDepth: Boolean = false,
         val comparePlacements: Boolean = false,
-    )
+        /** A composed style: its font, size, spacing and arrangement are what get measured and read. */
+        val style: ClockStyle? = null,
+        /** A quicker, coarser search, for scoring many generated styles. */
+        val coarse: Boolean = false,
+    ) {
+        internal val font get() = style?.font() ?: face.font(mode)
+        internal val stacked get() = style?.stacked ?: face.stacked(mode)
+        internal val sizeSp get() = face.sizeSp(mode) * (style?.size ?: 1f)
+    }
+
+    /** Contrast shortfall (see [ClockPlacement.contrast]) every generated composition must stay under. */
+    const val LEGIBLE = 0.42f
 
     private const val C = SceneMaps.C
     private const val R = SceneMaps.R
@@ -175,26 +249,27 @@ object ClockPlanner {
     private class Size(val w: Float, val h: Float)
 
     private fun measureWhole(inp: Input, face: ClockFace): Size {
-        val px = face.sizeSp(inp.mode) * inp.spPx
-        val stacked = face.stacked(inp.mode)
-        val (w, cap) = DigitAtlas.clockEnvelope(inp.context, face.font(inp.mode), px, if (stacked) 2 else 4, !stacked)
+        val px = inp.sizeSp * inp.spPx
+        val stacked = inp.stacked
+        val (w, cap) = DigitAtlas.clockEnvelope(inp.context, inp.font, px, if (stacked) 2 else 4, !stacked)
         val gap = cap * (if (face == ClockFace.Monolith) 0.16f else 0.10f)
         return when (face) {
             ClockFace.Board -> {
-                val (one, _) = DigitAtlas.clockEnvelope(inp.context, face.font(inp.mode), px, 1, false)
+                val (one, _) = DigitAtlas.clockEnvelope(inp.context, inp.font, px, 1, false)
                 Size(one * 1.18f * (if (stacked) 2.08f else 4.48f), cap * 1.5f * (if (stacked) 2.12f else 1f))
             }
             else -> {
-                val tracking = if (face == ClockFace.Neon || face == ClockFace.Outline) px * 0.01f * (if (stacked) 1 else 4) else 0f
+                val tracking = inp.style?.let { px * it.tracking * (if (stacked) 1 else 4) }
+                    ?: if (face == ClockFace.Neon || face == ClockFace.Outline) px * 0.01f * (if (stacked) 1 else 4) else 0f
                 Size(w + tracking, if (stacked) cap * 2 + gap else cap)
             }
         }
     }
 
     private fun measurePart(inp: Input, face: ClockFace): Size {
-        val px = face.sizeSp(inp.mode) * inp.spPx * (if (inp.mode == ClockMode.Balanced) 1.25f else 1f)
-        val (w, cap) = DigitAtlas.clockEnvelope(inp.context, face.font(inp.mode), px, 2, false)
-        return Size(w, cap)
+        val px = inp.sizeSp * inp.spPx * (if (inp.mode == ClockMode.Balanced) 1.25f else 1f)
+        val (w, cap) = DigitAtlas.clockEnvelope(inp.context, inp.font, px, 2, false)
+        return Size(w + (inp.style?.tracking ?: 0f) * px, cap)
     }
 
     // ------------------------------------------------------------------------------------ scoring
@@ -243,7 +318,7 @@ object ClockPlanner {
         else -> -0.38f - st.subj * 0.3f
     }
 
-    private data class GlyphRead(val cost: Float, val ink: InkPlan)
+    private data class GlyphRead(val cost: Float, val ink: InkPlan, val contrast: Float)
 
     /** Stable sample of every possible numeral in each slot. Contrast ignores hidden ink only. */
     private fun glyphRead(
@@ -302,7 +377,7 @@ object ClockPlanner {
         val contrastCost = min(lightWorst, darkWorst)
         val reward = if (behind) 0.11f + min(hidden, 0.18f) * 0.48f else 0f
         return GlyphRead(contrastCost * 0.72f + sumBusy / seen * 0.22f - reward,
-            InkPlan(lightWorst <= darkWorst, (contrastCost * 1.25f).coerceIn(0f, 1f)))
+            InkPlan(lightWorst <= darkWorst, (contrastCost * 1.25f).coerceIn(0f, 1f)), contrastCost)
     }
 
     /** Prefer one consistent depth plane behind the time, a little farther away. Never overrides legibility. */
@@ -350,7 +425,8 @@ object ClockPlanner {
             ClockMode.Balanced -> 1.0f
             ClockMode.Subtle -> 0.94f
         }
-        val scales = ClockFit.rungs(maxScale, modeLimit, requested)
+        // A coarse search (scoring generated styles) tries the three largest sizes only.
+        val scales = ClockFit.rungs(maxScale, modeLimit, requested).let { if (inp.coarse) it.take(3) else it }
         val largest = scales.first()
 
         class Cand(val cost: Float, val x: Float, val y: Float, val s: Float, val depth: Boolean)
@@ -398,20 +474,22 @@ object ClockPlanner {
             val w = size.w * s * fitScale; val h = size.h * s * fitScale
             val xs = if (anchor != null) listOf(anchor.x(W, w, margin))
                 else if (fixedX != null) listOf(margin + fixedX * (W - 2 * margin - w).coerceAtLeast(0f))
-                else (0..24).map { margin + it / 24f * (W - 2 * margin - w).coerceAtLeast(0f) }
+                else { val n = if (inp.coarse) 12 else 24; (0..n).map { margin + it / n.toFloat() * (W - 2 * margin - w).coerceAtLeast(0f) } }
             val ys = if (anchor != null) listOf(anchor.y(H, h, top, dockTop - glanceRoom))
                 else if (fixedY != null) listOf((fixedY * H).coerceIn(top, (dockTop - glanceRoom - h).coerceAtLeast(top)))
-                else { val lo = top; val hi = (dockTop - glanceRoom - h).coerceAtLeast(lo); (0..40).map { lo + it / 40f * (hi - lo) } }
+                else { val lo = top; val hi = (dockTop - glanceRoom - h).coerceAtLeast(lo); val n = if (inp.coarse) 20 else 40; (0..n).map { lo + it / n.toFloat() * (hi - lo) } }
             for (x in xs) for (y in ys) {
                 consider(x, y, s, rung, false)
                 if (canDepth) consider(x, y, s, rung, true)
             }
         }
-        val glyphs = DigitAtlas.planningGlyphs(inp.context, face.font(inp.mode))
+        val glyphs = DigitAtlas.planningGlyphs(inp.context, inp.font)
+        val readOf = HashMap<Cand, GlyphRead?>()
         val finalists = (shortlist.flatMap { it } + comparison.orEmpty().filterNotNull())
             .distinctBy { listOf(it.x, it.y, it.s, it.depth) }.mapNotNull { c ->
             val read = glyphRead(inp, glyphs, c.x, c.y, size.w * c.s * fitScale,
-                size.h * c.s * fitScale, c.depth, face.stacked(inp.mode), face == ClockFace.Board)
+                size.h * c.s * fitScale, c.depth, inp.stacked, face == ClockFace.Board)
+            readOf[c] = read
             if (read == null && c.depth) null else Triple(c, c.cost * 0.58f + (read?.cost ?: 0f) +
                 planeCost(inp, c.x, c.y, size.w * c.s * fitScale, size.h * c.s * fitScale), read?.ink)
         }
@@ -426,6 +504,7 @@ object ClockPlanner {
             inp.tweak.split != false && (inp.splitAuto || inp.tweak.split == true))
             planSplit(inp, face, glyphs, geometry, canDepth, best?.second ?: b.cost, force = inp.tweak.split == true)
         else null
+        val wholeContrast = readOf[b]?.contrast ?: 1f
         val ink = localInk(inp, best?.third ?: inkFor(inp, b.x, b.y, w, h, b.depth), b.x, b.y, w, h, b.depth)
         fun xBias(c: Cand): Float {
             val freedom = W - 2 * margin - size.w * c.s * fitScale
@@ -448,7 +527,8 @@ object ClockPlanner {
         }
         return ClockPlacement(
             y = b.y / H, x = fixedX ?: xBias(b), depth = b.depth && split == null, scale = b.s * fitScale,
-            backdropLuma = null, split = split, ink = ink, rawScale = b.s, alternatives = alternatives,
+            backdropLuma = null, split = split?.plan, ink = ink, rawScale = b.s, alternatives = alternatives,
+            quality = split?.cost ?: best?.second ?: b.cost, contrast = split?.contrast ?: wholeContrast,
             surface = geometry?.takeIf { inp.perspectiveAllowed }?.let { g ->
                 if (anchor != null) g.region((anchor.u - .09f).coerceIn(0f, .82f), (anchor.v - .075f).coerceIn(0f, .85f), .18f, .15f).surface
                 else g.region(b.x / W, b.y / H, w / W, h / H).surface
@@ -456,12 +536,14 @@ object ClockPlanner {
         )
     }
 
-    private fun planSplit(inp: Input, face: ClockFace, glyphs: List<FloatArray>, geometry: ClockDepthGeometry?, canDepth: Boolean, wholeCost: Float, force: Boolean): SplitPlan? {
+    private class SplitResult(val plan: SplitPlan, val cost: Float, val contrast: Float)
+
+    private fun planSplit(inp: Input, face: ClockFace, glyphs: List<FloatArray>, geometry: ClockDepthGeometry?, canDepth: Boolean, wholeCost: Float, force: Boolean): SplitResult? {
         val W = inp.screenW; val H = inp.screenH
         val margin = 22f * inp.dp
         val top = max(inp.safeTopPx, H * 0.05f); val bottom = H * 0.80f - max(H * 0.085f, inp.reserveBottomRowPx)
         val part = measurePart(inp, face)
-        data class P(val x: Float, val y: Float, val s: Float, val w: Float, val h: Float, val cost: Float, val edgeCost: Float, val behind: Boolean = false, val ink: InkPlan? = null)
+        data class P(val x: Float, val y: Float, val s: Float, val w: Float, val h: Float, val cost: Float, val edgeCost: Float, val behind: Boolean = false, val ink: InkPlan? = null, val contrast: Float = 1f)
         val cands = ArrayList<P>()
         val fixedScale = inp.tweak.scale.takeIf { inp.tweak.manualScale || abs(it - 1f) > 0.01f }
         val splitFit = min((W - 2 * margin) / part.w, (bottom - top) / (part.h * 2.1f))
@@ -469,8 +551,9 @@ object ClockPlanner {
         for (s in ClockFit.rungs(splitFit, 1.25f, fixedScale)) {
             val w = part.w * s; val h = part.h * s
             if (w > W - 2 * margin || h > bottom - top) continue
-            for (ix in 0..16) for (iy in 0..36) {
-                val x = margin + ix / 16f * (W - 2 * margin - w); val y = top + iy / 36f * (bottom - top - h)
+            val nx = if (inp.coarse) 8 else 16; val ny = if (inp.coarse) 18 else 36
+            for (ix in 0..nx) for (iy in 0..ny) {
+                val x = margin + ix / nx.toFloat() * (W - 2 * margin - w); val y = top + iy / ny.toFloat() * (bottom - top - h)
                 val st = stats(inp, x, y, w, h, ignoreSubject = false)
                 val depthRegion = geometry?.region(x / W, y / H, w / W, h / H)
                 val cost = st.legib + (if (inp.protectDepthSubject) depthRegion?.openCost ?: 0f else 0f) + st.subj * 0.8f + (1.25f - s) * 0.22f
@@ -487,7 +570,7 @@ object ClockPlanner {
                     val behind = if (canDepth) glyphRead(inp, glyphs, p.x, p.y, p.w, p.h, true, null) else null
                     val useBehind = behind != null && behind.cost < front.cost - 0.035f
                     val winner = if (useBehind) behind!! else front
-                    p.copy(cost = p.cost * 0.28f + winner.cost * 0.62f, behind = useBehind, ink = winner.ink)
+                    p.copy(cost = p.cost * 0.28f + winner.cost * 0.62f, behind = useBehind, ink = winner.ink, contrast = winner.contrast)
                 }.sortedBy { it.cost }.take(6)
             }
         val sub = inp.profile.subjectFine
@@ -527,7 +610,7 @@ object ClockPlanner {
         if (!force && bestCost > wholeCost - 0.08f) return null
         fun place(p: P) = PartAt(p.x / W, p.y / H, p.s, p.behind,
             p.ink?.let { localInk(inp, it, p.x, p.y, p.w, p.h, p.behind) })
-        return SplitPlan(place(hh), place(mm))
+        return SplitResult(SplitPlan(place(hh), place(mm)), bestCost, max(hh.contrast, mm.contrast))
     }
 
     /** A coherent local hue gets a restrained tint; mixed or gray regions stay neutral. */

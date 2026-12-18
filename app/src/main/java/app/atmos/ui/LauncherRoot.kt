@@ -7,6 +7,7 @@ import app.atmos.wallpaper.SpatialMap
 import app.atmos.wallpaper.FocusPlane
 import androidx.compose.ui.graphics.ImageBitmap
 import kotlinx.coroutines.launch
+import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.produceState
 import android.graphics.Bitmap
 import androidx.compose.ui.unit.dp
@@ -55,6 +56,8 @@ import app.atmos.ui.drawer.Drawer
 import app.atmos.ui.glass.Backdrop
 import app.atmos.ui.glass.LocalBackdrop
 import app.atmos.ui.glass.LocalGlassSpec
+import app.atmos.ui.glass.LocalLiquid
+import app.atmos.ui.glass.LiquidField
 import app.atmos.ui.glass.LocalPalette
 import app.atmos.ui.wallpaper.WallpaperSheet
 import app.atmos.ui.station.StationScreen
@@ -132,8 +135,23 @@ fun LauncherRoot(controller: LauncherController) {
     val needs by app.notifications.needs.collectAsStateWithLifecycle()
     val media by app.notifications.media.collectAsStateWithLifecycle()
     val codes by app.notifications.codes.collectAsStateWithLifecycle()
+    val alerts by app.notifications.alerts.collectAsStateWithLifecycle()
     val contextLabel = controller.contextLabel
-    val glance = GlanceComposer.compose(status, live, needs.size, media, codes.lastOrNull(), controller.events, contextLabel)
+    val glanceMinute = rememberMinute()
+    val glancePrivate = settings.glancePrivate
+    val events = controller.events
+    val timeFormat = remember { android.text.format.DateFormat.getTimeFormat(view.context) }
+    // Ranked once per change (or minute), never per frame: the palette animation below recomposes this scope.
+    val glance = remember(status, live, needs, media, codes, alerts, events, contextLabel, glanceMinute, glancePrivate) {
+        GlanceComposer.compose(
+            status, live, needs.size, media, codes.lastOrNull(), events, contextLabel, now = System.currentTimeMillis(),
+            alerts = alerts, needItems = needs, hidden = glancePrivate, memory = app.glanceMemory,
+            notificationEngagement = app.notifications::engagementFor,
+            formatTime = { t -> timeFormat.format(java.util.Date(t)) },
+        )
+    }
+    LaunchedEffect(glance.id) { app.glanceMemory.shown(glance.id, glance.surface, glance.detail?.actions?.firstOrNull()?.pkg, System.currentTimeMillis()) }
+    LaunchedEffect(glance.id, glance.prominent, settings.glanceAutoExpand) { if (settings.glanceAutoExpand) controller.autoExpand(glance) }
     val scene by app.wallpapers.scene.collectAsStateWithLifecycle()
     val active = controller.wallpaperActive
     // With the Atmos wallpaper, the launcher follows the image itself, even when system-color updates are throttled.
@@ -183,7 +201,15 @@ fun LauncherRoot(controller: LauncherController) {
         }
     }
 
+    val liquid = remember { LiquidField() }
+    val liquidOn = settings.glassReactive && !controller.lowPower && settings.motionScale > 0f
+    liquid.amount = settings.liquidAmount * settings.motionScale.coerceAtMost(1f)
+    liquid.density = androidx.compose.ui.platform.LocalDensity.current.density
+    LaunchedEffect(liquid) { liquid.run() }
+    val rippleScope = androidx.compose.runtime.rememberCoroutineScope()
+    val rippleJobs = remember { arrayOfNulls<kotlinx.coroutines.Job>(1) }
     CompositionLocalProvider(
+        LocalLiquid provides liquid.takeIf { liquidOn },
         LocalPalette provides palette,
         LocalSettings provides settings,
         LocalMotionScale provides settings.motionScale,
@@ -201,6 +227,39 @@ fun LauncherRoot(controller: LauncherController) {
             Modifier
                 .fillMaxSize()
                 .onSizeChanged { controller.travelPx = it.height * 0.62f; controller.widthPx = it.width.toFloat() }
+                // Liquid glass: the finger lights the glass under it and carries the layers with its
+                // speed; they settle back with a wobble. Only watches (never consumes) the pointer.
+                .pointerInput(liquidOn, settings.touchRipples) {
+                    if (!liquidOn) return@pointerInput
+                    awaitEachGesture {
+                        val pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial
+                        val down = awaitFirstDown(requireUnconsumed = false, pass = pass)
+                        liquid.down(down.position, down.uptimeMillis)
+                        var moved = false
+                        while (true) {
+                            val ev = awaitPointerEvent(pass)
+                            val ch = ev.changes.firstOrNull { it.id == down.id } ?: break
+                            if (!ch.pressed) break
+                            if ((ch.position - down.position).getDistance() > viewConfiguration.touchSlop) moved = true
+                            liquid.move(ch.position, ch.uptimeMillis)
+                        }
+                        liquid.up()
+                        if (moved || !settings.touchRipples) return@awaitEachGesture
+                        // Optional: a tap also sends one ripple through the glass.
+                        liquid.rippleX.floatValue = down.position.x
+                        liquid.rippleY.floatValue = down.position.y
+                        rippleJobs[0]?.cancel()
+                        rippleJobs[0] = rippleScope.launch {
+                            val start = androidx.compose.runtime.withFrameNanos { it }
+                            while (true) {
+                                val t = androidx.compose.runtime.withFrameNanos { (it - start) / 1e9f }
+                                if (t > 1.3f) break
+                                liquid.rippleAge.floatValue = t
+                            }
+                            liquid.rippleAge.floatValue = -1f
+                        }
+                    }
+                }
                 .draggable(
                     state = dragState,
                     orientation = Orientation.Vertical,
@@ -225,6 +284,16 @@ fun LauncherRoot(controller: LauncherController) {
             val still = spatialEnabled && spatialPrefs.strength.fraction == 0f
             val motionAllowed = !editingClock && !controller.lowPower && !still && settings.motionScale > 0.05f
             val motion = rememberDepthMotion(settings.tiltParallax && controller.wallpaperActive, animate = motionAllowed)
+            // The light on glass edges follows the same tilt as the wallpaper's parallax, and a quick
+            // turn of the phone sloshes the layers a little.
+            LaunchedEffect(motion, liquidOn) {
+                if (!liquidOn) { liquid.tiltX.floatValue = 0f; return@LaunchedEffect }
+                var last = motion.tilt.value
+                androidx.compose.runtime.snapshotFlow { motion.tilt.value }.collect { t ->
+                    liquid.tiltX.floatValue = t.x
+                    liquid.tilt(t.x - last.x, t.y - last.y); last = t
+                }
+            }
             val liveSetup = rememberClockSetup(controller, settings)
             // The clock and glance show [setup], which waits for a new wallpaper to be fully read.
             val (setup, clockVisible) = rememberShownSetup(liveSetup)
@@ -238,7 +307,7 @@ fun LauncherRoot(controller: LauncherController) {
                     ?.let {
                         SpatialWarp(it, spatialStrength, { controller.drawerProgress },
                             motionFactor = factor, protectedClock = { if (preserveClockPixels) homeLayout.clockRect else null },
-                            camera = spatialPrefs.camera)
+                            camera = spatialPrefs.camera, geometry = it.geometry.takeIf { spatialPrefs.photoCamera })
                     }
             }
             val drawerFocusAllowed = spatialEnabled && spatialPrefs.drawerFocus && !editingClock && !controller.lowPower &&
@@ -253,6 +322,8 @@ fun LauncherRoot(controller: LauncherController) {
                 spatial = spatial, drawer = { maxOf(controller.drawerProgress, controller.stationProgress) },
                 drawerFocus = drawerFocusAllowed || spatial != null,
                 panelBlur = settings.bgBlur, panelDim = settings.bgDim, panelZoom = settings.bgZoom,
+                depthLight = if (controller.lowPower) 0f else spatialPrefs.depthLight,
+                photoLight = spatialPrefs.photoLight, atmosphere = spatialPrefs.atmosphere,
             )
             controller.previewImage?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
             // Late at night the wallpaper dims a little, so Home is easy on the eyes in the dark.

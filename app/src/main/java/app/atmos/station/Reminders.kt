@@ -88,7 +88,7 @@ class Reminders(private val context: Context) {
         nm.notify(
             r.id.toInt(),
             NotificationCompat.Builder(context, CHANNEL).setSmallIcon(R.drawable.ic_launcher_foreground)
-                .setContentTitle(r.text).setContentText("Reminder from Atmos").setContentIntent(open).setAutoCancel(true)
+                .setContentTitle(r.text).setContentText("Reminder from Paper").setContentIntent(open).setAutoCancel(true)
                 .addAction(0, "Done", done).setCategory(NotificationCompat.CATEGORY_REMINDER).build(),
         )
     }

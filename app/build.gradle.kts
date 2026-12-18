@@ -9,21 +9,22 @@ android {
     compileSdk = 36
 
     defaultConfig {
-        applicationId = "app.atmos.launcher.preview"
+        applicationId = "app.paper.launcher"
         minSdk = 31
         targetSdk = 35
-        versionCode = 22
-        versionName = "0.17.0-preview"
-        // Use the ARM package for the Realme preview without packaging emulator ABIs.
+        versionCode = 23
+        versionName = "0.18.0"
+        // Ship one APK for 32-bit and 64-bit ARM devices.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
 
     buildTypes {
+        debug { applicationIdSuffix = ".debug" }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            // Sign this optimized preview artifact separately, using its dedicated key.
+            // The manual release workflow signs the optimized APK after Gradle exits.
         }
     }
     compileOptions {

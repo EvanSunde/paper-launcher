@@ -8,6 +8,7 @@ enum class HomeGesture(val label: String) {
     TwoFingerDown("Two fingers down"),
     TwoFingerUp("Two fingers up"),
     Pinch("Pinch in"),
+    TwoFingerDoubleTap("Two-finger double-tap"),
 }
 
 /** What a gesture does. [accessibility] actions need the optional Atmos accessibility service. */
@@ -19,8 +20,10 @@ enum class GestureAction(val label: String, val accessibility: Boolean = false) 
     Search("Search"),
     Station("Station"),
     NextWallpaper("Next wallpaper"),
+    PreviousWallpaper("Previous wallpaper"),
     WallpaperSheet("Wallpapers"),
     EditClock("Edit clock"),
+    RegenerateClock("Regenerate clock"),
     Mood("Mood menu"),
     Torch("Flashlight"),
     PlayPause("Play / pause"),
@@ -39,6 +42,7 @@ enum class GestureAction(val label: String, val accessibility: Boolean = false) 
             HomeGesture.TwoFingerDown to "Search",
             HomeGesture.TwoFingerUp to "WallpaperSheet",
             HomeGesture.Pinch to "EditClock",
+            HomeGesture.TwoFingerDoubleTap to "PreviousWallpaper",
         )
 
         /** "App:<key>" maps to an app; anything else is an action name. */

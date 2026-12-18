@@ -20,11 +20,24 @@ class SpatialWarp(
     private val motionFactor: Float = 1f,
     private val protectedClock: () -> RectF? = { null },
     private val camera: SpatialCamera = SpatialCamera.Layered,
+    /** The photo's own camera (horizon, roll): the parallax moves along its ground, pivoting at its horizon. */
+    private val geometry: app.atmos.wallpaper.SceneGeometry? = null,
 ) {
+    private val rollCos = kotlin.math.cos(geometry?.roll ?: 0f)
+    private val rollSin = kotlin.math.sin(geometry?.roll ?: 0f)
+    private fun level(t: Offset) = if (geometry == null) t else Offset(t.x * rollCos - t.y * rollSin, t.x * rollSin + t.y * rollCos)
     private val worldW = scene.bitmap.width
     private val worldH = scene.bitmap.height
 
     fun mesh(region: Rect = Rect(0, 0, worldW, worldH)) = Mesh(region)
+
+    /** How far the mesh moves the nearest surfaces right now (px), for effects that must follow it. */
+    fun nearShift(tilt: Offset, reveal: Float): Offset {
+        val drawer = drawerProgress().coerceIn(0f, 1f)
+        val lift = (1f - reveal).coerceIn(0f, 1f)
+        val tilt = level(tilt)
+        return Offset(tilt.x * strength, (tilt.y - drawer * 0.65f + lift * 0.23f) * strength)
+    }
 
     inner class Mesh(region: Rect) {
         private val horizontal = (region.width().toFloat() / worldW * 23f).roundToInt().coerceIn(4, 23)
@@ -58,8 +71,9 @@ class SpatialWarp(
             }
         }
 
-        fun draw(scope: DrawScope, bitmap: Bitmap, origin: IntArray, tilt: Offset, reveal: Float, alpha: Float = 1f) {
+        fun draw(scope: DrawScope, bitmap: Bitmap, origin: IntArray, tiltIn: Offset, reveal: Float, alpha: Float = 1f) {
             if (alpha <= 0f || bitmap.isRecycled) return
+            val tilt = level(tiltIn)
             val drawer = drawerProgress().coerceIn(0f, 1f)
             val lift = (1f - reveal).coerceIn(0f, 1f)
             val sx = tilt.x * strength
@@ -68,7 +82,7 @@ class SpatialWarp(
             val protect = protectedClock()
             val feather = (worldW * 0.072f).coerceAtLeast(1f)
             val midX = worldW * 0.5f
-            val midY = worldH * 0.46f
+            val midY = worldH * (geometry?.horizon?.coerceIn(0.2f, 0.7f) ?: 0.46f)
             for (i in 0 until n) {
                 val j = i * 2
                 val x = original[j]

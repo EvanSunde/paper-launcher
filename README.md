@@ -1,9 +1,79 @@
-# Atmos
+# Paper Launcher
 
-An Android 14 launcher built around the wallpaper: its color, light and depth drive the clock, glass, icons and glance,
-and it learns what you need next. Performance target: Realme 9 4G (Snapdragon 680, 90 Hz).
+**By Evan** · Android 12 and later · ARM64 and 32-bit ARM
 
-Full spec: see the "Atmos launcher spec" doc.
+Paper Launcher uses the color, lighting and depth of your wallpaper to style the clock, glass, icons and glance. It learns which apps and actions you use throughout the day.
+
+[Download releases](https://github.com/EvanSunde/paper-launcher/releases) · [Build and sign an APK](RELEASING.md)
+
+## Paper Launcher 0.18.0
+
+**Liquid response.** Paper's glass now reacts the way iOS Liquid Glass and ColorOS do, not with a
+ripple. Glass under your finger gathers light and swells into a lens, with the rim brightening
+nearest your finger. The dock, cards, chips, buttons and search bar swell with a gel bounce when
+pressed, stretch toward your finger as you drag, and wobble back when you let go. Drawer icons
+squash into the glass and overshoot on release. Glass bead icons take your finger as their light
+source. A fast swipe or a quick tilt sways the layers: the icons and glance one way, the wallpaper
+the other, then everything settles. Drawer columns float at slightly different depths, so a fling
+makes the grid sway. Settings → Glass & effects has Liquid response, Response strength and an
+optional Tap ripples toggle (off by default). Everything is spring physics that sleeps when nothing
+moves, and it switches off in battery saver and with reduced motion.
+
+**Depth Anything 3.** Settings → Spatial depth → Depth model offers V3 Small (55 MB) next to
+V2 Small (28 MB). V3 gives continuous, more physical depth, with a real sky gradient and cleaner
+subject edges. It takes a few seconds per new photo. Depth maps now live with the app's files,
+not in the system cache. They are kept up to a 24 MB budget and stored separately for each model.
+Depth for the next few photos is read while charging, so they arrive with their layers ready.
+
+**Light and air from depth.** Paper reads each photo's camera from its depth (horizon, ground lean,
+camera angle) and the direction it was lit (by fitting brightness against the surfaces' slopes).
+The on-device model gives depth only, so this is a single-photo estimate, not a multi-view pose.
+- **Depth light:** surfaces catch a light that starts from the photo's own sun, follows the sun's
+  side through the day, and moves as you tilt.
+- **Atmosphere:** the distance takes on the colour of its own air.
+- **Follow the photo's camera:** parallax runs along the photo's ground and turns around its
+  horizon.
+
+Each has its own setting under Spatial depth → Light and air / Camera motion.
+
+**Composed clock.** The clock is generated for each wallpaper instead of picked from fixed faces.
+- **What it reads:** where the subject is, empty space, brightness, dominant lines and their lean,
+  colour temperature, visual balance, texture, depth layers, horizon and light direction.
+- **What it sets:** Roboto Flex weight, width, height and grade, letter spacing, digit scale,
+  one line or stacked, a small perspective that follows the photo's lines and horizon, gradient,
+  opacity, shadow away from the light, outline, material, and depth placement.
+- **Tendencies, not templates:** oversized numerals behind a ridge, thin type behind a head,
+  condensed digits between forest layers, refractive digits over water, luminous outlines at night.
+- **Several occluders:** hours and minutes can sit behind different depth layers.
+- **Regenerate** gives the next distinct good composition. It's in the Clock Studio editor and
+  can be mapped to a gesture.
+- **Lock** keeps a composition for that photo.
+- **Digit motion:** changed digits slide and soften into the next minute.
+
+**Information surface.** The line under the date is now ranked, not a fixed ladder.
+- **Situations:** navigation, calls and missed calls, messages (reply / mark read), timers,
+  deliveries and downloads, live scores, meetings (countdown, link), the first event of the
+  morning, tonight's alarm, headphones (resume, output), charging (time to full), low battery.
+- **Ranking:** each item is scored on urgency, importance, the actions available, what you're
+  doing, and what you usually tap or ignore. It holds steady so the line doesn't flicker.
+- **Sources:** only standard Android facilities (notification categories, actions and styles,
+  media sessions, calendar, alarms, battery), so it works with any app that exposes them.
+- **Expand in place:** tap the line to open a glass card with 1–3 actions. Urgent items can
+  open it by themselves.
+- **Suggested actions:** app shortcuts you usually use around now, with headphones or while
+  charging, appear as chips and in the drawer.
+- **Privacy:** "Hide details on Home" shows only the kind of item. Learning stays on the phone
+  and can be forgotten.
+
+**Icons.** Two new colour modes: Duotone (symbols and artwork in two tones from the wallpaper) and
+Luminous (the icon becomes the light).
+
+**Motion.** Two-finger double-tap goes to the previous wallpaper (remappable). Changing wallpaper
+zooms through: the old photo recedes while the new one settles in. Drawer rows pour in one after
+another as it opens.
+
+**Settings.** The Settings app is redesigned for clarity, with previews of each effect. The plan
+is in [ROADMAP.md](ROADMAP.md).
 
 ## Paper Preview 0.17.0
 
@@ -185,7 +255,7 @@ depth-focus and wallpaper-reactive glass are separate and stay available.
 - **Blur background** (depth): everything behind the subject softens as it steps forward, like a portrait.
 - **Smooth wallpaper changes.** The new picture crossfades in; the clock fades out, waits until the new picture
   has been read, and comes back once, already in its new place, size and colour, as the depth reveal plays.
-- **Home screen only.** Atmos can draw its wallpapers on Home itself, so the lock screen keeps its own.
+- **Home screen only.** Paper can draw its wallpapers on Home itself, so the lock screen keeps its own.
 - **Suggestions learn you.** Signal weights are learned from what you open (for one person the time of day
   matters most, for another the app they just left); weekdays and weekends are learned apart; notifications that
   lead you to an app (a sign-in email to your authenticator, a finished download to Files) are learned and that
@@ -198,7 +268,7 @@ depth-focus and wallpaper-reactive glass are separate and stay available.
 
 - **Clock anywhere.** Auto placement now considers every horizontal position, not just left or centre. In the
   editor the clock follows your finger, settles softly on the left margin, centre and right margin (with a guide
-  line), and resizes smoothly with a pinch or the Size slider. Position is saved even without the Atmos wallpaper.
+  line), and resizes smoothly with a pinch or the Size slider. Position is saved even without the Paper wallpaper.
 - **Water and Lane read the picture.** Water finds the waterline and the water's colour: digits stand in the
   water, dry above the surface and refracted below, and the water rises up them on unlock. Lane finds the road's
   middle, how it narrows and which way it leans, and paints the time there in the road's own paint colour.
@@ -215,7 +285,7 @@ depth-focus and wallpaper-reactive glass are separate and stay available.
 
 ## What's new in 0.7.0
 
-**Depth you can see.** When the Atmos live wallpaper is set, the launcher draws the scene in three layers: the
+**Depth you can see.** When the Paper live wallpaper is set, the launcher draws the scene in three layers: the
 background (with the area behind the subject filled in), the clock, and the subject cut out at full resolution. On
 unlock, after a new wallpaper and after you edit the clock, the scene zooms in and the subject steps in front of the
 digits, in sync with the wallpaper. Each layer moves by a different amount as you tilt the phone. The ML Kit model is
@@ -229,7 +299,7 @@ edit: drag to move, pinch to resize, pick a face and mode, depth on/off, this wa
 **Smoother.** Asks Realme for 90 Hz, ships a baseline profile, lighter glass and icon glow drawing, spring press
 feedback on every button.
 
-**Menus and gestures.** Long-press an app: play/pause, its latest notifications and shortcuts first; Atmos options in a
+**Menus and gestures.** Long-press an app: play/pause, its latest notifications and shortcuts first; Paper options in a
 submenu. You can lift and slide again on an open menu. Map double-tap, swipe down left/right, two-finger up/down and
 pinch to any action or app (Settings → Gestures).
 
@@ -239,7 +309,7 @@ shortcut results in search, and a fixed A–Z scrubber that follows your thumb.
 **Station.** Rebuilt cards with staggered motion; the media card is tinted from the artwork, seekable, and play/pause
 works after pausing.
 
-**Wallpaper sets per situation or mood.** Bind a playlist to Work, Commute, Home, Wind-down… or a mood; Atmos switches
+**Wallpaper sets per situation or mood.** Bind a playlist to Work, Commute, Home, Wind-down… or a mood; Paper switches
 at the next screen-off.
 
 ## What's in 0.6.0 (phases 1–6)
@@ -249,7 +319,7 @@ status chips, predicted calm dock (≤2 swaps per return, pin per slot, never-su
 lens, long-press menus, A–Z scrubber), velocity-aware drawer, fuzzy command-bar search (initials, typos, calculator,
 `timer 5m`, `alarm 6:30 pm`, Settings pages), wallpaper-derived OKLCH palette with contrast guard, line icons with glow.
 
-**2 · Atmos live wallpaper.** Playlists (folders, picked photos, smart playlists), watched folders re-scanned at most
+**2 · Paper live wallpaper.** Playlists (folders, picked photos, smart playlists), watched folders re-scanned at most
 once a day, swap at screen-off on your interval, double-tap Home for next, crossfade + settle, system colors reported
 from the live wallpaper (follow / lock / off), favorites, keep-for-today, ban, taste-weighted shuffle, darker at night,
 wallpaper sheet with hold-and-slide preview, pre-blurred glass backdrop.
@@ -267,7 +337,7 @@ digest, widget stacks that learn which widget you want at which hour. Home glanc
 **5 · Learning.** Usage-history import (incremental, only while charging/idle), context engine (work / commute /
 driving / home / focus / workout / wind-down from time, headphones, car, charging, DND, calendar), negative signals
 (ignored suggestions fade), "why this app?" explanations, moods (Calm / Focus / Vivid / Night + your own), auto night
-mood, mis-tap detection that enlarges the dock, outdoor glass, Needs-you sensitivity and VIPs, "What Atmos knows"
+mood, mis-tap detection that enlarges the dock, outdoor glass, Needs-you sensitivity and VIPs, "What Paper knows"
 page with per-item Forget, export / restore of everything.
 
 **6 · AI tiers and polish.**
@@ -278,30 +348,29 @@ page with per-item Forget, export / restore of everything.
   server-side refusal fallback.
 - Features, each with its own switch and a plain local fallback:
   catch-up summary in the Station (off by default; sends unread notification text with codes masked),
-  **Describe a vibe** → a mood, **Ask Atmos** in search ("remind me to call mom at 7pm", "timer for pasta 9
+  **Describe a vibe** → a mood, **Ask Paper** in search ("remind me to call mom at 7pm", "timer for pasta 9
   minutes", "open spotify") which only performs local actions: timer, alarm, reminder, note, open app, web search, maps.
 - A log in Settings shows every request that left the phone and what came back.
 - Polish: **mindful pause** (3-second breathing card before apps you mark, with today's open count), opt-in
   **clipboard hints** in the drawer (open a copied link, dial a copied number, search copied words).
 
-Network use: weather (Open-Meteo), and Claude only if you add a key. ML Kit features come from Google Play services.
+Network use includes optional depth model downloads, weather from Open-Meteo and Claude if configured. ML Kit features use Google Play services.
 
 ## Install
 
-Download `Atmos-<version>.apk`, open it on the phone, allow installing from that source. Then open **Atmos settings**
-from your current launcher and tap **Make Atmos your home app**. For the depth clock and playlists, pick
-**Atmos** as the live wallpaper from the wallpaper sheet (long-press Home → Wallpaper).
+Download `Paper-Launcher-0.18.0.apk` from the release assets, open it on your phone and allow installation from that source. Open **Paper Launcher** and choose **Make Paper Launcher your home app**. Hold an empty area on Home and select **Wallpaper** to set up your photos and depth clock.
 
-The release APK is signed with a debug key so it installs directly; use your own key before sharing it widely.
+The release package `app.paper.launcher` installs alongside the old `app.atmos.launcher.preview` app. The two installations store data separately.
 
 ## Build
 
-```
-./gradlew :app:assembleRelease          # app/build/outputs/apk/release/app-release.apk
-./gradlew :app:testDebugUnitTest        # renders the UI on the JVM at 411 x 914 dp into app/build/screens/
-```
+Use JDK 17, Android SDK platform 36 and Build Tools 35.0.0. The [manual release workflow](RELEASING.md) signs the release APK. Local builds use the following commands.
 
-Requires JDK 17+ and the Android SDK (platform 36, build-tools 35/36).
+```sh
+./gradlew :app:assembleDebug           # Installable development build with a .debug suffix
+./gradlew :app:assembleRelease         # Unsigned APK in app/build/outputs/apk/release/
+./gradlew :app:testDebugUnitTest       # JVM tests and screenshot recording
+```
 
 ## Layout
 

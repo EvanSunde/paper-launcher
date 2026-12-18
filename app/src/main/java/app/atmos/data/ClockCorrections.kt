@@ -61,6 +61,8 @@ class ClockCorrections(context: Context) {
     private val file = File(context.filesDir, "clock-tweaks.json")
     private val perWallpaper = HashMap<String, ClockTweak>()
     private val lessons = HashMap<String, MutableList<ClockTweak>>()
+    /** Locked compositions per wallpaper id, stored as the UI's own JSON (see ClockComposition). */
+    private val locks = HashMap<String, JSONObject>()
     private var globalLayer = ClockLayer.Auto
     private var globalHoursLayer: ClockLayer? = null
     private var globalMinutesLayer: ClockLayer? = null
@@ -136,6 +138,21 @@ class ClockCorrections(context: Context) {
         save(); _version.value++
     }
 
+    /** The composition pinned to this wallpaper, if any. Survives restarts and new planner versions. */
+    @Synchronized
+    fun lockFor(p: SceneProfile?): JSONObject? = p?.let { locks[it.id] }?.let { JSONObject(it.toString()) }
+
+    @Synchronized
+    fun isLocked(id: String?): Boolean = id != null && locks.containsKey(id)
+
+    /** Pins [composition] to this wallpaper, or unlocks it with null. */
+    @Synchronized
+    fun setLock(p: SceneProfile?, composition: JSONObject?) {
+        val id = p?.id ?: return
+        if (composition == null) { if (locks.remove(id) == null) return } else locks[id] = JSONObject(composition.toString())
+        save(); _version.value++
+    }
+
     @Synchronized
     fun reset(p: SceneProfile?) { perWallpaper.remove(p?.id ?: NO_SCENE); save(); _version.value++ }
 
@@ -145,7 +162,7 @@ class ClockCorrections(context: Context) {
     }
 
     @Synchronized
-    fun resetAll() { perWallpaper.clear(); lessons.clear(); globalLayer = ClockLayer.Auto; globalHoursLayer = null; globalMinutesLayer = null; file.delete(); _version.value++ }
+    fun resetAll() { perWallpaper.clear(); lessons.clear(); locks.clear(); globalLayer = ClockLayer.Auto; globalHoursLayer = null; globalMinutesLayer = null; file.delete(); _version.value++ }
 
     @Synchronized
     fun lessonCount() = lessons.values.sumOf { it.size }
@@ -177,15 +194,17 @@ class ClockCorrections(context: Context) {
         put("globalHoursLayer", globalHoursLayer?.name); put("globalMinutesLayer", globalMinutesLayer?.name)
         put("w", JSONObject().apply { perWallpaper.forEach { (k, v) -> put(k, v.json()) } })
         put("l", JSONObject().apply { lessons.forEach { (k, v) -> put(k, org.json.JSONArray(v.map { it.json() })) } })
+        put("locks", JSONObject().apply { locks.forEach { (k, v) -> put(k, v) } })
     }
 
     @Synchronized
     fun import(o: JSONObject) {
-        perWallpaper.clear(); lessons.clear()
+        perWallpaper.clear(); lessons.clear(); locks.clear()
         globalLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalLayer") } ?: ClockLayer.Auto
         globalHoursLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalHoursLayer") }
         globalMinutesLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("globalMinutesLayer") }
         o.optJSONObject("w")?.let { w -> w.keys().forEach { k -> perWallpaper[k] = tweak(w.getJSONObject(k)) } }
+        o.optJSONObject("locks")?.let { l -> l.keys().forEach { k -> l.optJSONObject(k)?.let { locks[k] = it } } }
         o.optJSONObject("l")?.let { l -> l.keys().forEach { k -> val a = l.getJSONArray(k); lessons[k] = (0 until a.length()).map { tweak(a.getJSONObject(it)) }.toMutableList() } }
         save(); _version.value++
     }

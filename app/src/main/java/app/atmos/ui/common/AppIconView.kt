@@ -1,5 +1,6 @@
 package app.atmos.ui.common
 
+import app.atmos.ui.glass.LocalLiquid
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,8 @@ import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.IntOffset
@@ -89,12 +92,26 @@ fun AppIconView(
     val px = with(LocalDensity.current) { size.roundToPx() }
     val icon by produceState(cache.peek(app.key, px), app.key, px, settings.iconPack) { value = cache.get(app, px) }
 
-    val glowColor = if (LocalLowPower.current) null else when (settings.glowSource) {
-        GlowSource.Wallpaper -> palette.glow
-        GlowSource.App -> icon?.brand ?: palette.glow
-        GlowSource.Off -> null
+    val mode = inkStyle
+    val luminous = mode == IconInkStyle.Luminous
+    val duotone = mode == IconInkStyle.Duotone
+    val lowPower = LocalLowPower.current
+    val glowColor = if (lowPower) null else when {
+        luminous -> if (settings.glowSource == GlowSource.App) icon?.brand ?: palette.glow else palette.glow
+        else -> when (settings.glowSource) {
+            GlowSource.Wallpaper -> palette.glow
+            GlowSource.App -> icon?.brand ?: palette.glow
+            GlowSource.Off -> null
+        }
     }
-    val glowAlpha = (0.30f * settings.glowIntensity + 0.35f * press).coerceIn(0f, 0.8f)
+    // Luminous icons are the light: their glow never drops below a clear, steady level.
+    val glowAlpha = ((if (luminous) maxOf(0.62f, 0.30f * settings.glowIntensity + 0.3f) else 0.30f * settings.glowIntensity) + 0.35f * press).coerceIn(0f, 0.85f)
+    // Duotone: two tones from the wallpaper, kept apart enough that the symbol still has shape.
+    val tones = remember(palette.accent, palette.accentAlt) {
+        val a = palette.accent; var b = palette.accentAlt
+        if (kotlin.math.abs(a.luminance() - b.luminance()) < 0.18f) b = androidx.compose.ui.graphics.lerp(b, if (a.luminance() > 0.5f) Color.Black else Color.White, 0.5f)
+        a to b
+    }
 
     // The glow lives *inside* the icon's disc, like light coming from behind the glyph: a soft halo
     // shaped like the glyph itself, and a faint radial light in the disc. Nothing is drawn outside the
@@ -113,7 +130,7 @@ fun AppIconView(
             val coordinates = remember { mutableStateOf(Offset.Zero) }
             val window = LocalWindowInfo.current.containerSize
             Modifier.onGloballyPositioned { coordinates.value = it.positionInRoot() }
-                .wallpaperIconBase(wallpaper, window, { coordinates.value }, palette.isLight, palette.accent, glassAmount, base, clearLens, settings)
+                .wallpaperIconBase(wallpaper, window, { coordinates.value }, palette.isLight, palette.accent, glassAmount, base, clearLens, settings, LocalLiquid.current)
         }
         clearLens -> Modifier.clearLensRim(glassAmount)
         else -> Modifier.glass(CircleShape, emphasis = glassAmount * if (onGlass) 0.8f else 1f)
@@ -123,6 +140,21 @@ fun AppIconView(
         IconInkStyle.Black -> Color.Black
         IconInkStyle.Wallpaper -> drawerInk ?: palette.accent
         IconInkStyle.Auto -> if (onGlass) palette.onGlass else palette.accent
+        IconInkStyle.Duotone -> Color.White
+        IconInkStyle.Luminous -> androidx.compose.ui.graphics.lerp(Color.White, glowColor ?: palette.glow, 0.18f)
+    }
+    val duo = if (duotone) Modifier
+        .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
+        .drawWithContent {
+            drawContent()
+            drawRect(Brush.linearGradient(listOf(tones.first, tones.second), start = Offset.Zero, end = Offset(this.size.width, this.size.height)),
+                blendMode = androidx.compose.ui.graphics.BlendMode.SrcIn)
+        } else Modifier
+    // Full-colour artwork in Duotone: its brightness is remapped onto the two tones.
+    val fullFilter = when {
+        duotone -> ColorFilter.colorMatrix(duotoneMatrix(tones.first, tones.second))
+        luminous -> ColorFilter.colorMatrix(luminousMatrix())
+        else -> null
     }
     // A narrow, cached contrast halo follows only the symbol, not the lens disc. This
     // keeps clear optics legible over bright and dark patches without hiding the photo.
@@ -140,7 +172,7 @@ fun AppIconView(
         val halo = icon?.halo
         val haloFilter = if (contrastHalo) ColorFilter.tint(contrastColor) else glowColor?.let { ColorFilter.tint(it) }
         val haloOpacity = if (contrastHalo) (if (inkStyle.isFixed) 0.60f else 0.80f) else (glowAlpha * 2.2f).coerceAtMost(1f)
-        val haloSize = if (contrastHalo) (if (icon?.lineIsNative == true) 0.96f else 0.84f) else 0.90f
+        val haloSize = if (contrastHalo) (if (icon?.lineIsNative == true) 0.96f else 0.84f) else if (luminous) 1.0f else 0.90f
         onDrawBehind {
             if (light != null) drawCircle(light, radius = r * 0.98f, center = c)
             if (halo != null && haloFilter != null && haloOpacity > 0.01f) {
@@ -156,7 +188,7 @@ fun AppIconView(
 
     // Diffusion: the glow breathes softly past the disc, like light through frosted glass. Drawn on the
     // outer box, outside the disc's clip.
-    val spread = settings.glowDiffusion.coerceIn(0f, 1f)
+    val spread = if (luminous) maxOf(settings.glowDiffusion, 0.7f).coerceIn(0f, 1f) else settings.glowDiffusion.coerceIn(0f, 1f)
     val bloom = Modifier.drawWithCache {
         val r = this.size.minDimension / 2f
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
@@ -178,7 +210,7 @@ fun AppIconView(
                 Image(
                     bitmap = line,
                     contentDescription = app.label,
-                    modifier = Modifier.size(size * (if (i.lineIsNative) 0.96f else 0.84f) * settings.iconSymbolScale),
+                    modifier = Modifier.size(size * (if (i.lineIsNative) 0.96f else 0.84f) * settings.iconSymbolScale).then(duo),
                     colorFilter = ColorFilter.tint(ink),
                     filterQuality = FilterQuality.Medium,
                 )
@@ -188,10 +220,10 @@ fun AppIconView(
                 Modifier.size(size).then(frost).then(glow),
                 contentAlignment = Alignment.Center,
             ) {
-                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (hasBase) 0.70f else 0.92f) * settings.iconSymbolScale), filterQuality = FilterQuality.Medium)
+                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (hasBase) 0.70f else 0.92f) * settings.iconSymbolScale), colorFilter = fullFilter, filterQuality = FilterQuality.Medium)
             }
             else -> Box(Modifier.size(size).then(if (fullHasBase) frost else Modifier).then(glow), contentAlignment = Alignment.Center) {
-                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (fullHasBase) 0.74f else 0.92f) * settings.iconSymbolScale), filterQuality = FilterQuality.Medium)
+                Image(bitmap = i.full, contentDescription = app.label, modifier = Modifier.size(size * (if (fullHasBase) 0.74f else 0.92f) * settings.iconSymbolScale), colorFilter = fullFilter, filterQuality = FilterQuality.Medium)
             }
         }
     }
@@ -209,7 +241,7 @@ private fun Modifier.clearLensRim(amount: Float): Modifier = drawWithCache {
 /** Two texture samples of the actual patch behind this icon. Scroll updates coordinates, not composition. */
 private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, position: () -> Offset,
     light: Boolean, accent: Color, amount: Float, base: IconBaseStyle, clearLens: Boolean,
-    settings: AtmosSettings = AtmosSettings()): Modifier = clip(CircleShape).drawWithCache {
+    settings: AtmosSettings = AtmosSettings(), liquid: app.atmos.ui.glass.LiquidField? = null): Modifier = clip(CircleShape).drawWithCache {
     val isLens = base == IconBaseStyle.Lens
     val wallpaper = if (isLens) backdrop.lens else backdrop.blur
     val radius = size.minDimension / 2f
@@ -249,7 +281,7 @@ private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, posi
                     else { val bg = lo * 0.5f + mean * 0.5f; (0.74f - bg) / (tl - bg).coerceAtLeast(0.05f) }
                 val tintAmount = maxOf(settings.lensTint * (if (clearLens) 0.45f else 1f) * (0.7f + 0.3f * strength), need.coerceIn(0f, 0.82f))
                 drawBead(backdrop, pos.x, pos.y, screen.width, screen.height, settings.lensRefraction * (0.5f + 0.5f * strength),
-                    settings.lensFrost, settings.lensRim, tint, tintAmount)
+                    settings.lensFrost, settings.lensRim, tint, tintAmount, liquid)
             }) return@onDrawBehind
         if (isLens) {
             // At the rounded shoulder the sample broadens and turns inward. The center magnifies.
@@ -295,4 +327,26 @@ fun AppTile(
             )
         }
     }
+}
+
+/** Brightness → a blend of two colours: dark parts take [dark], light parts [light]. Alpha is kept. */
+internal fun duotoneMatrix(dark: Color, light: Color): androidx.compose.ui.graphics.ColorMatrix {
+    val lr = 0.2126f; val lg = 0.7152f; val lb = 0.0722f
+    fun row(d: Float, l: Float) = floatArrayOf((l - d) * lr, (l - d) * lg, (l - d) * lb, 0f, d * 255f)
+    return androidx.compose.ui.graphics.ColorMatrix(
+        row(dark.red, light.red) + row(dark.green, light.green) + row(dark.blue, light.blue) + floatArrayOf(0f, 0f, 0f, 1f, 0f),
+    )
+}
+
+/** Luminous: colour washed toward white light, lifted, so the artwork reads as glowing. */
+internal fun luminousMatrix(): androidx.compose.ui.graphics.ColorMatrix {
+    val k = 0.45f // saturation kept
+    val lr = 0.2126f * (1 - k); val lg = 0.7152f * (1 - k); val lb = 0.0722f * (1 - k)
+    val gain = 1.15f; val lift = 40f
+    return androidx.compose.ui.graphics.ColorMatrix(floatArrayOf(
+        (lr + k) * gain, lg * gain, lb * gain, 0f, lift,
+        lr * gain, (lg + k) * gain, lb * gain, 0f, lift,
+        lr * gain, lg * gain, (lb + k) * gain, 0f, lift,
+        0f, 0f, 0f, 1f, 0f,
+    ))
 }

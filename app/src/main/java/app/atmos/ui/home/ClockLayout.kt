@@ -32,6 +32,10 @@ data class ClockPlacement(
     val surface: SpatialClockSurface? = null,
     val rawScale: Float = scale,
     val alternatives: List<ClockAlternative> = emptyList(),
+    /** The planner's total cost for this pose (lower is better); 0 when not planned. */
+    val quality: Float = 0f,
+    /** Worst numeral's contrast shortfall against 4.5:1, 0 (every numeral clears it) .. 1; 0 when not planned. */
+    val contrast: Float = 0f,
 ) {
     val hasOcclusion: Boolean get() = depth || split?.let { it.hours.behind || it.minutes.behind } == true
 

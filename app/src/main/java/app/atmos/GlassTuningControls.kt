@@ -1,28 +1,10 @@
 package app.atmos
 
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.selection.toggleable
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Slider
-import androidx.compose.material3.Switch
-import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
-import androidx.compose.ui.Alignment
-import androidx.compose.ui.Modifier
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.semantics
-import androidx.compose.ui.unit.dp
 import app.atmos.data.AtmosSettings
+import app.atmos.settings.Reveal
+import app.atmos.settings.SliderRow
+import app.atmos.settings.ToggleRow
 import app.atmos.data.IconStyle
 import app.atmos.data.MAX_ICON_GLASS
 import app.atmos.data.MIN_ICON_GLASS
@@ -60,6 +42,7 @@ internal fun ClockSheenSettings(look: GlassLook, store: GlassClockSettings) {
         onStrength = { v -> store.update { it.copy(edgeStrength = v) } })
 }
 
+/** A finish that can be switched on, with its strength revealed under it (Settings' shared row and slider). */
 @Composable
 private fun FinishControl(
     label: String,
@@ -72,28 +55,8 @@ private fun FinishControl(
     onToggle: (Boolean) -> Unit,
     onStrength: (Float) -> Unit,
 ) {
-    val c = MaterialTheme.colorScheme
-    Row(
-        Modifier.fillMaxWidth().heightIn(min = 56.dp)
-            .toggleable(enabled, enabled = allowed, role = Role.Switch, onValueChange = onToggle)
-            .padding(vertical = 6.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Column(Modifier.weight(1f)) {
-            Text(label, color = if (allowed) c.onSurface else c.onSurfaceVariant)
-            Text(detail, style = MaterialTheme.typography.bodySmall, color = c.onSurfaceVariant)
-        }
-        Switch(checked = enabled, onCheckedChange = null, enabled = allowed)
-    }
-    if (enabled && allowed) {
-        var pending by remember(strength) { mutableFloatStateOf(strength.coerceIn(range)) }
-        Row(Modifier.fillMaxWidth().padding(top = 3.dp), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(strengthLabel, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.weight(1f))
-            Text("${(pending * 100).roundToInt()}%", color = c.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium)
-        }
-        Slider(pending, { pending = it }, valueRange = range, steps = 19,
-            modifier = Modifier.semantics { contentDescription = strengthLabel },
-            onValueChangeFinished = { onStrength(pending) })
+    ToggleRow(label, enabled, supporting = detail, enabled = allowed, onChange = onToggle)
+    Reveal(enabled && allowed) {
+        SliderRow(strengthLabel, strength, range, { "${(it * 100).roundToInt()}%" }, onFinished = onStrength)
     }
 }

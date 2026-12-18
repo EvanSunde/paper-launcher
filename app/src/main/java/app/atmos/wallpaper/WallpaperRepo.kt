@@ -71,7 +71,7 @@ data class WallConfig(
 
 /** Why the depth clock is or isn't showing on the current wallpaper. */
 enum class DepthStatus(val label: String) {
-    NoScene("Depth works with the Atmos live wallpaper"),
+    NoScene("Depth works with the Paper Launcher live wallpaper"),
     Finding("Finding the subject…"),
     ModelDownloading("Downloading Google's depth model; depth appears when it's done"),
     ModelUnavailable("Google Play services can't provide the depth model right now"),
@@ -348,6 +348,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
             bmp.recycle()
             done++
         }
+        prefetchDepth(4)
         if (_scene.value?.profile?.segmented == false) currentId?.let { id -> _entries.value[id]?.let { loadScene(it) } }
     }
 
@@ -442,6 +443,24 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                     DepthReveal.trigger()
                 }
             }
+            // While charging, read depth for the next few photos now, so they arrive with their layers.
+            if (charging()) { kotlinx.coroutines.delay(8_000); prefetchDepth(3) }
+        }
+    }
+
+    private fun charging(): Boolean = runCatching {
+        context.getSystemService(android.os.BatteryManager::class.java).isCharging
+    }.getOrDefault(false)
+
+    /** Depth for the photos most likely to come next (they are read once and cached). */
+    private suspend fun prefetchDepth(count: Int) {
+        if (!spatial.enabled.value) return
+        val (w, h) = screen()
+        val ids = runCatching { bag.take(count).toList() }.getOrDefault(emptyList())
+        for (id in ids) {
+            val e = _entries.value[id] ?: continue
+            val bmp = runCatching { decodeCover(e, w, h) }.getOrNull() ?: continue
+            try { spatial.prefetch(e, bmp) } finally { bmp.recycle() }
         }
     }
 

@@ -157,6 +157,15 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
             .take(max)
     }
 
+    /** One shortcut by id, if the app still publishes it (pinned, dynamic or from its manifest). */
+    fun findShortcut(app: AppEntry, id: String): ShortcutInfo? {
+        if (!launcherApps.hasShortcutHostPermission()) return null
+        val q = LauncherApps.ShortcutQuery().setPackage(app.packageName).setShortcutIds(listOf(id)).setQueryFlags(
+            LauncherApps.ShortcutQuery.FLAG_MATCH_DYNAMIC or LauncherApps.ShortcutQuery.FLAG_MATCH_MANIFEST or LauncherApps.ShortcutQuery.FLAG_MATCH_PINNED,
+        )
+        return runCatching { launcherApps.getShortcuts(q, app.user) }.getOrNull().orEmpty().firstOrNull { it.isEnabled }
+    }
+
     fun startShortcut(s: ShortcutInfo, bounds: Rect?) {
         runCatching { launcherApps.startShortcut(s, bounds, null) }
     }

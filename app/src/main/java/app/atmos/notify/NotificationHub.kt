@@ -30,11 +30,36 @@ import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 
+/** What kind of live thing a notification is, read from its category and structure (never per-app code). */
+enum class LiveKind { Navigation, Call, Timer, Download, Delivery, Sports, Progress }
+
+/** One of a notification's own buttons: its label and position in Notification.actions. */
+@Immutable
+data class NotifAction(val label: String, val index: Int, val semantic: Int = 0, val reply: Boolean = false)
+
 /** Something in progress right now: a ride, a delivery, a timer, navigation, a call, a transfer. */
 @Immutable
 data class LiveItem(
     val key: String, val pkg: String, val title: String, val text: String,
     val progress: Float?, val chronometerBase: Long?, val intent: PendingIntent?, val postTime: Long,
+    val kind: LiveKind = LiveKind.Progress,
+    /** A countdown's end (timers), when the notification counts down to it. */
+    val endsAt: Long? = null,
+    /** The app's own short status ("2 min", "Turn left"), where the platform provides it. */
+    val critical: String? = null,
+    /** The notification's buttons that need no typing (Pause, Stop, Cancel...). */
+    val actions: List<NotifAction> = emptyList(),
+)
+
+enum class AlertKind { MissedCall, Message }
+
+/** A fresh missed call or message still in the shade, with what can be done from Home. */
+@Immutable
+data class AlertItem(
+    val key: String, val pkg: String, val kind: AlertKind, val who: String, val text: String, val time: Long,
+    val reply: NotifAction? = null, val markRead: NotifAction? = null, val call: NotifAction? = null,
+    /** How many people this kind of alert is from (for private summaries). */
+    val people: Int = 1,
 )
 
 /** A message or email that probably needs you, with what Atmos read in it. */
@@ -83,6 +108,9 @@ class NotificationHub(private val context: Context, private val scope: Coroutine
     val live: StateFlow<List<LiveItem>> = _live
     private val _needs = MutableStateFlow<List<NeedItem>>(emptyList())
     val needs: StateFlow<List<NeedItem>> = _needs
+    /** Fresh missed calls and messages that are still in the shade, newest first. */
+    private val _alerts = MutableStateFlow<List<AlertItem>>(emptyList())
+    val alerts: StateFlow<List<AlertItem>> = _alerts
     private val _codes = MutableStateFlow<List<CodeItem>>(emptyList())
     val codes: StateFlow<List<CodeItem>> = _codes
     private val _media = MutableStateFlow<MediaState?>(null)
@@ -179,6 +207,25 @@ class NotificationHub(private val context: Context, private val scope: Coroutine
         }
         val launch = context.packageManager.getLaunchIntentForPackage(pkg)?.addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK) ?: return false
         return runCatching { context.startActivity(launch); true }.getOrDefault(false)
+    }
+
+    /** Runs one of a notification's own buttons. */
+    fun runAction(key: String, index: Int): Boolean {
+        val a = active[key]?.sbn?.notification?.actions?.getOrNull(index) ?: return false
+        return runCatching { a.actionIntent.send(); true }.getOrDefault(false)
+    }
+
+    /** Sends [text] through the notification's own reply box (RemoteInput), as Android's shade would. */
+    fun reply(key: String, index: Int, text: String): Boolean {
+        val a = active[key]?.sbn?.notification?.actions?.getOrNull(index) ?: return false
+        val inputs = a.remoteInputs?.takeIf { it.isNotEmpty() } ?: return false
+        val free = inputs.firstOrNull { it.allowFreeFormInput } ?: return false
+        return runCatching {
+            val intent = android.content.Intent()
+            android.app.RemoteInput.addResultsToIntent(inputs, intent, android.os.Bundle().apply { putCharSequence(free.resultKey, text) })
+            a.actionIntent.send(context, 0, intent)
+            pending.remove(key); publish(); true
+        }.getOrDefault(false)
     }
 
     fun openLive(item: LiveItem) { runCatching { item.intent?.send() } ?: open(item.key, item.pkg) }
@@ -307,18 +354,52 @@ class NotificationHub(private val context: Context, private val scope: Coroutine
             val liveCategory = n.category in setOf(Notification.CATEGORY_NAVIGATION, Notification.CATEGORY_CALL, Notification.CATEGORY_STOPWATCH, Notification.CATEGORY_PROGRESS)
             val delivery = Extractor.read(i.title + " " + i.text).delivery
             if (n.category == Notification.CATEGORY_TRANSPORT) return@mapNotNull null // media is its own tile
-            if (!(max > 0 || indeterminate || chrono || liveCategory || delivery)) return@mapNotNull null
+            if (!(max > 0 || indeterminate || chrono || liveCategory || delivery || SPORTS.containsMatchIn(i.title + " " + i.text))) return@mapNotNull null
+            val countDown = chrono && ex.getBoolean(Notification.EXTRA_CHRONOMETER_COUNT_DOWN)
+            val kind = classifyLive(n.category, i.sbn.packageName, i.title + " " + i.text, max > 0 || indeterminate, chrono, delivery)
             LiveItem(
                 i.sbn.key, i.sbn.packageName, i.title.ifEmpty { appLabel(i.sbn.packageName) }, i.text,
                 if (max > 0) prog.toFloat() / max else null, if (chrono) n.`when` else null, n.contentIntent, i.sbn.postTime,
+                kind = kind,
+                endsAt = if (countDown && n.`when` > now) n.`when` else null,
+                critical = criticalText(n),
+                actions = n.actions.orEmpty().withIndex().filter { (_, a) -> a.remoteInputs.isNullOrEmpty() && !a.title.isNullOrBlank() }
+                    .map { (ix, a) -> NotifAction(a.title.toString(), ix, a.semanticAction) }.take(3),
             )
         }.sortedByDescending { it.postTime }.take(4)
+
+        // Fresh missed calls and messages that can be answered from Home.
+        val recent = active.values.filter { i ->
+            !i.ongoing && now - i.sbn.postTime < 3 * 3_600_000L &&
+                (i.sbn.notification.category == Notification.CATEGORY_MISSED_CALL || (i.isMessage && i.sbn.notification.category != Notification.CATEGORY_EMAIL))
+        }.sortedByDescending { it.sbn.postTime }
+        val people = recent.map { it.sender.ifEmpty { it.title } }.distinct().size.coerceAtLeast(1)
+        _alerts.value = recent.take(4).map { i ->
+            val n = i.sbn.notification
+            val acts = n.actions.orEmpty().withIndex().toList()
+            fun sem(s: Int) = acts.firstOrNull { it.value.semanticAction == s }?.let { NotifAction(it.value.title?.toString().orEmpty(), it.index, s) }
+            val reply = acts.firstOrNull { (_, a) -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
+                ?.let { NotifAction(it.value.title?.toString() ?: "Reply", it.index, it.value.semanticAction, reply = true) }
+            AlertItem(
+                i.sbn.key, i.sbn.packageName,
+                if (n.category == Notification.CATEGORY_MISSED_CALL) AlertKind.MissedCall else AlertKind.Message,
+                i.sender.ifEmpty { i.title.ifEmpty { appLabel(i.sbn.packageName) } }, i.text.take(200), i.sbn.postTime,
+                reply = reply, markRead = sem(Notification.Action.SEMANTIC_ACTION_MARK_AS_READ),
+                call = sem(Notification.Action.SEMANTIC_ACTION_CALL), people = people,
+            )
+        }
 
         // Catch-up: unread, non-ongoing notifications grouped by person or app.
         val unread = active.values.filter { !it.ongoing }
         _badges.value = unread.map { it.sbn.packageName }.toSet()
         _digest.value = unread.groupBy { if (it.isMessage) it.sender.ifEmpty { appLabel(it.sbn.packageName) } else appLabel(it.sbn.packageName) }
             .map { (k, v) -> DigestGroup(k, v.size) }.sortedByDescending { it.count }.take(6)
+    }
+
+    /** The platform's short critical text (Android 16+), or the app's sub-text as a fallback. */
+    private fun criticalText(n: Notification): String? {
+        if (android.os.Build.VERSION.SDK_INT >= 36) runCatching { n.shortCriticalText?.toString() }.getOrNull()?.takeIf { it.isNotBlank() }?.let { return it }
+        return null
     }
 
     /**
@@ -439,9 +520,25 @@ class NotificationHub(private val context: Context, private val scope: Coroutine
     }
 
     @androidx.annotation.VisibleForTesting
-    fun setForPreview(live: List<LiveItem>, needs: List<NeedItem>, media: MediaState?, digest: List<DigestGroup>, codes: List<CodeItem> = emptyList()) {
+    fun setForPreview(live: List<LiveItem>, needs: List<NeedItem>, media: MediaState?, digest: List<DigestGroup>, codes: List<CodeItem> = emptyList(), alerts: List<AlertItem> = emptyList()) {
+        _alerts.value = alerts
         _live.value = live; _needs.value = needs; _media.value = media; _digest.value = digest; _codes.value = codes; _connected.value = true
     }
+}
+
+private val SPORTS = Regex("""\b\d{1,3}\s*[-–:]\s*\d{1,3}\b.*\b(live|ft|ht|full[- ]time|half[- ]time|innings|overs?|wkts?|quarter|q[1-4]|set|inning|period)\b|\b(live|ft|ht)\b.*\b\d{1,3}\s*[-–:]\s*\d{1,3}\b|\b\d{1,3}/\d{1,2}\s*\(\d{1,2}(?:\.\d)?\s*ov""", RegexOption.IGNORE_CASE)
+private val DOWNLOADING = Regex("""\b(download|downloading|uploading|upload|transferring|installing|updating)\b""", RegexOption.IGNORE_CASE)
+private val TIMER = Regex("""\b(timer|countdown|stopwatch)\b""", RegexOption.IGNORE_CASE)
+
+/** Pure classification from standard notification facts; tested without a device. */
+internal fun classifyLive(category: String?, pkg: String, text: String, hasProgress: Boolean, chrono: Boolean, delivery: Boolean): LiveKind = when {
+    category == Notification.CATEGORY_NAVIGATION -> LiveKind.Navigation
+    category == Notification.CATEGORY_CALL -> LiveKind.Call
+    category == Notification.CATEGORY_STOPWATCH || TIMER.containsMatchIn(text) || (chrono && pkg.contains("clock", ignoreCase = true)) -> LiveKind.Timer
+    delivery -> LiveKind.Delivery
+    SPORTS.containsMatchIn(text) -> LiveKind.Sports
+    hasProgress && (category == Notification.CATEGORY_PROGRESS || DOWNLOADING.containsMatchIn(text)) -> LiveKind.Download
+    else -> LiveKind.Progress
 }
 
 class AtmosNotificationListener : NotificationListenerService() {

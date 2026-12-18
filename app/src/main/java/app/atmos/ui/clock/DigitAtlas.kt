@@ -32,7 +32,11 @@ class Glyph(
 }
 
 /** Roboto Flex settings for one clock face. YTFI = figure height (taller digits), a Flex parametric axis. */
-data class FontSpec(val weight: Int, val width: Float, val grade: Int = 0, val figureHeight: Int = 738) {
+data class FontSpec(
+    val weight: Int, val width: Float, val grade: Int = 0, val figureHeight: Int = 738,
+    /** Outline mask stroke, as a fraction of the size. */
+    val stroke: Float = 0.02f,
+) {
     fun variation() = "'wght' $weight, 'wdth' $width, 'opsz' 144, 'GRAD' $grade, 'YTFI' $figureHeight"
 }
 
@@ -55,19 +59,19 @@ class DigitAtlas(
 
     companion object {
         const val CHARS = "0123456789:"
-        private val cache = LruCache<String, DigitAtlas>(4)
+        private val cache = LruCache<String, DigitAtlas>(6)
         @Volatile private var fontFile: File? = null
 
         fun cached(spec: FontSpec, sizePx: Float): DigitAtlas? = cache.get(key(spec, sizePx))
 
-        private fun key(spec: FontSpec, sizePx: Float) = "${spec.variation()}@${sizePx.toInt()}"
+        private fun key(spec: FontSpec, sizePx: Float) = "${spec.variation()}/${spec.stroke}@${sizePx.toInt()}"
 
         /** Builds (or returns) the atlas. Call off the main thread: ~10–30 ms for a large face. */
         fun get(context: Context, spec: FontSpec, sizePx: Float): DigitAtlas {
             cache.get(key(spec, sizePx))?.let { return it }
             val tf = typeface(context, spec)
             val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply { typeface = tf; textSize = sizePx; color = android.graphics.Color.WHITE }
-            val stroke = Paint(paint).apply { style = Paint.Style.STROKE; strokeWidth = max(1.5f, sizePx * 0.02f); strokeJoin = Paint.Join.ROUND }
+            val stroke = Paint(paint).apply { style = Paint.Style.STROKE; strokeWidth = max(1.5f, sizePx * spec.stroke); strokeJoin = Paint.Join.ROUND }
             val pad = (sizePx * 0.14f).toInt().coerceAtLeast(6)
             val fill = HashMap<Char, Glyph>(); val line = HashMap<Char, Glyph>(); val soft = HashMap<Char, Glyph>()
             var cap = 0f; var maxAdv = 0f

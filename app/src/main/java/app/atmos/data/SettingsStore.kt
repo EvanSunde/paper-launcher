@@ -148,6 +148,24 @@ data class AtmosSettings(
     val waterFlow: Boolean = true,
     val waterMotion: Boolean = true,
     val widgetBackground: String = "Glass",
+    /** Glass ripples where you tap and its light follows the phone's tilt. */
+    val glassReactive: Boolean = true,
+    /** 0..1: how far layers move and how much glass swells in the liquid response. */
+    val liquidAmount: Float = 0.6f,
+    /** A tap also sends a ripple through the glass. */
+    val touchRipples: Boolean = false,
+    // Intelligence (0.18)
+    /** Home's glance shows only what kind of thing it is ("Message from 1 contact", "Event in 10 min"). */
+    val glancePrivate: Boolean = false,
+    /** Suggest app shortcuts you usually start around now, on Home and in the drawer. */
+    val actionSuggestions: Boolean = true,
+    /** Urgent, actionable items (navigation, a call, an event about to start) open their detail by themselves. */
+    val glanceAutoExpand: Boolean = true,
+    // Clock studio (0.18)
+    /** The clock's typography and material are composed for each wallpaper (off: the fixed faces). */
+    val clockGenerative: Boolean = true,
+    /** Changed digits slide and soften into the next minute. */
+    val clockDigitMotion: Boolean = true,
 ) {
     val glassSpec: app.atmos.ui.glass.GlassSpec get() = app.atmos.ui.glass.GlassSpec(
         darkness = if (glassAutoDarkness) null else glassDarkness, clarity = glassClarity, vibrancy = glassVibrancy,
@@ -215,6 +233,13 @@ class SettingsStore(context: Context) {
         waterFlow = prefs.getBoolean("waterFlow", true),
         waterMotion = prefs.getBoolean("waterMotion", true),
         widgetBackground = prefs.getString("widgetBackground", null) ?: "Glass",
+        glassReactive = prefs.getBoolean("glassReactive", true),
+        liquidAmount = prefs.getFloat("liquidAmount", 0.6f),
+        touchRipples = prefs.getBoolean("touchRipples", false),
+        // Intelligence (0.18)
+        glancePrivate = prefs.getBoolean("glancePrivate", false),
+        actionSuggestions = prefs.getBoolean("actionSuggestions", true),
+        glanceAutoExpand = prefs.getBoolean("glanceAutoExpand", true),
         glowIntensity = prefs.getFloat("glowIntensity", 0.6f),
         clockMode = enumOr(prefs.getString("clockMode", null), ClockMode.Balanced),
         animateAppTransitions = prefs.getBoolean("animateAppTransitions", true),
@@ -285,6 +310,9 @@ class SettingsStore(context: Context) {
         menuSurfaceTone = enumOr(prefs.getString("menuSurfaceTone", null), SurfaceTone.Wallpaper),
         menuGlassDensity = prefs.getFloat("menuGlassDensity", 0.54f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.54f,
         clockInkTint = prefs.getFloat("clockInkTint", 1f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 1f,
+        // Clock studio (0.18)
+        clockGenerative = prefs.getBoolean("clockGenerative", true),
+        clockDigitMotion = prefs.getBoolean("clockDigitMotion", true),
     )
 
     private fun write(s: AtmosSettings) {
@@ -381,6 +409,16 @@ class SettingsStore(context: Context) {
             .putBoolean("waterFlow", s.waterFlow)
             .putBoolean("waterMotion", s.waterMotion)
             .putString("widgetBackground", s.widgetBackground)
+            .putBoolean("glassReactive", s.glassReactive)
+            .putFloat("liquidAmount", s.liquidAmount)
+            .putBoolean("touchRipples", s.touchRipples)
+            // Intelligence (0.18)
+            .putBoolean("glancePrivate", s.glancePrivate)
+            .putBoolean("actionSuggestions", s.actionSuggestions)
+            .putBoolean("glanceAutoExpand", s.glanceAutoExpand)
+            // Clock studio (0.18)
+            .putBoolean("clockGenerative", s.clockGenerative)
+            .putBoolean("clockDigitMotion", s.clockDigitMotion)
             .apply()
     }
 

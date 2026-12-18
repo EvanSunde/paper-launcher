@@ -244,7 +244,7 @@ class WeatherSource(private val c: Context) {
     private fun http(url: String): String {
         val conn = URL(url).openConnection() as HttpURLConnection
         conn.connectTimeout = 8000; conn.readTimeout = 8000
-        conn.setRequestProperty("User-Agent", "Atmos-Launcher")
+        conn.setRequestProperty("User-Agent", "Paper-Launcher")
         return conn.inputStream.bufferedReader().use { it.readText() }.also { conn.disconnect() }
     }
 }
