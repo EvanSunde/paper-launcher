@@ -13,7 +13,7 @@ android {
         minSdk = 31
         targetSdk = 35
         versionCode = 25
-        versionName = "0.18.2"
+        versionName = "0.19"
         // Ship one APK for 32-bit and 64-bit ARM devices.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }
