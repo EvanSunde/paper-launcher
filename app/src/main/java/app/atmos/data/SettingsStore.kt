@@ -118,6 +118,8 @@ data class AtmosSettings(
     val stationSingleColumn: Boolean = false,
     val drawerFrost: Boolean = true,
     val drawerReactiveGlass: Boolean = true,
+    /** The drawer's leading edge follows the wallpaper's contour as it starts to rise, and takes its colours. */
+    val drawerFollowsWallpaper: Boolean = true,
     val stationSurfaceTone: SurfaceTone = SurfaceTone.Wallpaper,
     val stationGlassDensity: Float = 0.36f,
     val menuSurfaceTone: SurfaceTone = SurfaceTone.Wallpaper,
@@ -177,6 +179,7 @@ data class AtmosSettings(
     // Memory (0.19)
     /** Learn clock style and placement from one wallpaper and carry it to others (off: every wallpaper starts fresh). */
     val clockStyleLearning: Boolean = false,
+    val glanceFollowsClock: Boolean = true,
     /** Learn where you keep the clock clear of (top edge, thumb, widgets) on every wallpaper. */
     val clockErgonomicLearning: Boolean = true,
 ) {
@@ -316,6 +319,7 @@ class SettingsStore(context: Context) {
         stationSingleColumn = prefs.getBoolean("stationSingleColumn", false),
         drawerFrost = prefs.getBoolean("drawerFrost", true),
         drawerReactiveGlass = prefs.getBoolean("drawerReactiveGlass", true),
+        drawerFollowsWallpaper = prefs.getBoolean("drawerFollowsWallpaper", true),
         clockPerspectiveStrength = prefs.getFloat("clockPerspectiveStrength", 0.70f)
             .takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.70f,
         stationSurfaceTone = enumOr(prefs.getString("stationSurfaceTone", null), SurfaceTone.Wallpaper),
@@ -333,6 +337,7 @@ class SettingsStore(context: Context) {
         clockGlassGlow = prefs.getFloat("clockGlassGlow", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
         // Memory (0.19)
         clockStyleLearning = prefs.getBoolean("clockStyleLearning", false),
+        glanceFollowsClock = prefs.getBoolean("glanceFollowsClock", true),
         clockErgonomicLearning = prefs.getBoolean("clockErgonomicLearning", true),
     )
 
@@ -401,6 +406,7 @@ class SettingsStore(context: Context) {
             .putBoolean("stationSingleColumn", s.stationSingleColumn)
             .putBoolean("drawerFrost", s.drawerFrost)
             .putBoolean("drawerReactiveGlass", s.drawerReactiveGlass)
+            .putBoolean("drawerFollowsWallpaper", s.drawerFollowsWallpaper)
             .putFloat("clockPerspectiveStrength", s.clockPerspectiveStrength.coerceIn(0f, 1f))
             .putString("stationSurfaceTone", s.stationSurfaceTone.name)
             .putFloat("stationGlassDensity", s.stationGlassDensity)
@@ -447,6 +453,7 @@ class SettingsStore(context: Context) {
             .putFloat("clockGlassGlow", s.clockGlassGlow)
             // Memory (0.19)
             .putBoolean("clockStyleLearning", s.clockStyleLearning)
+            .putBoolean("glanceFollowsClock", s.glanceFollowsClock)
             .putBoolean("clockErgonomicLearning", s.clockErgonomicLearning)
             .apply()
     }

@@ -56,7 +56,10 @@ object ClockGenerator {
     data class Generated(val style: ClockStyle, val placement: ClockPlacement, val score: Float)
 
     private const val SLACK = 0.30f
-    const val CANDIDATES = 10
+    /** At least this many styles are judged; more while the time budget lasts, up to [MAX_CANDIDATES]. */
+    const val CANDIDATES = 12
+    const val MAX_CANDIDATES = 64
+    private const val BUDGET_MS = 300L
 
     // ------------------------------------------------------------------------------------ reading
 
@@ -119,6 +122,26 @@ object ClockGenerator {
             ClockMood.Night to c(if (t.brightness < 0.09f) 0.55f + (if (any("night", "city", "neon", "light", "street")) 0.45f else 0f) else 0f),
             ClockMood.Open to 0.35f + t.skyCalm * 0.3f,
         )
+    }
+
+    /**
+     * Leans the tendencies with what the wallpaper is understood to show, when it has been read. The photo's
+     * own measurements stay in charge: a concept only adds up to a third of a mood's weight.
+     */
+    fun blend(moods: Map<ClockMood, Float>, semantics: app.atmos.wallpaper.SceneSemantics?): Map<ClockMood, Float> {
+        if (semantics == null || semantics.concepts.isEmpty()) return moods
+        fun s(vararg ids: String) = ids.maxOf { semantics.score(it) }
+        val lean = mapOf(
+            ClockMood.Mountain to s("mountain", "landscape", "snow", "desert"),
+            ClockMood.Portrait to s("portrait", "animal"),
+            ClockMood.Architecture to s("architecture", "city", "interior", "car"),
+            ClockMood.Ocean to s("ocean", "beach", "water"),
+            ClockMood.Forest to s("forest", "flowers"),
+            ClockMood.Minimal to s("minimal", "abstract", "graphic", "monochrome", "pastel"),
+            ClockMood.Night to s("night", "neon", "cyberpunk", "space"),
+            ClockMood.Open to s("sky", "fog", "calm", "sunset"),
+        )
+        return moods.mapValues { (k, v) -> (v + (lean[k] ?: 0f).coerceIn(0f, 1f) * 0.45f).coerceAtMost(1.4f) }
     }
 
     // ------------------------------------------------------------------------------------ sampling
@@ -252,15 +275,23 @@ object ClockGenerator {
      */
     fun generate(
         base: ClockPlanner.Input, autoFace: ClockFace, fixed: ClockFace? = null, geometry: SceneGeometry? = null,
-        seed: Int = base.profile.id.hashCode(), count: Int = CANDIDATES,
+        seed: Int = base.profile.id.hashCode(), count: Int = CANDIDATES, budgetMs: Long = BUDGET_MS,
+        semantics: app.atmos.wallpaper.SceneSemantics? = null,
     ): List<Generated> {
         val t = traits(base, geometry)
-        val moods = tendencies(t, autoFace)
-        val scored = (0 until count).mapNotNull { i ->
+        val moods = blend(tendencies(t, autoFace), semantics)
+        // Judge at least [count]; keep sampling while the budget lasts, so a quick photo gets a wider search.
+        val started = android.os.SystemClock.elapsedRealtime()
+        val limit = max(count, MAX_CANDIDATES)
+        val raw = ArrayList<Generated>(limit)
+        var i = 0
+        while (i < limit && (i < count || android.os.SystemClock.elapsedRealtime() - started < budgetMs)) {
             val style = sample(seed * 31 + i * 7919, t, moods, base.mode, autoFace, fixed)
-            val placement = runCatching { ClockPlanner.plan(base.with(style, coarse = true)) }.getOrNull() ?: return@mapNotNull null
-            Generated(style, placement, score(style, placement, t, moods))
-        }.sortedWith(compareBy({ it.placement.contrast > ClockPlanner.LEGIBLE }, { it.score }))
+            i++
+            val placement = runCatching { ClockPlanner.plan(base.with(style, coarse = true)) }.getOrNull() ?: continue
+            raw += Generated(style, placement, score(style, placement, t, moods))
+        }
+        val scored = raw.sortedWith(compareBy({ it.placement.contrast > ClockPlanner.LEGIBLE }, { it.score }))
         val best = scored.firstOrNull() ?: return emptyList()
         val kept = ArrayList<Generated>()
         for (g in scored) {

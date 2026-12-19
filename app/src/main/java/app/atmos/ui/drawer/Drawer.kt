@@ -50,6 +50,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -72,6 +73,7 @@ import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
@@ -167,8 +169,13 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
     val wallpaperPalette = LocalPalette.current
     val settings = LocalSettings.current
     val backdrop = LocalBackdrop.current
-    val appearance = remember(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor) {
-        drawerAppearance(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor)
+    val wallpaperMap by app.atmos.wallpaper.WallpaperMapHub.current.collectAsState()
+    val follow = settings.drawerFollowsWallpaper
+    // The part of the wallpaper the drawer rises over first: its lower half.
+    val under = remember(wallpaperMap, follow) { wallpaperMap?.takeIf { follow }?.band(0.55f, 1f) }
+    val contour = remember(wallpaperMap, follow) { wallpaperMap?.takeIf { follow }?.contour(CONTOUR_SAMPLES) }
+    val appearance = remember(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor, under) {
+        drawerAppearance(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor, under)
     }
     val iconInk = remember(wallpaperPalette, appearance.palette.isLight) {
         val hue = OkLch.from(wallpaperPalette.accent)
@@ -291,6 +298,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         compositingStrategy = CompositingStrategy.ModulateAlpha
                     }
                     .clip(shape)
+                    .contourEdge(contour, appearance.palette.glow, drawerProgress)
                     .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec, app.atmos.ui.glass.LocalLiquid.current) { controller.drawerTravelPx }
                     .then(if (openForAccessibility) Modifier else Modifier.semantics { hideFromAccessibility() })
                     .testTag("paper-drawer")
@@ -564,10 +572,15 @@ private fun drawerFilters(apps: List<AppEntry>, counts: Map<String, Float>, now:
 
 internal data class DrawerAppearance(val palette: AtmosPalette, val top: Color, val middle: Color, val bottom: Color)
 
-internal fun drawerAppearance(wallpaper: AtmosPalette, mode: DrawerTintMode, strength: Float, custom: String): DrawerAppearance {
+internal fun drawerAppearance(
+    wallpaper: AtmosPalette, mode: DrawerTintMode, strength: Float, custom: String,
+    under: app.atmos.wallpaper.WallpaperMap.Region? = null,
+): DrawerAppearance {
     val tone = when (mode) {
         DrawerTintMode.Neutral -> OkLch(0.5, 0.0, 0.0)
-        DrawerTintMode.Wallpaper -> OkLch.from(wallpaper.accent)
+        // The colour of what the drawer rises over, when that patch has one; else the wallpaper's accent.
+        DrawerTintMode.Wallpaper -> under?.takeIf { it.chroma > 0.025f }?.let { OkLch(0.5, (it.chroma * 1.3).coerceAtMost(0.14), it.hue.toDouble()) }
+            ?: OkLch.from(wallpaper.accent)
         DrawerTintMode.Custom -> custom.trim().removePrefix("#").takeIf { it.matches(Regex("[0-9a-fA-F]{6}")) }
             ?.toLongOrNull(16)?.let { OkLch.fromArgb(0xff000000.toInt() or it.toInt()) } ?: OkLch.from(wallpaper.accent)
     }
@@ -591,6 +604,40 @@ internal fun drawerAppearance(wallpaper: AtmosPalette, mode: DrawerTintMode, str
     )
     return DrawerAppearance(palette, top, middle, bottom)
 }
+
+private const val CONTOUR_SAMPLES = 24
+
+/**
+ * For the first stretch of its travel the drawer's leading edge is not a ruler line: it dips where the
+ * wallpaper below is busy and rides high over calm ground, like glass settling on the picture, then
+ * flattens out by 40% open. A soft glow in the drawer's accent traces it. Costs nothing once past 40%.
+ */
+private fun Modifier.contourEdge(contour: FloatArray?, glow: Color, progress: () -> Float): Modifier =
+    if (contour == null) this else drawWithCache {
+        val path = androidx.compose.ui.graphics.Path()
+        val edge = androidx.compose.ui.graphics.Path()
+        val amplitude = 26.dp.toPx()
+        val line = Stroke(2.dp.toPx())
+        onDrawWithContent {
+            val p = progress()
+            val f = (1f - p / 0.4f).coerceIn(0f, 1f).let { it * it }
+            if (f <= 0.001f) { drawContent(); return@onDrawWithContent }
+            path.reset()
+            val n = contour.size
+            fun yAt(i: Int) = amplitude * f * (0.25f + 0.75f * contour[i.coerceIn(0, n - 1)])
+            path.moveTo(0f, yAt(0))
+            for (i in 0 until n) {
+                val x0 = i / (n - 1f) * size.width
+                val x1 = (i + 1) / (n - 1f) * size.width
+                val y0 = yAt(i); val y1 = yAt(i + 1)
+                if (i < n - 1) path.quadraticTo(x0, y0, (x0 + x1) / 2f, (y0 + y1) / 2f) else path.lineTo(x0, y0)
+            }
+            edge.reset(); edge.addPath(path)
+            path.lineTo(size.width, size.height); path.lineTo(0f, size.height); path.close()
+            clipPath(path) { this@onDrawWithContent.drawContent() }
+            drawPath(edge, glow.copy(alpha = 0.55f * f), style = line)
+        }
+    }
 
 private fun Modifier.drawerVeil(
     appearance: DrawerAppearance,

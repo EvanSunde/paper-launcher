@@ -1,6 +1,8 @@
 package app.atmos.ui.clock
 
 import androidx.compose.runtime.Immutable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import app.atmos.data.ClockLayer
 import org.json.JSONObject
 
@@ -97,4 +99,19 @@ data class ClockStyle(
             )
         }.getOrNull()
     }
+}
+
+/**
+ * The generated style on screen now, so the date and glance under the clock can take a quiet cut of the
+ * same type. Written by the home stage; read in composition.
+ */
+object ClockTypeEcho {
+    var style by androidx.compose.runtime.mutableStateOf<ClockStyle?>(null)
+
+    /** Roboto Flex axes for small text that belongs with [s]: its width and grade, a calmer weight. */
+    fun companion(s: ClockStyle): Triple<Int, Float, Int> = Triple(
+        (s.weight * 0.45f + 300f).toInt().coerceIn(380, 640),
+        s.width.coerceIn(78f, 122f),
+        s.grade.coerceIn(-50, 80),
+    )
 }

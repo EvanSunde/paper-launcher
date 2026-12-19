@@ -322,7 +322,14 @@ object ClockPlanner {
 
     private data class GlyphRead(val cost: Float, val ink: InkPlan, val contrast: Float)
 
-    /** Stable sample of every possible numeral in each slot. Contrast ignores hidden ink only. */
+    /** The largest numeral the tens slot at ([row], [col]) can hold; a half of a split clock may be either part. */
+    internal fun tensLimit(row: Int, col: Int, cols: Int, rows: Int): Int = when {
+        cols == 4 -> if (col == 0) 2 else 5
+        rows == 2 -> if (row == 0) 2 else 5
+        else -> 5
+    }
+
+    /** Stable sample of every numeral each slot can show, judged by its worst one. Contrast ignores hidden ink only. */
     private fun glyphRead(
         inp: Input, glyphs: List<FloatArray>, x: Float, y: Float, w: Float, h: Float,
         behind: Boolean, stacked: Boolean?, board: Boolean = false,
@@ -343,7 +350,9 @@ object ClockPlanner {
         for (row in 0 until rows) for (col in 0 until cols) {
             val gx = x + (col + if (cols == 4 && col >= 2) separator else 0f) * advance
             val gy = y + row * cap * (1f + gap)
-            for (glyph in glyphs) {
+            for ((digit, glyph) in glyphs.withIndex()) {
+                // Only the numerals this slot can show: the tens of the hour never pass 2, of the minute 5.
+                if (col % 2 == 0 && digit > tensLimit(row, col, cols, rows)) continue
                 var hide = 0f; var count = 0
                 var light = 0f; var dark = 0f; var visible = 0f
                 var upper = 0f; var lower = 0f; var upperN = 0; var lowerN = 0

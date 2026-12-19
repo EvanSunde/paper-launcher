@@ -279,6 +279,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Paper wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("At a glance", Page.Home, "At a glance", "glance relevance situation meeting timer navigation delivery missed call reply suggestions actions shortcuts private hide details sensitive"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous duotone two tone glowing"),
+        SettingMatch("Icon look", Page.Look, "Icon look", "icon preset original wallpaper glass brand adaptive"),
         SettingMatch("Frosted glass panes", Page.Effects, "Frosted glass", "frost blur darkness clarity vibrancy grain edge light drawer station dock cards auto manual"),
         SettingMatch("Liquid response", Page.Effects, "Liquid response", "reactive touch finger light swell stretch gel squash sway tilt swipe velocity water ripple tap"),
         SettingMatch("Icon glass lens", Page.Effects, "Icon glass", "bead lens refraction frost rim tint icon glass glow diffusion symbol size"),
@@ -574,6 +575,11 @@ class SettingsActivity : ComponentActivity() {
                 store.update { it.copy(clockDigitMotion = v) }
             }
             ToggleRow("Split hours and minutes around the subject", s.splitClock) { v -> store.update { it.copy(splitClock = v) } }
+            ToggleRow("Allow diagonal placement", s.splitAnywhere, enabled = s.splitClock) { v -> store.update { it.copy(splitAnywhere = v) } }
+            ToggleRow("Date and glance take the clock's type", s.glanceFollowsClock,
+                supporting = "The line under the clock uses a quiet cut of the same typeface: its weight and width.") { v ->
+                store.update { it.copy(glanceFollowsClock = v) }
+            }
         }
         SettingsSection("Memory", "Your adjustments to the clock on a wallpaper are always kept for that wallpaper.") {
             ToggleRow("Keep clear of where I always move it", s.clockErgonomicLearning,
@@ -584,7 +590,6 @@ class SettingsActivity : ComponentActivity() {
                 supporting = "Off: every wallpaper gets its own fresh composition. On: placement you chose on similar photos is preferred.") { v ->
                 store.update { it.copy(clockStyleLearning = v) }
             }
-            ToggleRow("Allow diagonal placement", s.splitAnywhere, enabled = s.splitClock) { v -> store.update { it.copy(splitAnywhere = v) } }
         }
     }
 
@@ -841,6 +846,13 @@ class SettingsActivity : ComponentActivity() {
                 "Dock" to look(dock, draft.dockIconInk, draft.dockIconGlassStrength, false),
                 "Drawer" to look(drawer, draft.drawerIconInk, draft.drawerIconGlassStrength, draft.drawerLensDarkBacking),
             ))
+        }
+        SettingsSection("Icon look", "One tap sets the style, base, colour and glow below.") {
+            val preset = app.atmos.data.IconPreset.of(s)
+            RadioRows<app.atmos.data.IconPreset?>(app.atmos.data.IconPreset.entries, preset, { it?.label.orEmpty() }, { it?.blurb }) { p ->
+                if (p != null) store.update { p.apply(it) }
+            }
+            if (preset == null) InfoRow("Custom: your own mix of the settings below.")
         }
         SettingsSection("Icons") {
             SegmentedRow("Icon style", IconStyle.entries, s.iconStyle, { it.name }) { v -> store.update { it.copy(iconStyle = v) } }
@@ -1169,6 +1181,9 @@ class SettingsActivity : ComponentActivity() {
                 store.update { it.copy(drawerFrost = v) }
             }
             ToggleRow("Light follows drawer motion", s.drawerReactiveGlass, enabled = s.drawerFrost) { v -> store.update { it.copy(drawerReactiveGlass = v) } }
+            ToggleRow("Edge and colour follow the wallpaper", s.drawerFollowsWallpaper, supporting = "The rising edge traces the picture, and the accent comes from what is under it.") { v ->
+                store.update { it.copy(drawerFollowsWallpaper = v) }
+            }
             SegmentedRow("Tint source", DrawerTintMode.entries, s.drawerTintMode, { it.label }) { v -> store.update { it.copy(drawerTintMode = v) } }
             Reveal(s.drawerTintMode != DrawerTintMode.Neutral) {
                 SliderRow("Tint strength", s.drawerTintStrength, 0f..1f, ::pct, onLive = { v -> draft = draft.copy(drawerTintStrength = v) }) { v ->

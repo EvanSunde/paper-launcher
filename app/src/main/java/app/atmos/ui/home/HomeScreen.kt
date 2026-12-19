@@ -80,6 +80,7 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.em
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.atmos.atmos
@@ -310,10 +311,15 @@ private fun GlanceLine(now: Long, glance: GlanceState, controller: LauncherContr
             onThreshold = { controller.haptics.threshold() },
         ),
     ) { t ->
+        val clockType = app.atmos.ui.clock.ClockTypeEcho.style?.takeIf { LocalSettings.current.glanceFollowsClock }
+        val family = remember(clockType) {
+            clockType?.let { val (w, wd, g) = app.atmos.ui.clock.ClockTypeEcho.companion(it); Flex.family(w, wd, 16f, g) } ?: Flex.uiMedium
+        }
         Text(
             t,
             style = TextStyle(
-                fontFamily = Flex.uiMedium, fontSize = 16.sp,
+                fontFamily = family, fontSize = 16.sp,
+                letterSpacing = (clockType?.tracking?.coerceIn(-0.01f, 0.04f) ?: 0f).em,
                 color = if (LocalGlanceShadow.current > 0.3f) palette.onWallpaper else palette.onWallpaperMuted,
                 shadow = LocalGlanceShadow.current.takeIf { it > 0.05f }?.let { k ->
                     androidx.compose.ui.graphics.Shadow(if (palette.isLight) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f * k) else androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.75f * k), blurRadius = 10f + 14f * k)
