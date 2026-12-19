@@ -129,6 +129,7 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
+import app.atmos.search.Commands
 import app.atmos.search.SearchEngine
 import app.atmos.search.SearchResult
 import app.atmos.ui.LauncherController
@@ -923,6 +924,16 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
             if (sc >= 70) pair to sc else null
         }.sortedByDescending { it.second }.take(4).map { it.first }
     }
+    // By meaning: a short pause after typing, then apps whose purpose fits the words (optional model).
+    val semantic = ctx.atmos.semantic
+    var related by remember(controller.query) { mutableStateOf<List<AppEntry>>(emptyList()) }
+    LaunchedEffect(controller.query, apps) {
+        val q = controller.query
+        if (q.trim().length < 3 || Commands.parse(q) != null || !semantic.available()) return@LaunchedEffect
+        kotlinx.coroutines.delay(180)
+        val exclude = appHits.map { it.app.key }.toSet()
+        related = runCatching { semantic.related(q, apps, exclude) }.getOrDefault(emptyList()).map { it.first }
+    }
     val ai = ctx.atmos.ai
     val canAsk = remember(controller.query) { ai.looksLikeRequest(controller.query) }
     var askReply by remember(controller.query) { mutableStateOf<String?>(null) }
@@ -947,6 +958,15 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
             }
             items(appHits, key = { "app:${it.app.key}" }) { hit ->
                 DrawerRow(controller, hit.app, badge = false, isNew = false, tag = "drawer-match-${hit.app.key}")
+            }
+        }
+        if (related.isNotEmpty()) {
+            item(key = "related-label") {
+                Text("By meaning", modifier = Modifier.padding(start = 8.dp, top = 6.dp, bottom = 4.dp),
+                    style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.sp, color = LocalPalette.current.onGlassMuted))
+            }
+            items(related, key = { "related:${it.key}" }) { app ->
+                DrawerRow(controller, app, badge = false, isNew = false, tag = "drawer-related-${app.key}")
             }
         }
         if (shortcutHits.isNotEmpty()) items(shortcutHits, key = { it.second.id + it.first.key }) { (owner, sc) ->

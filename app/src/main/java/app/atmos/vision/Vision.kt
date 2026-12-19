@@ -27,6 +27,8 @@ internal object Vision {
     // understanding (MobileCLIP). New jobs live in their own files and get one dispatch line in VisionService.
     const val DEPTH = 1
     const val SEGMENT = 2
+    const val TEXT_EMBED = 10
+    const val TEXTS = "texts"
     const val OK = "ok"
     const val ERROR = "error"
     const val IMAGE = "image"
@@ -50,6 +52,22 @@ internal object Vision {
             }
         } finally {
             if (scaled !== photo) scaled.recycle()
+        }
+    }
+
+    /** Unit-length sentence vectors for [texts], from the language model in [dir]. */
+    suspend fun embedTexts(context: Context, dir: File, texts: List<String>): List<FloatArray> {
+        if (texts.isEmpty()) return emptyList()
+        val dim = TextEmbedder.DIM
+        SharedMemory.create("paper-text", Math.multiplyExact(texts.size * dim, Float.SIZE_BYTES)).use { output ->
+            val data = Bundle().apply {
+                putString(MODEL, dir.path)
+                putStringArray(TEXTS, texts.toTypedArray())
+                putParcelable(OUT, output)
+            }
+            val reply = call(context.applicationContext, TEXT_EMBED, data, 60_000)
+            if (!reply.getBoolean(OK)) throw IOException("Text job failed: ${reply.getString(ERROR)}")
+            return readOutput(output) { buf -> List(texts.size) { FloatArray(dim).also { v -> buf.get(v) } } }
         }
     }
 

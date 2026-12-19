@@ -64,6 +64,12 @@ class VisionService : Service() {
         val reply = Bundle()
         try {
             val data = msg.data
+            if (msg.what in 10..19) {
+                text(msg.what, data)
+                reply.putBoolean(Vision.OK, true)
+                runCatching { msg.replyTo?.send(Message.obtain(null, msg.what).also { it.data = reply }) }
+                return
+            }
             val image = requireNotNull(data.getParcelable<Bitmap>(Vision.IMAGE))
             try {
                 requireNotNull(data.getParcelable<SharedMemory>(Vision.OUT)).use { memory ->
@@ -89,6 +95,24 @@ class VisionService : Service() {
             reply.putString(Vision.ERROR, t.toString())
         }
         runCatching { msg.replyTo?.send(Message.obtain(null, msg.what).also { it.data = reply }) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun text(what: Int, data: Bundle) {
+        val texts = requireNotNull(data.getStringArray(Vision.TEXTS))
+        requireNotNull(data.getParcelable<SharedMemory>(Vision.OUT)).use { memory ->
+            val buffer = memory.mapReadWrite()
+            try {
+                buffer.order(ByteOrder.nativeOrder())
+                require(buffer.capacity() == texts.size * TextEmbedder.DIM * Float.SIZE_BYTES)
+                when (what) {
+                    Vision.TEXT_EMBED -> TextEmbedder.embed(File(requireNotNull(data.getString(Vision.MODEL))), texts, buffer.asFloatBuffer())
+                    else -> error("Unknown text job")
+                }
+            } finally {
+                SharedMemory.unmap(buffer)
+            }
+        }
     }
 
     private fun depth(image: Bitmap, data: Bundle, output: ByteBuffer) {

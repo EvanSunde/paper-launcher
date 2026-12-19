@@ -35,6 +35,7 @@ class AtmosApp : Application() {
     /** Optional downloadable models (language and wallpaper understanding); run only in :vision. */
     val models by lazy { app.atmos.vision.ModelStore(this, scope) }
     val contacts by lazy { app.atmos.search.ContactIndex(this) }
+    val semantic by lazy { app.atmos.search.SemanticSearch(this, models) }
     val usage by lazy { UsageModel(this, scope) }
     val status by lazy { StatusMonitor(this) }
     private val wallpaperDelegate = lazy { WallpaperRepo(this, scope) }

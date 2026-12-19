@@ -177,7 +177,11 @@ internal fun ModelRows() {
             }
             RowText(m.label, sub, true, Modifier.weight(1f).padding(end = 10.dp))
             when (state) {
-                app.atmos.vision.ModelStore.State.Ready -> CardButton("Delete", tonal = true) { store.delete(m) }
+                app.atmos.vision.ModelStore.State.Ready -> CardButton("Delete", tonal = true) {
+                    store.delete(m)
+                    // Stored vectors belong to that model: drop them with it.
+                    if (m == app.atmos.vision.SmartModel.Language) (ctx.applicationContext as app.atmos.AtmosApp).semantic.clear()
+                }
                 is app.atmos.vision.ModelStore.State.Downloading -> CardButton("Cancel", tonal = true) { store.cancel(m) }
                 else -> CardButton("Get") { store.download(m) }
             }
