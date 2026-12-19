@@ -11,117 +11,121 @@ import android.os.IBinder
 import android.os.Looper
 import android.os.Message
 import android.os.Messenger
+import android.os.SharedMemory
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
-import kotlinx.coroutines.withTimeout
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
-import java.io.FileOutputStream
 import java.io.IOException
-import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.FloatBuffer
 
-/**
- * The launcher's side of [VisionService]: hands a photo to the ":vision" process and waits for the
- * result. Nothing model-related is ever loaded into the launcher's own process.
- */
-object Vision {
+/** Only handles cross Binder. No JPEG round trip, persistent photo files, or full-size byte arrays. */
+internal object Vision {
     // Job ids. 1-9: depth and segmentation. 10-19: text embeddings (semantic search). 20-29: image
     // understanding (MobileCLIP). New jobs live in their own files and get one dispatch line in VisionService.
-    internal const val DEPTH = 1
-    internal const val SEGMENT = 2
-    internal const val OK = "ok"; internal const val ERROR = "error"
-    internal const val IMAGE = "image"; internal const val SMALL = "small"; internal const val OUT = "out"
-    internal const val MODEL = "model"; internal const val W = "w"; internal const val H = "h"
-    internal const val THREADS = "threads"; internal const val DISTANCE = "distance"
-    internal const val LABELS = "labels"; internal const val LABEL_CONF = "labelConf"; internal const val LABEL_ERROR = "labelError"
+    const val DEPTH = 1
+    const val SEGMENT = 2
+    const val OK = "ok"
+    const val ERROR = "error"
+    const val IMAGE = "image"
+    const val OUT = "out"
+    const val MODEL = "model"
+    const val THREADS = "threads"
+    const val DISTANCE = "distance"
+    const val LABELS = "labels"
+    const val LABEL_CONF = "labelConf"
 
-    class Segmentation(val labels: List<Pair<String, Float>>?, val confidence: FloatArray, val width: Int, val height: Int)
-
-    /**
-     * Depth for [photo] from [model] at its input size [w]×[h]. Returns nearness (larger = nearer),
-     * row-major [w]×[h]. Throws if the vision process could not run it.
-     */
-    suspend fun depth(context: Context, photo: Bitmap, model: File, w: Int, h: Int, threads: Int, outputsDistance: Boolean): FloatArray =
-        withContext(Dispatchers.IO) {
-            val dir = File(context.cacheDir, "vision").apply { mkdirs() }
-            val input = File.createTempFile("depth", ".png", dir)
-            val out = File.createTempFile("depth", ".f32", dir)
-            try {
-                val scaled = Bitmap.createScaledBitmap(photo, w, h, true)
-                FileOutputStream(input).use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) }
-                if (scaled !== photo) scaled.recycle()
-                val r = call(context, DEPTH, Bundle().apply {
-                    putString(IMAGE, input.path); putString(OUT, out.path); putString(MODEL, model.path)
-                    putInt(W, w); putInt(H, h); putInt(THREADS, threads); putBoolean(DISTANCE, outputsDistance)
-                }, timeoutMs = 180_000)
-                if (!r.getBoolean(OK)) throw IOException("depth: ${r.getString(ERROR)}")
-                readFloats(out, w * h)
-            } finally {
-                input.delete(); out.delete()
-            }
-        }
-
-    /** Subject confidence for [photo] (and labels from [small], when available). Throws on failure. */
-    suspend fun segment(context: Context, photo: Bitmap, small: Bitmap): Segmentation = withContext(Dispatchers.IO) {
-        val dir = File(context.cacheDir, "vision").apply { mkdirs() }
-        val input = File.createTempFile("seg", ".jpg", dir)
-        val thumb = File.createTempFile("lab", ".jpg", dir)
-        val out = File.createTempFile("seg", ".f32", dir)
+    suspend fun depth(context: Context, photo: Bitmap, model: File, w: Int, h: Int, threads: Int, outputsDistance: Boolean): FloatArray {
+        val scaled = Bitmap.createScaledBitmap(photo, w, h, true)
         try {
-            FileOutputStream(input).use { photo.compress(Bitmap.CompressFormat.JPEG, 95, it) }
-            FileOutputStream(thumb).use { small.compress(Bitmap.CompressFormat.JPEG, 90, it) }
-            val r = call(context, SEGMENT, Bundle().apply {
-                putString(IMAGE, input.path); putString(SMALL, thumb.path); putString(OUT, out.path)
-            }, timeoutMs = 120_000)
-            if (!r.getBoolean(OK)) throw IOException("segmentation: ${r.getString(ERROR)}")
-            val w = r.getInt(W); val h = r.getInt(H)
-            val names = r.getStringArray(LABELS); val conf = r.getFloatArray(LABEL_CONF)
-            val labels = if (names != null && conf != null && names.size == conf.size) names.zip(conf.toList()) else null
-            Segmentation(labels, readFloats(out, w * h), w, h)
+            val data = Bundle().apply {
+                putString(MODEL, model.path)
+                putInt(THREADS, threads)
+                putBoolean(DISTANCE, outputsDistance)
+            }
+            return runJob(context, DEPTH, scaled, data, 180_000) { _, result ->
+                FloatArray(result.remaining()).also { result.get(it) }
+            }
         } finally {
-            input.delete(); thumb.delete(); out.delete()
+            if (scaled !== photo) scaled.recycle()
         }
     }
 
-    private fun readFloats(file: File, n: Int): FloatArray {
-        val bytes = file.readBytes()
-        if (bytes.size < n * 4) throw IOException("short result")
-        return FloatArray(n).also { ByteBuffer.wrap(bytes).order(ByteOrder.nativeOrder()).asFloatBuffer().get(it) }
+    /** The mask is a borrowed read-only view. Consume it before returning from [read]. */
+    suspend fun <T> segment(context: Context, photo: Bitmap, read: (List<Pair<String, Float>>?, FloatBuffer) -> T): T =
+        runJob(context, SEGMENT, photo, Bundle(), 120_000) { reply, mask ->
+            val names = reply.getStringArray(LABELS)
+            val conf = reply.getFloatArray(LABEL_CONF)
+            val labels = if (names != null && conf != null && names.size == conf.size) names.zip(conf.toList()) else null
+            read(labels, mask)
+        }
+
+    private suspend fun <T> runJob(
+        context: Context, what: Int, photo: Bitmap, data: Bundle, timeoutMs: Long,
+        read: (Bundle, FloatBuffer) -> T,
+    ): T {
+        val bytes = Math.multiplyExact(Math.multiplyExact(photo.width, photo.height), Float.SIZE_BYTES)
+        SharedMemory.create("paper-result", bytes).use { output ->
+            val image = photo.asShared()
+            val reply = try {
+                data.putParcelable(IMAGE, image)
+                data.putParcelable(OUT, output)
+                call(context.applicationContext, what, data, timeoutMs)
+            } finally {
+                if (image !== photo) image.recycle()
+            }
+            if (!reply.getBoolean(OK)) throw IOException("Vision job failed: ${reply.getString(ERROR)}")
+            return readOutput(output) { read(reply, it) }
+        }
     }
 
-    /** Binds, sends one job, waits for its reply, unbinds. The service ends its process when idle. */
-    private suspend fun call(context: Context, what: Int, data: Bundle, timeoutMs: Long): Bundle = withTimeout(timeoutMs) {
-        val app = context.applicationContext
-        val mainThread = Handler(Looper.getMainLooper())
-        suspendCancellableCoroutine { cont ->
-            var done = false
-            lateinit var conn: ServiceConnection
-            fun finish(result: Result<Bundle>) {
-                if (done) return
-                done = true
-                runCatching { app.unbindService(conn) }
-                cont.resumeWith(result)
-            }
-            conn = object : ServiceConnection {
-                override fun onServiceConnected(name: ComponentName?, service: IBinder?) {
-                    val reply = Messenger(Handler(Looper.getMainLooper()) { m -> finish(Result.success(Bundle(m.data ?: Bundle()))); true })
-                    try {
-                        Messenger(service).send(Message.obtain(null, what).also { it.data = data; it.replyTo = reply })
-                    } catch (e: Exception) {
-                        finish(Result.failure(IOException("vision: could not send", e)))
+    internal fun <T> readOutput(output: SharedMemory, read: (FloatBuffer) -> T): T {
+        val buffer = output.mapReadOnly()
+        try {
+            return read(buffer.order(ByteOrder.nativeOrder()).asFloatBuffer().asReadOnlyBuffer())
+        } finally {
+            SharedMemory.unmap(buffer)
+        }
+    }
+
+    // Bind, reply and cleanup run on the main looper, including cancellation and binder death.
+    internal suspend fun call(app: Context, what: Int, data: Bundle, timeoutMs: Long): Bundle =
+        withTimeoutOrNull(timeoutMs) {
+            withContext(Dispatchers.Main.immediate) {
+                var connection: ServiceConnection? = null
+                try {
+                    suspendCancellableCoroutine<Bundle> { cont ->
+                        fun finish(result: Result<Bundle>) {
+                            if (cont.isActive) cont.resumeWith(result)
+                        }
+                        fun failed(reason: String) = finish(Result.failure(IOException(reason)))
+                        val conn = object : ServiceConnection {
+                            override fun onServiceConnected(name: ComponentName, service: IBinder) {
+                                if (!cont.isActive) return
+                                val reply = Messenger(Handler(Looper.getMainLooper()) { msg ->
+                                    finish(Result.success(msg.data))
+                                    true
+                                })
+                                try {
+                                    Messenger(service).send(Message.obtain(null, what).also { it.data = data; it.replyTo = reply })
+                                } catch (e: Exception) {
+                                    finish(Result.failure(IOException("Vision send failed", e)))
+                                }
+                            }
+                            override fun onServiceDisconnected(name: ComponentName) = failed("Vision disconnected")
+                            override fun onBindingDied(name: ComponentName) = failed("Vision process died")
+                            override fun onNullBinding(name: ComponentName) = failed("No vision binding")
+                        }
+                        connection = conn
+                        if (!app.bindService(Intent(app, VisionService::class.java), conn, Context.BIND_AUTO_CREATE)) {
+                            failed("Cannot bind vision service")
+                        }
                     }
+                } finally {
+                    connection?.let { runCatching { app.unbindService(it) } }
                 }
-                override fun onServiceDisconnected(name: ComponentName?) = finish(Result.failure(IOException("vision process ended")))
-                override fun onBindingDied(name: ComponentName?) = finish(Result.failure(IOException("vision process died")))
-                override fun onNullBinding(name: ComponentName?) = finish(Result.failure(IOException("vision: no binding")))
             }
-            mainThread.post {
-                if (done) return@post
-                val bound = runCatching { app.bindService(Intent(app, VisionService::class.java), conn, Context.BIND_AUTO_CREATE) }.getOrDefault(false)
-                if (!bound) finish(Result.failure(IOException("vision: could not bind")))
-            }
-            cont.invokeOnCancellation { mainThread.post { if (!done) { done = true; runCatching { app.unbindService(conn) } } } }
-        }
-    }
+        } ?: throw IOException("Vision job timed out")
 }
