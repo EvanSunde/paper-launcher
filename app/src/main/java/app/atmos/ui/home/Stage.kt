@@ -23,6 +23,12 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.animation.animateContentSize
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.ui.semantics.role
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -1011,6 +1017,9 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
         var layerTarget by remember { mutableIntStateOf(0) }
         var detailedFinish by remember { mutableStateOf(false) }
         var pickingAnchor by remember(e) { mutableStateOf(false) }
+        // While a finger moves the clock, the panel steps back so the wallpaper and clock are clear.
+        var dragging by remember { mutableStateOf(false) }
+        var collapsed by remember(e) { mutableStateOf(false) }
         val scenePalette = LocalPalette.current
         val material = remember(scenePalette) { editorGlass(scenePalette, 1.5f) }
         val palette = material.palette
@@ -1027,6 +1036,16 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
             Box(
                 Modifier
                     .fillMaxSize()
+                    .pointerInput(Unit) {
+                        awaitEachGesture {
+                            awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            dragging = true
+                            do {
+                                val ev = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Initial)
+                            } while (ev.changes.any { it.pressed })
+                            dragging = false
+                        }
+                    }
                     .pointerInput(e, pickingAnchor) {
                         if (pickingAnchor) {
                             detectTapGestures { point ->
@@ -1078,6 +1097,8 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                 val gx = when (snapped) { 0 -> margin; 1 -> size.width / 2; 2 -> size.width - margin; else -> -1f }
                 if (gx >= 0f) drawLine(accent.copy(alpha = 0.7f), Offset(gx, 0f), Offset(gx, size.height), 1.dp.toPx())
             }
+            val stepBack = androidx.compose.animation.core.animateFloatAsState(if (dragging && !pickingAnchor) 1f else 0f,
+                androidx.compose.animation.core.spring(0.9f, 420f), label = "stepBack")
             CompositionLocalProvider(LocalPalette provides palette) {
             Column(
                 Modifier
@@ -1085,15 +1106,35 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                     .fillMaxWidth()
                     .navigationBarsPadding()
                     .padding(12.dp)
+                    .graphicsLayer {
+                        val k = stepBack.value
+                        alpha = 1f - 0.72f * k
+                        translationY = k * 36.dp.toPx()
+                    }
                     .glass(RoundedCornerShape(28.dp), emphasis = 1.5f)
                     .background(material.support)
-                    .padding(vertical = 14.dp),
+                    .animateContentSize(androidx.compose.animation.core.spring(0.85f, 500f))
+                    .padding(top = 6.dp, bottom = 14.dp),
             ) {
                 CompositionLocalProvider(LocalBackdrop provides null) {
+                // Handle: tap to fold the panel down to this header and see more of the wallpaper.
+                Box(Modifier.fillMaxWidth().height(22.dp).pressable({ collapsed = !collapsed })
+                    .semantics { contentDescription = if (collapsed) "Show controls" else "Hide controls" },
+                    contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(width = 36.dp, height = 4.dp).clip(RoundedCornerShape(50)).background(palette.onGlassMuted.copy(alpha = 0.5f)))
+                }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 14.dp), verticalAlignment = Alignment.CenterVertically) {
                     EditChip("Cancel") { controller.cancelClockEdit() }
-                    Text("Clock Studio", modifier = Modifier.weight(1f).padding(horizontal = 8.dp),
-                        style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 16.sp, color = palette.onGlass), maxLines = 1)
+                    Column(Modifier.weight(1f).padding(horizontal = 10.dp)) {
+                        Text("Clock Studio", style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 16.sp, color = palette.onGlass), maxLines = 1)
+                        Text(when {
+                            setup.lockShown || (e.lockDraft && setup.locked) -> "Locked to this photo"
+                            setup.style != null && setup.styleCount > 0 -> "Composed for this photo · ${setup.styleIndex + 1} of ${setup.styleCount}"
+                            e.allWallpapers -> "Default for all wallpapers"
+                            setup.profile != null -> "This photo"
+                            else -> "This wallpaper"
+                        }, style = TextStyle(fontFamily = Flex.ui, fontSize = 12.sp, color = palette.onGlassMuted), maxLines = 1)
+                    }
                     EditChip("Done", strong = true) {
                         e.finishDraft?.let { draft ->
                             val photo = setup.profile?.id
@@ -1102,12 +1143,24 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                         controller.finishClockEdit(setup, save = true)
                     }
                 }
-                Spacer(Modifier.height(8.dp))
-                StudioStrip {
-                    listOf("Face", "Size & position", "Layer", "Finish").forEachIndexed { index, title ->
-                        item { EditChip(title, selected = tab == index, announceSelection = true) { tab = index } }
+                // Quick actions, always in reach: a new composition, keep this one, back to automatic, undo.
+                Spacer(Modifier.height(10.dp))
+                Row(Modifier.fillMaxWidth().padding(horizontal = 10.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
+                    val canCompose = setup.profile != null && (setup.styleCount > 1 || setup.locked)
+                    StudioAction(app.atmos.settings.SettingsIcons.Reset, "Regenerate", enabled = canCompose) { controller.regenerateClock() }
+                    StudioAction(app.atmos.settings.SettingsIcons.Lock, if (e.lockDraft) "Locked" else "Lock", selected = e.lockDraft, enabled = setup.profile != null) {
+                        e.lockDraft = !e.lockDraft; controller.haptics.tick()
                     }
+                    StudioAction(app.atmos.settings.SettingsIcons.Sparkle, "Auto", selected = e.inheritFace && e.x == null && e.y == null && !e.manualScale && e.sceneAnchor == null) {
+                        e.inheritFace = true; e.face = null; e.x = null; e.y = null; e.sceneAnchor = null; e.scale = 1f; e.manualScale = false
+                        pickingAnchor = false; rawX = Float.NaN; snapped = -1; DepthReveal.trigger(); controller.haptics.tick()
+                    }
+                    StudioAction(app.atmos.settings.SettingsIcons.Undo, "Undo") { rawX = Float.NaN; snapped = -1; controller.editClock(setup) }
                 }
+                androidx.compose.animation.AnimatedVisibility(!collapsed) {
+                Column {
+                Spacer(Modifier.height(10.dp))
+                StudioTabs(listOf("Style", "Place", "Depth", "Finish"), tab) { tab = it }
                 Spacer(Modifier.height(8.dp))
                 Column(Modifier.heightIn(max = panelMax).verticalScroll(rememberScrollState())) {
                 when (tab) {
@@ -1266,37 +1319,20 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
                     }
                 }
                 }
-                Spacer(Modifier.height(8.dp))
-                if (setup.profile != null && (setup.styleCount > 0 || setup.locked)) {
-                    // Composition: step through the clocks composed for this photo, and pin the one shown.
-                    StudioStrip {
-                        if (setup.styleCount > 1 || setup.locked) item {
-                            EditChip("Regenerate") { controller.regenerateClock() }
-                        }
-                        item {
-                            EditChip(if (e.lockDraft) "Locked to this photo" else "Lock to this photo", selected = e.lockDraft, announceSelection = true) {
-                                e.lockDraft = !e.lockDraft; controller.haptics.tick()
-                            }
-                        }
-                    }
-                    StudioHint(when {
-                        setup.lockShown -> "Locked: this clock stays as it is on this photo." + (setup.style?.let { " ${it.label}." } ?: "")
-                        e.lockDraft && setup.locked -> "Saving locks the clock as it looks now."
-                        e.lockDraft -> "Done locks this clock to this photo."
-                        setup.style != null && setup.styleCount > 0 ->
-                            "Composed for this photo · ${setup.styleIndex + 1} of ${setup.styleCount} · ${setup.style.label}"
-                        else -> "Lock keeps this clock as it is on this photo."
-                    })
+                Spacer(Modifier.height(10.dp))
+                if (e.lockDraft || setup.lockShown) StudioHint(when {
+                    setup.lockShown -> "Locked: this clock stays as it is on this photo." + (setup.style?.let { " ${it.label}." } ?: "")
+                    setup.locked -> "Saving locks the clock as it looks now."
+                    else -> "Done locks this clock to this photo."
+                })
+                if (setup.profile != null) {
+                    // What Done applies to.
+                    StudioTabs(listOf("This photo", "All wallpapers"), if (e.allWallpapers) 1 else 0) { e.allWallpapers = it == 1 }
+                    if (e.allWallpapers) StudioHint("Face, layer and finish become defaults. Position and size stay with this photo.")
                 }
-                StudioStrip {
-                    if (setup.profile != null) {
-                        item { EditChip("This photo", selected = !e.allWallpapers, announceSelection = true) { e.allWallpapers = false } }
-                        item { EditChip("Make default", selected = e.allWallpapers, announceSelection = true) { e.allWallpapers = true } }
-                    }
-                    item { EditChip("Undo edits") { rawX = Float.NaN; snapped = -1; controller.editClock(setup) } }
-                    if (tab == 1) item { EditChip("Reset") { rawX = Float.NaN; snapped = -1; controller.resetClockEdit() } }
+                if (tab == 1) StudioStrip { item { EditChip("Reset position and size") { rawX = Float.NaN; snapped = -1; controller.resetClockEdit() } } }
                 }
-                if (e.allWallpapers || setup.profile == null) StudioHint("Face, layer and finish can be defaults. Position and size stay with this layout.")
+                }
                 }
             }
             }
@@ -1308,6 +1344,42 @@ fun ClockEditor(controller: LauncherController, setup: ClockSetup, layout: HomeL
 private fun StudioStrip(content: androidx.compose.foundation.lazy.LazyListScope.() -> Unit) {
     LazyRow(contentPadding = PaddingValues(horizontal = 14.dp),
         horizontalArrangement = Arrangement.spacedBy(7.dp), content = content)
+}
+
+/** A segmented control with a sliding glass indicator. */
+@Composable
+private fun StudioTabs(labels: List<String>, selected: Int, onSelect: (Int) -> Unit) {
+    val p = LocalPalette.current
+    val motion = app.atmos.core.motion.LocalMotionScale.current
+    val at by animateFloatAsState(selected.toFloat(), if (motion <= 0f) androidx.compose.animation.core.snap() else androidx.compose.animation.core.spring(0.78f, 520f / motion.coerceAtLeast(0.3f)), label = "tab")
+    BoxWithConstraints(Modifier.fillMaxWidth().padding(horizontal = 14.dp).height(40.dp).clip(RoundedCornerShape(50)).background(p.glassTint)) {
+        val w = maxWidth / labels.size
+        Box(Modifier.offset(x = w * at).width(w).fillMaxHeight().padding(3.dp).clip(RoundedCornerShape(50)).background(p.accent.copy(alpha = 0.30f)))
+        Row(Modifier.fillMaxSize()) {
+            labels.forEachIndexed { i, label ->
+                Box(Modifier.weight(1f).fillMaxHeight().pressable({ onSelect(i) }).semantics { this.selected = i == selected; this.role = androidx.compose.ui.semantics.Role.Tab },
+                    contentAlignment = Alignment.Center) {
+                    Text(label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 13.sp, color = if (i == selected) p.onGlass else p.onGlassMuted), maxLines = 1)
+                }
+            }
+        }
+    }
+}
+
+/** An icon action with a short label (Regenerate, Lock, Auto, Undo). */
+@Composable
+private fun StudioAction(icon: androidx.compose.ui.graphics.vector.ImageVector, label: String, selected: Boolean = false, enabled: Boolean = true, onTap: () -> Unit) {
+    val p = LocalPalette.current
+    Column(Modifier.width(72.dp).graphicsLayer { alpha = if (enabled) 1f else 0.38f }
+        .then(if (enabled) Modifier.pressable(onTap) else Modifier)
+        .semantics { contentDescription = label; this.selected = selected; this.role = androidx.compose.ui.semantics.Role.Button },
+        horizontalAlignment = Alignment.CenterHorizontally) {
+        Box(Modifier.size(44.dp).clip(RoundedCornerShape(50)).background(if (selected) p.accent.copy(alpha = 0.34f) else p.glassTint), contentAlignment = Alignment.Center) {
+            androidx.compose.foundation.Image(icon, null, Modifier.size(20.dp), colorFilter = androidx.compose.ui.graphics.ColorFilter.tint(p.onGlass))
+        }
+        Spacer(Modifier.height(4.dp))
+        Text(label, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 11.sp, color = if (selected) p.onGlass else p.onGlassMuted), maxLines = 1)
+    }
 }
 
 @Composable

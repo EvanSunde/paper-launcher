@@ -44,6 +44,9 @@ internal object SettingsIcons {
     val Key = line("M8 15a4 4 0 1 1 3.87-5H21v3h-2v2.5h-3V13h-4.13A4 4 0 0 1 8 15z", "M7 11h.01")
     val Privacy by lazy { line("M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z", "M9 12l2 2 4-4") }
     val Layers by lazy { line("M12 4l8 4-8 4-8-4z", "M4 12l8 4 8-4", "M4 16l8 4 8-4") }
+    val Lock by lazy { line("M6.5 11h11v9h-11z", "M9 11V8.2a3 3 0 0 1 6 0V11") }
+    val Undo by lazy { line("M9 6L4 11l5 5", "M4 11h10.5a5 5 0 0 1 0 10H11") }
+    val Sparkle by lazy { line("M12 3.5l1.7 5 5 1.7-5 1.7-1.7 5-1.7-5-5-1.7 5-1.7z", "M18.5 15.5l.7 2 2 .7-2 .7-.7 2-.7-2-2-.7 2-.7z") }
     val Reset by lazy { line("M5.5 12a6.5 6.5 0 1 0 2-4.7", "M5 4.5v4h4") }
     val Tune by lazy { line("M4 7h8", "M18 7h2", "M4 17h2", "M12 17h8", "M15 5a2 2 0 1 0 0 4a2 2 0 1 0 0-4z", "M9 15a2 2 0 1 0 0 4a2 2 0 1 0 0-4z") }
     val Play by lazy { line(filled = "M8 5.5v13l10.5-6.5z") }
