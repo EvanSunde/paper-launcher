@@ -14,8 +14,8 @@ android {
         manifestPlaceholders["paperAppLabel"] = if (sideBySide) "Paper Supercharge" else "@string/app_name"
         minSdk = 31
         targetSdk = 35
-        versionCode = 28
-        versionName = "0.21.0-alpha.1"
+        versionCode = 29
+        versionName = "0.22.0-alpha.1"
         // Ship one APK for 32-bit and 64-bit ARM devices.
         ndk { abiFilters += listOf("arm64-v8a", "armeabi-v7a") }
     }

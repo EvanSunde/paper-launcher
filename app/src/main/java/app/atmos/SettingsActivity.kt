@@ -720,12 +720,19 @@ class SettingsActivity : ComponentActivity() {
                 atmos.wallpapers.setLearnRotationTaste(it)
             }
             ToggleRow("Darker wallpapers at night", wall.nightDarker) { atmos.wallpapers.setNightDarker(it) }
+            if (wall.order == Order.Shuffle) {
+                ToggleRow("Avoid look-alike wallpapers", wall.varyShuffleLooks,
+                    supporting = "Spread out similar photos using colors analyzed in Home → Wallpaper → Browse.") {
+                    atmos.wallpapers.setVaryShuffleLooks(it)
+                }
+            }
             AdvancedGroup("System theme colors") {
                 DropdownRow("Update system colors", ColorPolicy.entries, wall.colorPolicy, { it.label },
                     supporting = "Each update makes open apps reload their colors.") { atmos.wallpapers.setColorPolicy(it) }
             }
         }
         SettingsSection("Playlists") {
+            InfoRow("To search photos and browse by color, open Wallpaper from Home and tap Browse.")
             DropdownRow("Playlist", wall.playlists, wall.playlists.first { it.id == wall.active }, { it.name }) { atmos.wallpapers.setActivePlaylist(it.id) }
             var smartName by remember { mutableStateOf("") }
             var smartQuery by remember { mutableStateOf("") }

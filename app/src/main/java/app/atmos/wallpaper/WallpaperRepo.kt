@@ -10,6 +10,8 @@ import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
 import android.provider.DocumentsContract
+import android.provider.OpenableColumns
+import android.util.AtomicFile
 import android.util.Log
 import android.util.LruCache
 import android.view.WindowManager
@@ -21,6 +23,8 @@ import app.atmos.core.color.OkLch
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -44,7 +48,9 @@ enum class ColorPolicy(val label: String) { EveryChange("Every change"), Noticea
 enum class Order(val label: String) { Shuffle("Shuffle"), Sequential("In order") }
 
 @Immutable
-data class WallEntry(val id: String, val uri: String, val source: String, val modified: Long)
+data class WallEntry(
+    val id: String, val uri: String, val source: String, val modified: Long, val displayName: String = "",
+)
 
 @Immutable
 data class Playlist(
@@ -68,6 +74,7 @@ data class WallConfig(
     /** Prefer darker wallpapers from 20:00 to 06:00 and while dark theme is on. */
     val nightDarker: Boolean = true,
     val learnRotationTaste: Boolean = false,
+    val varyShuffleLooks: Boolean = false,
     val favorites: Set<String> = emptySet(),
     val banned: Set<String> = emptySet(),
 )
@@ -197,6 +204,88 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         return if (q.isEmpty()) inList.sortedBy { it.uri } else inList.filter { e -> analyzer.cached(e.id)?.let { SmartQuery.matches(it, q) } ?: true }.sortedBy { it.uri }
     }
 
+    /**
+     * Opened only by the Home wallpaper editor's Browse panel. Reads metadata for the current
+     * playlist; no image decoding, model loads or indexing on launcher startup.
+     */
+    internal suspend fun browsePhotos(list: List<WallEntry>, favorites: Set<String>): List<WallBrowsePhoto> =
+        withContext(Dispatchers.IO) {
+            list.map { entry ->
+                currentCoroutineContext().ensureActive()
+                val name = entry.displayName.ifEmpty {
+                    if (entry.source == "picked") "" else Uri.parse(entry.uri).lastPathSegment
+                        ?.substringAfterLast('/')?.substringAfterLast(':').orEmpty()
+                }
+                val look = readLook(entry)
+                val tags = analyzer.browseTags(entry)
+                WallBrowsePhoto(entry.id, name.substringBeforeLast('.', name), entry.id in favorites, look, tags)
+            }
+        }
+
+    /** Explicit, cancellable small batches. Bounded decode size even for extreme panoramas. */
+    internal suspend fun indexBrowseBatch(
+        list: List<WallEntry>, exclude: Set<String>, first: String?,
+    ): Set<String> = withContext(Dispatchers.IO) {
+        val prioritized = first?.let { id -> list.firstOrNull { it.id == id } }
+        val pending = (sequenceOf(prioritized).filterNotNull() + list.asSequence().filter { it.id != first })
+            .filter { it.id !in exclude && readLook(it) == null }.take(32).toList()
+        for (entry in pending) {
+            currentCoroutineContext().ensureActive()
+            val look = runCatching { extractLook(entry) }.getOrNull() ?: continue
+            currentCoroutineContext().ensureActive()
+            if (_entries.value[entry.id] == entry) writeLook(entry, look)
+        }
+        pending.mapTo(mutableSetOf()) { it.id }
+    }
+
+    private fun lookFile(entry: WallEntry): File? =
+        entry.id.takeIf { it.matches(WALL_ID) }?.let { File(context.cacheDir, "wall-looks-v1/$it") }
+
+    private fun readLook(entry: WallEntry): WallLook? = runCatching {
+        val path = lookFile(entry) ?: return null
+        if (!path.isFile || path.length() > 160) return null
+        path.bufferedReader().use { reader ->
+            if (reader.readLine()?.toLongOrNull() != entry.modified) null
+            else reader.readLine()?.let(WallLook::decode)
+        }
+    }.getOrNull()
+
+    private fun writeLook(entry: WallEntry, look: WallLook) {
+        val path = lookFile(entry) ?: return
+        runCatching {
+            path.parentFile?.mkdirs()
+            val file = AtomicFile(path)
+            val output = file.startWrite()
+            try {
+                output.write("${entry.modified}\n${look.encode()}".toByteArray())
+                file.finishWrite(output)
+            } catch (e: Exception) {
+                file.failWrite(output)
+            }
+        }
+    }
+
+    private fun extractLook(entry: WallEntry): WallLook {
+        val uri = Uri.parse(entry.uri)
+        val source = if (uri.scheme == "file") ImageDecoder.createSource(File(requireNotNull(uri.path)))
+            else ImageDecoder.createSource(context.contentResolver, uri)
+        val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+            decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+            decoder.setTargetColorSpace(android.graphics.ColorSpace.get(android.graphics.ColorSpace.Named.SRGB))
+            val scale = (128f / max(info.size.width, info.size.height)).coerceAtMost(1f)
+            decoder.setTargetSize((info.size.width * scale).toInt().coerceAtLeast(1),
+                (info.size.height * scale).toInt().coerceAtLeast(1))
+        }
+        try {
+            val sample = Bitmap.createScaledBitmap(bitmap, WallLook.SIDE, WallLook.SIDE, true)
+            try {
+                val pixels = IntArray(WallLook.SIDE * WallLook.SIDE)
+                sample.getPixels(pixels, 0, WallLook.SIDE, 0, 0, WallLook.SIDE, WallLook.SIDE)
+                return WallLook.fromPixels(pixels)
+            } finally { if (sample !== bitmap) sample.recycle() }
+        } finally { bitmap.recycle() }
+    }
+
     suspend fun thumbnail(id: String): ImageBitmap? {
         thumbs.get(id)?.let { return it }
         val e = _entries.value[id] ?: return null
@@ -252,6 +341,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     fun setColorPolicy(p: ColorPolicy) = scope.launch(io) { update { it.copy(colorPolicy = p) } }
     fun setOrder(o: Order) = scope.launch(io) { update { it.copy(order = o) }; bag.clear() }
     fun setLearnRotationTaste(v: Boolean) = scope.launch(io) { update { it.copy(learnRotationTaste = v) } }
+    fun setVaryShuffleLooks(v: Boolean) = scope.launch(io) { update { it.copy(varyShuffleLooks = v) } }
     fun setNightDarker(v: Boolean) = scope.launch(io) { update { it.copy(nightDarker = v) } }
     fun setActivePlaylist(id: String) = scope.launch(io) { update { it.copy(active = id) }; bag.clear(); advance(manual = false) }
 
@@ -276,7 +366,9 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
 
     fun removeFolder(folder: String) = scope.launch(io) {
         update { c -> c.copy(playlists = c.playlists.map { it.copy(folders = it.folders - folder) }) }
+        val removed = _entries.value.values.filter { it.source == folder }
         _entries.value = _entries.value.filterValues { it.source != folder }
+        removed.forEach { lookFile(it)?.delete() }
         runCatching { context.contentResolver.releasePersistableUriPermission(Uri.parse(folder), Intent.FLAG_GRANT_READ_URI_PERMISSION) }
         save()
     }
@@ -294,8 +386,9 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                 }
                 val id = hash(u.toString() + System.nanoTime())
                 val out = File(wallsDir, "$id.jpg")
-                out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
-                WallEntry(id, Uri.fromFile(out).toString(), "picked", out.lastModified())
+                try { out.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) } }
+                finally { bmp.recycle() }
+                WallEntry(id, Uri.fromFile(out).toString(), "picked", out.lastModified(), pickedName(u))
             }.onFailure { Log.w(TAG, "could not add $u", it) }.getOrNull()
         }
         _entries.value = _entries.value + added.associateBy { it.id }
@@ -304,9 +397,19 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         save()
     }
 
+    private fun pickedName(uri: Uri): String {
+        if (uri.scheme == "file") return uri.lastPathSegment?.take(120).orEmpty()
+        return runCatching {
+            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                if (it.moveToFirst()) it.getString(0)?.take(120) else null
+            }
+        }.getOrNull().orEmpty()
+    }
+
     fun removeImage(id: String) = scope.launch(io) {
         val e = _entries.value[id] ?: return@launch
         if (e.source == "picked") Uri.parse(e.uri).path?.let { File(it).delete() }
+        lookFile(e)?.delete()
         _entries.value = _entries.value - id
         update { c -> c.copy(playlists = c.playlists.map { it.copy(images = it.images - id) }, favorites = c.favorites - id) }
         if (currentId == id) advance(manual = false)
@@ -373,7 +476,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                 if (bag.isEmpty()) bag.addAll(ids.shuffled().filter { it != currentId }.ifEmpty { ids.toList() })
                 // Taste and time of day weigh the next pick among the first few in the bag.
                 val night = isNight()
-                val pick = bag.take(4).maxBy { id ->
+                val ranked = bag.take(4).map { id ->
                     val p = analyzer.cached(id)
                     var s = 0.5f + Random.nextFloat() * 0.6f
                     if (p != null) {
@@ -382,8 +485,13 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                         s += (p.aesthetic - 0.5f) * 0.3f
                     }
                     if (id in cfg.favorites) s += 0.3f
-                    s
-                }
+                    id to s
+                }.sortedByDescending { it.second }.map { it.first }
+                val pick = if (cfg.varyShuffleLooks) {
+                    val currentLook = currentId?.let { _entries.value[it] }?.let(::readLook)
+                    if (currentLook == null) ranked.first() else WallpaperBrowse.differentPick(ranked.first(), currentLook,
+                        ranked.mapNotNull { id -> _entries.value[id]?.let(::readLook)?.let { id to it } })
+                } else ranked.first()
                 bag.remove(pick)
                 _entries.value.getValue(pick)
             }
@@ -523,7 +631,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
             runCatching {
                 context.contentResolver.query(
                     children,
-                    arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED),
+                    arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID, DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_LAST_MODIFIED, DocumentsContract.Document.COLUMN_DISPLAY_NAME),
                     null, null, null,
                 )?.use { c ->
                     while (c.moveToNext()) {
@@ -531,7 +639,9 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                         if (mime == DocumentsContract.Document.MIME_TYPE_DIR) { if (depth < 2) walk(id, depth + 1) }
                         else if (mime.startsWith("image/")) {
                             val uri = DocumentsContract.buildDocumentUriUsingTree(tree, id).toString()
-                            found += WallEntry(hash(uri), uri, folder, mod)
+                            val nameColumn = c.getColumnIndex(DocumentsContract.Document.COLUMN_DISPLAY_NAME)
+                            val name = if (nameColumn < 0) "" else c.getString(nameColumn)?.take(120).orEmpty()
+                            found += WallEntry(hash(uri), uri, folder, mod, name)
                         }
                     }
                 }
@@ -539,7 +649,10 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         }
         runCatching { walk(DocumentsContract.getTreeDocumentId(tree), 0) }
         if (found.isEmpty()) return
-        _entries.value = _entries.value.filterValues { it.source != folder } + found.associateBy { it.id }
+        val updated = found.associateBy { it.id }
+        val removed = _entries.value.values.filter { it.source == folder && it.id !in updated }
+        _entries.value = _entries.value.filterValues { it.source != folder } + updated
+        removed.forEach { lookFile(it)?.delete() }
     }
 
     /** Decodes [e] to cover exactly [w] x [h] (center crop), like the wallpaper is shown. */
@@ -579,13 +692,13 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         val o = JSONObject().apply {
             put("v", 1)
             put("active", c.active); put("rotation", c.rotation.name); put("colorPolicy", c.colorPolicy.name)
-            put("order", c.order.name); put("nightDarker", c.nightDarker); put("learnRotationTaste", c.learnRotationTaste)
+            put("order", c.order.name); put("nightDarker", c.nightDarker); put("learnRotationTaste", c.learnRotationTaste); put("varyShuffleLooks", c.varyShuffleLooks)
             put("favorites", JSONArray(c.favorites.toList())); put("banned", JSONArray(c.banned.toList()))
             put("playlists", JSONArray(c.playlists.map { p ->
                 JSONObject().put("id", p.id).put("name", p.name).put("query", p.query).put("when", JSONArray(p.whenContexts.toList()))
                     .put("folders", JSONArray(p.folders)).put("images", JSONArray(p.images))
             }))
-            put("entries", JSONArray(_entries.value.values.map { JSONObject().put("id", it.id).put("uri", it.uri).put("src", it.source).put("mod", it.modified) }))
+            put("entries", JSONArray(_entries.value.values.map { JSONObject().put("id", it.id).put("uri", it.uri).put("src", it.source).put("mod", it.modified).put("name", it.displayName) }))
             put("current", currentId); put("history", JSONArray(history.toList())); put("bag", JSONArray(bag))
             put("lastChange", lastChange); put("keepUntil", keepUntil); put("lastScan", lastScan)
         }
@@ -607,10 +720,11 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                 order = runCatching { Order.valueOf(o.getString("order")) }.getOrDefault(Order.Shuffle),
                 nightDarker = o.optBoolean("nightDarker", true),
                 learnRotationTaste = o.optBoolean("learnRotationTaste", false),
+                varyShuffleLooks = o.optBoolean("varyShuffleLooks", false),
                 favorites = strs(o.optJSONArray("favorites")).toSet(), banned = strs(o.optJSONArray("banned")).toSet(),
             )
             val ea = o.optJSONArray("entries")
-            _entries.value = ea?.let { a -> (0 until a.length()).map { i -> a.getJSONObject(i).let { WallEntry(it.getString("id"), it.getString("uri"), it.getString("src"), it.optLong("mod")) } } }
+            _entries.value = ea?.let { a -> (0 until a.length()).map { i -> a.getJSONObject(i).let { WallEntry(it.getString("id"), it.getString("uri"), it.getString("src"), it.optLong("mod"), it.optString("name")) } } }
                 .orEmpty().associateBy { it.id }
             currentId = o.optString("current").ifEmpty { null }
             history = ArrayDeque(strs(o.optJSONArray("history")))
@@ -624,6 +738,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
 
     companion object {
         private const val TAG = "AtmosWall"
+        private val WALL_ID = Regex("[0-9a-f]{16}")
         fun hash(s: String): String = MessageDigest.getInstance("SHA-1").digest(s.toByteArray()).joinToString("") { "%02x".format(it) }.take(16)
     }
 }

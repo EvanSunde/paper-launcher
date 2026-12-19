@@ -23,16 +23,19 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +60,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.platform.LocalContext
@@ -76,7 +80,12 @@ import app.atmos.ui.glass.glass
 import app.atmos.ui.theme.Flex
 import app.atmos.wallpaper.ColorPolicy
 import app.atmos.wallpaper.Rotation
+import app.atmos.wallpaper.WallCollection
+import app.atmos.wallpaper.WallBrowsePhoto
+import app.atmos.wallpaper.WallpaperBrowse
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.withTimeoutOrNull
 
@@ -112,6 +121,41 @@ fun WallpaperSheet(controller: LauncherController) {
     var failed by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val ids = remember(list) { list.map { it.id } }
+    var browsing by remember(config.active) { mutableStateOf(false) }
+    var query by remember(config.active) { mutableStateOf("") }
+    var collection by remember(config.active) { mutableStateOf(WallCollection.All) }
+    var anchor by remember(config.active) { mutableStateOf<String?>(null) }
+    var indexRequest by remember(config.active, list) { mutableStateOf<Pair<String?, Set<String>>?>(null) }
+    var attempted by remember(config.active, list) { mutableStateOf(emptySet<String>()) }
+    var photos by remember(config.active, list) { mutableStateOf<List<WallBrowsePhoto>?>(null) }
+    var working by remember(config.active, list) { mutableStateOf(false) }
+    val anchorAvailable = anchor?.takeIf { it in ids }
+    LaunchedEffect(browsing, list, config.favorites, indexRequest) {
+        if (!browsing) return@LaunchedEffect
+        working = true
+        val request = indexRequest
+        try {
+            if (request != null) attempted = attempted + repo.indexBrowseBatch(list, request.second, request.first)
+            photos = repo.browsePhotos(list, config.favorites)
+        } finally {
+            if (request != null && indexRequest == request) indexRequest = null
+            working = false
+        }
+    }
+    val chosen = if (collection == WallCollection.Similar && anchorAvailable == null) WallCollection.All else collection
+    val rawFilter = browsing && (chosen != WallCollection.All || query.isNotBlank())
+    val filtered by produceState<Pair<Triple<WallCollection, String, String?>, List<String>>?>(
+        null, rawFilter, photos, chosen, query, anchorAvailable,
+    ) {
+        val data = photos
+        value = if (!rawFilter || data == null) null else {
+            val key = Triple(chosen, query, anchorAvailable)
+            key to withContext(Dispatchers.Default) { WallpaperBrowse.ids(data, chosen, query, anchorAvailable) }
+        }
+    }
+    val currentFilter = Triple(chosen, query, anchorAvailable)
+    val matching = filtered?.takeIf { it.first == currentFilter }?.second
+    val visibleIds = if (rawFilter) matching.orEmpty() else ids
     val selection = wallpaperDraft(draft, current, ids)
     val previewId = selection.previewId
     val loaded by produceState<Pair<String, ImageBitmap?>?>(null, previewId) {
@@ -136,7 +180,11 @@ fun WallpaperSheet(controller: LauncherController) {
             if (shown) { draft = null; draftThumb = null; controller.haptics.confirm() } else failed = true
         }
     }
-    BackHandler { if (expanded) expanded = false else if (!applying) dismiss() }
+    BackHandler {
+        if (expanded) expanded = false
+        else if (!applying && browsing) browsing = false
+        else if (!applying) dismiss()
+    }
 
     CompositionLocalProvider(LocalPalette provides palette) {
     // A soft scrim follows the sheet, so Home recedes as it rises.
@@ -152,6 +200,7 @@ fun WallpaperSheet(controller: LauncherController) {
                 .background(material.support)
                 .pointerInput(Unit) { detectTapGestures { } }
                 .navigationBarsPadding()
+                .imePadding()
                 .padding(horizontal = 20.dp, vertical = 12.dp),
         ) {
             CompositionLocalProvider(LocalBackdrop provides null) {
@@ -218,8 +267,61 @@ fun WallpaperSheet(controller: LauncherController) {
                     modifier = Modifier.padding(vertical = 18.dp),
                 )
             } else {
-                Label("CHOOSE A PHOTO")
-                Filmstrip(ids, previewId, current, config.favorites) { id, thumb ->
+                Row(Modifier.fillMaxWidth().padding(bottom = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(Modifier.weight(1f)) { Label("CHOOSE A PHOTO") }
+                    Pill(if (browsing) "Close browse" else "Browse", if (browsing) Glyphs.Close else Glyphs.Search) {
+                        if (!applying) browsing = !browsing
+                    }
+                }
+                if (browsing) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = { query = it.take(WallpaperBrowse.QUERY_LIMIT) },
+                        modifier = Modifier.fillMaxWidth().testTag("wallpaper-browse-search"),
+                        label = { Text("Search names, tags and colors") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedTextColor = palette.onGlass, unfocusedTextColor = palette.onGlass,
+                            focusedBorderColor = palette.accent, unfocusedBorderColor = palette.glassEdge,
+                            focusedLabelColor = palette.onGlass, unfocusedLabelColor = palette.onGlassMuted,
+                            cursorColor = palette.onGlass,
+                        ),
+                    )
+                    Spacer(Modifier.height(8.dp))
+                    val collections = WallCollection.entries.filter { it != WallCollection.Similar || anchorAvailable != null }
+                    ChipRow(collections.map { it.label }, collections.indexOf(chosen)) { collection = collections[it] }
+                    Spacer(Modifier.height(8.dp))
+                    val available = photos
+                    val total = available?.size ?: 0
+                    val analyzed = available?.count { it.look != null } ?: 0
+                    val pending = available?.any { it.look == null && it.id !in attempted } == true
+                    val previewLook = available?.any { it.id == previewId && it.look != null } == true
+                    Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (pending && !working) Pill(if (analyzed == 0) "Analyze colors" else "Analyze more", null) {
+                            if (!working && !applying && indexRequest == null) indexRequest = previewId to attempted
+                        }
+                        if (previewLook) Pill("Find similar to preview", null) {
+                            anchor = previewId
+                            collection = WallCollection.Similar
+                            query = ""
+                        }
+                        if (query.isNotBlank()) Pill("Clear search", Glyphs.Close) { query = "" }
+                    }
+                    val hint = when {
+                        working -> "Reading wallpapers on this device…"
+                        available == null -> "Loading your wallpaper library…"
+                        chosen == WallCollection.Similar -> "Matched by palette and composition."
+                        analyzed < total && pending -> "$analyzed of $total analyzed. Colors stay on this device."
+                        analyzed < total -> "$analyzed of $total analyzed. Some photos could not be read."
+                        else -> "$total photos · browsing doesn’t change rotation"
+                    }
+                    Text(hint, color = palette.onGlassMuted, fontSize = 12.sp, modifier = Modifier.padding(vertical = 7.dp))
+                }
+                if (visibleIds.isEmpty()) {
+                    Text(if (rawFilter && matching == null) "Searching…" else "No matching wallpapers.",
+                        color = palette.onGlassMuted, fontSize = 14.sp, modifier = Modifier.padding(vertical = 12.dp))
+                } else Filmstrip(visibleIds, previewId, current, config.favorites, entries) { id, thumb ->
                     if (!applying) {
                         draft = id
                         draftThumb = thumb?.let { id to it }
@@ -291,17 +393,25 @@ private fun folderName(uri: String): String = runCatching {
 }.getOrDefault("Folder")
 
 @Composable
-private fun Filmstrip(ids: List<String>, selectedId: String?, current: String?, favorites: Set<String>, onPick: (String, ImageBitmap?) -> Unit) {
+private fun Filmstrip(
+    ids: List<String>, selectedId: String?, current: String?, favorites: Set<String>,
+    entries: Map<String, app.atmos.wallpaper.WallEntry>, onPick: (String, ImageBitmap?) -> Unit,
+) {
     val repo = LocalContext.current.atmos.wallpapers
     val palette = LocalPalette.current
     val state = rememberLazyListState()
-    LaunchedEffect(current, ids) { ids.indexOf(current).takeIf { it >= 0 }?.let { state.scrollToItem((it - 2).coerceAtLeast(0)) } }
+    LaunchedEffect(current, ids) {
+        val index = ids.indexOf(current)
+        state.scrollToItem((index - 2).coerceAtLeast(0))
+    }
     LazyRow(
         state = state,
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxWidth().height(108.dp),
     ) {
-        items(ids, key = { it }) { id ->
+        itemsIndexed(ids, key = { _, id -> id }) { position, id ->
+            val name = entries[id]?.displayName.orEmpty().let { it.substringBeforeLast('.', it) }
+                .ifBlank { "Wallpaper ${position + 1}" }
             val thumb by produceState<androidx.compose.ui.graphics.ImageBitmap?>(null, id) { value = repo.thumbnail(id) }
             Box(
                 Modifier
@@ -309,7 +419,10 @@ private fun Filmstrip(ids: List<String>, selectedId: String?, current: String?, 
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.glassTint)
                     .then(if (id == selectedId) Modifier.border(2.dp, palette.onGlass, RoundedCornerShape(14.dp)) else Modifier)
-                    .semantics { selected = id == selectedId }
+                    .semantics {
+                        selected = id == selectedId
+                        contentDescription = name
+                    }
                     .testTag("wallpaper-photo-$id")
                     .pressable({ onPick(id, thumb) }),
             ) {
@@ -362,6 +475,7 @@ fun ChipRow(labels: List<String>, selected: Int, onPick: (Int) -> Unit) {
                     .clip(RoundedCornerShape(50))
                     .background(if (on) palette.accent.copy(alpha = 0.28f) else palette.glassTint)
                     .border(0.8.dp, if (on) palette.accent else palette.glassEdge, RoundedCornerShape(50))
+                    .semantics { this.selected = on }
                     .pressable({ onPick(i) })
                     .padding(horizontal = 12.dp, vertical = 7.dp),
             ) { Text(l, style = TextStyle(fontFamily = Flex.uiMedium, fontSize = 12.5.sp, color = palette.onGlass)) }

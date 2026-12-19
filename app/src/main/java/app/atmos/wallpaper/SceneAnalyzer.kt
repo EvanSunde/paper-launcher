@@ -40,6 +40,18 @@ class SceneAnalyzer(private val context: Context, private val inference: Mutex =
         profileFile(id).takeIf { it.exists() }?.readText()?.let { SceneProfile.fromJson(org.json.JSONObject(it)) }
     }.getOrNull()?.takeIf { blurFile(id).exists() }
 
+    internal fun browseTags(entry: WallEntry): List<String> = runCatching {
+        val file = profileFile(entry.id)
+        if (!file.isFile || file.lastModified() < entry.modified || file.length() > 64 * 1024) return emptyList()
+        val json = org.json.JSONObject(file.readText())
+        if (json.optInt("v") != SceneProfile.VERSION) return emptyList()
+        val labels = json.optJSONArray("labels") ?: return emptyList()
+        (0 until labels.length().coerceAtMost(20)).mapNotNull { i ->
+            val label = labels.optJSONArray(i) ?: return@mapNotNull null
+            label.optString(0).take(80).takeIf { it.isNotBlank() && label.optDouble(1) >= .50 }
+        }
+    }.getOrDefault(emptyList())
+
     /**
      * Analyses [bitmap] (already cropped to the screen). [deep] runs the ML steps; when false only the
      * cheap steps run, so a new wallpaper appears instantly and the depth layer follows a moment later.

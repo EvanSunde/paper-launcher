@@ -33,6 +33,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performImeAction
+import androidx.compose.ui.test.performTextInput
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
@@ -372,6 +373,50 @@ class ScreensTest {
         compose.waitUntil(10_000) { repo.scene.value?.entry?.id == other }
         compose.onNodeWithText("Current photo").assertExists()
     }
+
+    @Test fun wallpaperBrowseSearchAndColorsDoNotApplyOrRotate() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        val ctx = compose.activity
+        val repo = ctx.atmos.wallpapers
+        val inputs = listOf("midnight-harbor" to 0xff071c47.toInt(), "sunlit-field" to 0xffedde90.toInt())
+        val files = inputs.map { (name, color) ->
+            java.io.File(ctx.cacheDir, "$name.jpg").apply {
+                val bmp = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888)
+                bmp.eraseColor(color)
+                outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                bmp.recycle()
+            }
+        }
+        kotlinx.coroutines.runBlocking { repo.addImages(files.map(android.net.Uri::fromFile)).join() }
+        val photos = repo.playlistEntries().associateBy { it.displayName }
+        org.junit.Assert.assertEquals(2, photos.size)
+        val dark = photos.getValue("midnight-harbor.jpg").id
+        val bright = photos.getValue("sunlit-field.jpg").id
+        compose.waitUntil(10_000) { repo.scene.value?.entry?.id in setOf(dark, bright) }
+        val current = repo.scene.value!!.entry.id
+        val rotation = repo.config.value.rotation
+        compose.runOnUiThread { c.openSheet(Sheet.Wallpaper) }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.onNodeWithText("Browse").performScrollTo().performClick()
+        compose.onNodeWithTag("wallpaper-browse-search").performScrollTo().performTextInput("midnight")
+        compose.waitUntil(10_000) {
+            compose.onNodeWithTag("wallpaper-photo-$dark").isPresent() &&
+                !compose.onNodeWithTag("wallpaper-photo-$bright").isPresent()
+        }
+        compose.onNodeWithText("Clear search").performScrollTo().performClick()
+        compose.onNodeWithText("Analyze colors").performScrollTo().performClick()
+        compose.waitUntil(10_000) { compose.onNodeWithText("2 photos · browsing doesn’t change rotation").isPresent() }
+        compose.onNodeWithText("Dark", substring = false).performScrollTo().performClick()
+        compose.waitUntil(10_000) {
+            compose.onNodeWithTag("wallpaper-photo-$dark").isPresent() &&
+                !compose.onNodeWithTag("wallpaper-photo-$bright").isPresent()
+        }
+        org.junit.Assert.assertEquals(current, repo.scene.value?.entry?.id)
+        org.junit.Assert.assertEquals(rotation, repo.config.value.rotation)
+    }
+
+    private fun androidx.compose.ui.test.SemanticsNodeInteraction.isPresent() =
+        runCatching { fetchSemanticsNode() }.isSuccess
 
     @Test fun depthRock() { setUp(rockDusk(), ClockMode.Expressive, subject = ::rock); shot("14_depth_rock_expressive") }
 

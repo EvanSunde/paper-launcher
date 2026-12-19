@@ -6,6 +6,22 @@ Paper Launcher uses the color, lighting and depth of your wallpaper to style the
 
 [Download releases](https://github.com/EvanSunde/paper-launcher/releases) · [Build and sign an APK](RELEASING.md)
 
+## Supercharge 0.22 alpha: Wallpaper Browse
+
+On Home, open the Wallpaper editor and tap **Browse**:
+
+- Search by filename, existing scene tags, or measured traits such as “dark” and “warm.”
+- Switch among Favorites, Dark, Bright, Quiet, Vivid, Warm and Cool. Tap **Analyze colors**
+  to prepare photos in batches of 32, then **Find similar to preview** to match palette and
+  composition. Browsing does not change your rotation or apply a photo.
+- To spread out look-alikes in Shuffle, turn on **Avoid look-alike wallpapers** in
+  **Settings → Wallpaper → Changing**. It uses already analyzed photos only.
+
+Browse reads the selected playlist, needs no new permission or model download, and keeps
+its analysis on the device. Older photos copied into Paper may not have a saved filename;
+collections still work for them. This alpha does not provide open-ended image descriptions
+or include the experimental vision model.
+
 ## Paper Launcher 0.18.2
 
 Depth Anything, subject detection and image labeling run in a private `:vision` process.
