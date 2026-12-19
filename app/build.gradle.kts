@@ -66,6 +66,8 @@ dependencies {
     implementation("androidx.work:work-runtime-ktx:2.10.5")
     implementation("androidx.profileinstaller:profileinstaller:1.4.1")
     implementation("com.google.ai.edge.litert:litert:1.4.1") // Spatial, CPU only; weights are downloaded explicitly.
+    // Image and text understanding (MobileCLIP-S0, MiniLM): runs only in the short-lived :vision process.
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.22.0")
     implementation("androidx.health.connect:connect-client:1.1.0")
     // On-device ML served by Google Play services: nothing large is added to the APK.
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
