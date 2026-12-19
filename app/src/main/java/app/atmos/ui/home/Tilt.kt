@@ -36,6 +36,12 @@ fun rememberTilt(enabled: Boolean): State<Offset> {
         val rot = FloatArray(9); val angles = FloatArray(3)
         var base: FloatArray? = null
         var filtered = Offset.Zero
+        // Resting: a phone that hasn't visibly moved for a few seconds is read slowly and in batches, so
+        // Home stops waking the CPU ~15 times a second; the first real movement restores the full rate.
+        var resting = false
+        var lastChange = android.os.SystemClock.uptimeMillis()
+        lateinit var rest: () -> Unit
+        lateinit var wake: () -> Unit
         val listener = object : SensorEventListener {
             override fun onSensorChanged(e: SensorEvent) {
                 SensorManager.getRotationMatrixFromVector(rot, e.values)
@@ -48,12 +54,31 @@ fun rememberTilt(enabled: Boolean): State<Offset> {
                 filtered += (target - filtered) * 0.25f
                 val previous = tilt.value
                 val next = Offset(MotionBudget.axis(filtered.x, previous.x), MotionBudget.axis(filtered.y, previous.y))
-                if (next != previous) tilt.value = next
+                val now = android.os.SystemClock.uptimeMillis()
+                if (next != previous) {
+                    tilt.value = next; lastChange = now
+                    if (resting) wake()
+                } else if (!resting && now - lastChange > REST_AFTER_MS) rest()
             }
             override fun onAccuracyChanged(s: Sensor?, a: Int) = Unit
         }
-        fun start() { if (enabled && sensor != null && !power.isPowerSaveMode) sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI) }
-        fun stop() { sm.unregisterListener(listener); tilt.value = Offset.Zero; filtered = Offset.Zero; base = null }
+        fun start() {
+            if (enabled && sensor != null && !power.isPowerSaveMode) {
+                resting = false; lastChange = android.os.SystemClock.uptimeMillis()
+                sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+            }
+        }
+        rest = {
+            resting = true
+            sm.unregisterListener(listener)
+            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_NORMAL, REST_BATCH_US)
+        }
+        wake = {
+            resting = false
+            sm.unregisterListener(listener)
+            sm.registerListener(listener, sensor, SensorManager.SENSOR_DELAY_UI)
+        }
+        fun stop() { sm.unregisterListener(listener); tilt.value = Offset.Zero; filtered = Offset.Zero; base = null; resting = false }
         val obs = LifecycleEventObserver { _, ev ->
             when (ev) { Lifecycle.Event.ON_RESUME -> start(); Lifecycle.Event.ON_PAUSE -> stop(); else -> Unit }
         }
@@ -62,3 +87,8 @@ fun rememberTilt(enabled: Boolean): State<Offset> {
     }
     return tilt
 }
+
+/** After this long without a visible change, the sensor drops to a slow, batched rate. */
+private const val REST_AFTER_MS = 3_000L
+/** While resting, readings are batched by the sensor hub and delivered at most this late (µs). */
+private const val REST_BATCH_US = 500_000

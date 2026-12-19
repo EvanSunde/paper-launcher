@@ -147,10 +147,11 @@ class StatusMonitor(private val context: Context) {
             val plugged = b.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0) != 0
             if (plugged && pluggedSince == 0L) pluggedSince = now
             if (!plugged) pluggedSince = 0L
-            facts = facts.copy(batteryPct = pct, plugged = plugged, pluggedSince = pluggedSince,
-                chargeLeftMs = if (plugged) battery.computeChargeTimeRemaining() else -1L)
+            // The estimate wobbles on every battery broadcast (every few seconds while charging); rounding
+            // it to 5 minutes keeps Home from recomposing for changes nobody would notice.
+            val toFull = if (plugged) battery.computeChargeTimeRemaining().let { if (it > 0) ((it + 150_000) / 300_000) * 300_000 else it } else -1L
+            facts = facts.copy(batteryPct = pct, plugged = plugged, pluggedSince = pluggedSince, chargeLeftMs = toFull)
             if (pct >= 0 && plugged) {
-                val toFull = battery.computeChargeTimeRemaining()
                 val label = if (pct >= 100) "Charged" else if (toFull > 0) "$pct% · ${duration(toFull)} to full" else "$pct% · charging"
                 chips += StatusChip(ChipKind.Charging, label)
             } else if (pct in 0..20) {
