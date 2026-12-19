@@ -1,0 +1,7 @@
+# Optional semantic search: MiniLM validation foundation
+
+The staged code does not expose semantic search, fetch files, add a native dependency, or change the existing deterministic search. Both artifacts come from the pinned Apache-2.0 [Sentence Transformers release](https://huggingface.co/sentence-transformers/all-MiniLM-L6-v2/tree/5641a7880f40ebf4035d05e60c5f9b7a9c272c84); the exact URLs, byte lengths, and SHA-256 values are in MiniLmContract. Retain upstream attribution and license if redistributing the files. The combined on-demand payload is 23,257,561 bytes.
+
+A later Android installer must explicitly opt in, accept only HTTPS redirects to vetted upstream CDN hosts, enforce timeouts and cancellation, stage in private storage, verify both exact length and SHA-256 while streaming, then atomically activate the revision directory. Never load staging or send queries over the downloader; keep lexical search functional when absent, disabled, or invalid.
+
+Microsoft ONNX Runtime Android 1.22.0 is a feasibility candidate, not a dependency. Its whole AAR is 28,515,295 bytes; the two arm64-v8a JNI files are 18,314,824 bytes uncompressed, or 6,589,795 compressed ZIP bytes inside that AAR. Neither number predicts a final APK or installed footprint. Validate the Android CPU backend, app process idle retention, R8 config, latency and package budget before enabling. Host success does not validate Android JNI/operator execution.

@@ -129,6 +129,9 @@ import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
 import app.atmos.search.SearchEngine
+import app.atmos.search.TypedCommand
+import app.atmos.data.PaperSettingsCatalog
+import app.atmos.SettingsActivity
 import app.atmos.search.SearchResult
 import app.atmos.ui.LauncherController
 import app.atmos.ui.common.AppTile
@@ -188,6 +191,11 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
     val scope = rememberCoroutineScope()
 
     val visible = remember(apps, settings.hiddenApps) { apps.filter { it.key !in settings.hiddenApps } }
+    val query = controller.query
+    val predictions = controller.predictedKeys()
+    val search = remember(query, visible, predictions) {
+        DrawerSearchSnapshot(query, SearchEngine.search(query, visible, predictions))
+    }
 
     // Pull down at the top of the list to close; push back up to reopen. The release velocity carries over.
     val nested = remember(controller) {
@@ -302,7 +310,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                     .imePadding(),
             ) {
                 DrawerHeading(visible.size, onOptions = controller::drawerOptions)
-                SearchBar(controller, searchFocus, apps = visible, onFocus = { searchFocused = it })
+                SearchBar(controller, searchFocus, search, onFocus = { searchFocused = it })
                 if (controller.query.isBlank()) {
                     if (!searchFocused) ClipHintRow(controller, isOpen)
                     val app = LocalContext.current.atmos
@@ -435,7 +443,7 @@ fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modif
                         )
                     }
                 } else {
-                    SearchResults(controller, visible, Modifier.nestedScroll(nested))
+                    SearchResults(controller, visible, search, Modifier.nestedScroll(nested))
                 }
             }
         }
@@ -799,9 +807,10 @@ private fun GroupHeader(label: String, count: Int?) {
 }
 
 @Composable
-private fun SearchBar(controller: LauncherController, focus: FocusRequester, apps: List<AppEntry>, onFocus: (Boolean) -> Unit) {
+private fun SearchBar(controller: LauncherController, focus: FocusRequester, search: DrawerSearchSnapshot, onFocus: (Boolean) -> Unit) {
     val palette = LocalPalette.current
     val ctx = LocalContext.current
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     var focused by remember { mutableStateOf(false) }
     val shape = RoundedCornerShape(18.dp)
     Row(
@@ -822,7 +831,9 @@ private fun SearchBar(controller: LauncherController, focus: FocusRequester, app
             textStyle = TextStyle(fontFamily = Flex.ui, fontSize = 16.sp, color = palette.onGlass),
             cursorBrush = SolidColor(palette.accent),
             keyboardOptions = KeyboardOptions(imeAction = ImeAction.Go),
-            keyboardActions = KeyboardActions(onGo = { runTopResult(ctx, controller, apps) }),
+            keyboardActions = KeyboardActions(onGo = {
+                search.enterTarget(controller.query)?.let { perform(ctx, controller, it) } ?: keyboard?.hide()
+            }),
             modifier = Modifier.weight(1f).heightIn(min = 52.dp).focusRequester(focus)
                 .onFocusChanged { focused = it.isFocused; onFocus(it.isFocused) }
                 .testTag("drawer-search"),
@@ -847,12 +858,6 @@ private fun SearchBar(controller: LauncherController, focus: FocusRequester, app
     }
 }
 
-/** Enter runs the top result: copy a calculation, run a command, or launch the best app. */
-private fun runTopResult(ctx: Context, controller: LauncherController, apps: List<AppEntry>) {
-    val top = SearchEngine.search(controller.query, apps, controller.predictedKeys()).firstOrNull() ?: return
-    perform(ctx, controller, top)
-}
-
 private fun perform(ctx: Context, controller: LauncherController, r: SearchResult) {
     when (r) {
         is SearchResult.App -> controller.launch(r.app, null)
@@ -860,7 +865,7 @@ private fun perform(ctx: Context, controller: LauncherController, r: SearchResul
             ctx.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("result", r.value))
             controller.haptics.confirm()
         }
-        is SearchResult.Command -> start(ctx, r.intent)
+        is SearchResult.Typed -> Unit // explicit card only
         is SearchResult.SettingsPage -> start(ctx, r.intent)
         is SearchResult.Web -> start(ctx, r.intent)
     }
@@ -871,21 +876,29 @@ private fun start(ctx: Context, i: Intent) {
 }
 
 @Composable
-private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, modifier: Modifier = Modifier) {
+private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, search: DrawerSearchSnapshot, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
-    val results = remember(controller.query, apps) { SearchEngine.search(controller.query, apps, controller.predictedKeys()) }
-    val appHits = results.filterIsInstance<SearchResult.App>()
+    val results = search.results
+    val typed = results.filterIsInstance<SearchResult.Typed>().firstOrNull()?.command
+    val commandHelp = if (typed == null) commandHint(search.query) else null
+    val appHits = if (typed is TypedCommand.Open) {
+        SearchEngine.exactOpenMatches(typed.appQuery, apps).takeIf { it.size > 1 }
+            ?.map { SearchResult.App(it, 120) }.orEmpty()
+    } else results.filterIsInstance<SearchResult.App>()
+    val paperSettings = remember(search.query, typed) { if (typed == null) PaperSettingsCatalog.search(search.query) else emptyList() }
     val appGraph = ctx.atmos
-    val shortcutHits = remember(controller.query) {
-        val q = controller.query.trim().lowercase()
-        if (q.length < 2) emptyList() else appGraph.apps.cachedShortcuts().mapNotNull { pair ->
+    val shortcutHits = remember(search.query, apps, typed) {
+        val q = search.query.trim().lowercase()
+        val visibleKeys = apps.mapTo(HashSet()) { it.key }
+        if (q.length < 2 || typed != null) emptyList() else appGraph.apps.cachedShortcuts().mapNotNull { pair ->
+            if (pair.first.key !in visibleKeys) return@mapNotNull null
             val label = (pair.second.shortLabel ?: pair.second.longLabel)?.toString()?.lowercase() ?: return@mapNotNull null
             val sc = SearchEngine.matchScore(q, label).let { if (it < 70 && pair.first.label.lowercase().startsWith(q.substringBefore(' ')) && q.contains(' ')) SearchEngine.matchScore(q.substringAfter(' '), label) else it }
             if (sc >= 70) pair to sc else null
         }.sortedByDescending { it.second }.take(4).map { it.first }
     }
     val ai = ctx.atmos.ai
-    val canAsk = remember(controller.query) { ai.looksLikeRequest(controller.query) }
+    val canAsk = typed == null && commandHelp == null && remember(search.query) { ai.looksLikeRequest(search.query) }
     var askReply by remember(controller.query) { mutableStateOf<String?>(null) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp)) {
         results.filterIsInstance<SearchResult.Calc>().forEach { c ->
@@ -893,8 +906,21 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
                 ResultCard(Glyphs.Calc, "= ${c.value}", "Tap to copy", big = true) { perform(ctx, controller, c) }
             }
         }
-        results.filterIsInstance<SearchResult.Command>().forEach { c ->
-            item { ResultCard(Glyphs.Timer, c.title, c.subtitle) { perform(ctx, controller, c) } }
+        if (commandHelp != null) {
+            item(key = "command-hint") { ResultCard(Glyphs.Search, "Command not recognized", commandHelp, enabled = false) {} }
+        }
+        if (typed != null) {
+            val card = describeCommand(typed, apps, ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_FLASH))
+            val icon = when (typed) {
+                is TypedCommand.Dial, is TypedCommand.PickContact -> Glyphs.Phone
+                is TypedCommand.Open -> Glyphs.Search
+                else -> Glyphs.Timer
+            }
+            item(key = "typed-command") {
+                ResultCard(icon, card.title, card.detail, tag = "drawer-typed-command", enabled = card.canRun) {
+                    if (controller.query == search.query) runTypedCommand(ctx, controller, typed, apps)
+                }
+            }
         }
         if (appHits.isNotEmpty()) {
             item(key = "matches-label") {
@@ -908,6 +934,11 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
         if (shortcutHits.isNotEmpty()) items(shortcutHits, key = { it.second.id + it.first.key }) { (owner, sc) ->
             ResultCard(Glyphs.Shortcut, sc.shortLabel?.toString() ?: "Shortcut", owner.label) {
                 controller.startShortcut(owner, sc, null)
+            }
+        }
+        items(paperSettings, key = { "paper-setting:${it.id}" }) { s ->
+            ResultCard(Glyphs.Gear, s.title, "Paper settings · ${s.category}") {
+                SettingsActivity.intentFor(ctx, s.id)?.let { start(ctx, it) }
             }
         }
         items(results.filterIsInstance<SearchResult.SettingsPage>()) { s -> ResultCard(Glyphs.Gear, s.title, "Settings") { perform(ctx, controller, s) } }
@@ -933,7 +964,7 @@ private fun Modifier.drawerButton(action: () -> Unit): Modifier = this
     .pressable(action)
 
 @Composable
-private fun ResultCard(icon: ImageVector, title: String, subtitle: String, big: Boolean = false, tag: String? = null, onTap: () -> Unit) {
+private fun ResultCard(icon: ImageVector, title: String, subtitle: String, big: Boolean = false, tag: String? = null, enabled: Boolean = true, onTap: () -> Unit) {
     val palette = LocalPalette.current
     Row(
         Modifier
@@ -942,7 +973,7 @@ private fun ResultCard(icon: ImageVector, title: String, subtitle: String, big: 
             .clip(RoundedCornerShape(16.dp))
             .background(palette.onGlass.copy(alpha = 0.065f))
             .then(if (tag != null) Modifier.testTag(tag) else Modifier)
-            .drawerButton(onTap)
+            .then(if (enabled) Modifier.drawerButton(onTap) else Modifier)
             .padding(horizontal = 16.dp, vertical = if (big) 16.dp else 13.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {

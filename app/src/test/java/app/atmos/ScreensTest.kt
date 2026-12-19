@@ -32,6 +32,7 @@ import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performImeAction
 import androidx.compose.ui.test.performTouchInput
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
@@ -244,6 +245,37 @@ class ScreensTest {
         compose.runOnUiThread { c.query = "12*7+3" }
         compose.waitForIdle()
         shot("6_search_calc")
+    }
+
+    @Test fun searchEnterDoesNotRunATimerButTheCommandCardDoes() {
+        val c = setUp(shore(), ClockMode.Balanced)
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.runOnUiThread { c.query = "timer 10 minutes" }
+        val shadow = org.robolectric.Shadows.shadowOf(compose.activity)
+        while (shadow.nextStartedActivity != null) Unit
+        compose.onNodeWithTag("drawer-typed-command").assertExists()
+        compose.onNodeWithTag("drawer-search").performClick().performImeAction()
+        org.junit.Assert.assertNull(shadow.nextStartedActivity)
+        compose.onNodeWithTag("drawer-typed-command").performClick()
+        val result = shadow.nextStartedActivity
+        org.junit.Assert.assertEquals(android.provider.AlarmClock.ACTION_SET_TIMER, result?.action)
+        org.junit.Assert.assertEquals(600, result?.getIntExtra(android.provider.AlarmClock.EXTRA_LENGTH, -1))
+    }
+
+    @Test fun searchReminderIsSavedOnlyWhenConfirmed() {
+        val c = setUp(dusk(), ClockMode.Balanced)
+        val repo = compose.activity.atmos.reminders
+        val before = repo.items.value
+        compose.runOnUiThread { c.open() }
+        compose.mainClock.advanceTimeBy(1000)
+        compose.runOnUiThread { c.query = "remind me to finish the chapter tomorrow" }
+        compose.onNodeWithTag("drawer-typed-command").assertExists()
+        org.junit.Assert.assertEquals(before, repo.items.value)
+        compose.onNodeWithTag("drawer-typed-command").performClick()
+        val result = repo.items.value.single { it.text == "finish the chapter" }
+        org.junit.Assert.assertEquals("search", result.source)
+        org.junit.Assert.assertNotNull(result.time)
     }
 
     @Test fun searchApps() {

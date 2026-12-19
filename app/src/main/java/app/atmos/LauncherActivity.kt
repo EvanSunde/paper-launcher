@@ -6,6 +6,13 @@ import android.net.Uri
 import androidx.health.connect.client.PermissionController
 import app.atmos.station.HealthSource
 import android.os.Bundle
+import android.provider.ContactsContract.CommonDataKinds.Phone
+import android.widget.Toast
+import app.atmos.search.TypedCommand
+import app.atmos.search.TypedCommandParser
+import app.atmos.ui.drawer.commandIntent
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.activity.result.PickVisualMediaRequest
@@ -34,6 +41,27 @@ class LauncherActivity : ComponentActivity() {
         controller.pickFolder = { runCatching { folderPicker.launch(null) } }
         controller.pickImages = { runCatching { photoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) } }
 
+        // The system picker grants access only to the number the user selects. No contacts permission.
+        val phonePicker = registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            if (result.resultCode == RESULT_OK) {
+                val uri = result.data?.data
+                if (uri?.scheme == "content") lifecycleScope.launch {
+                    val dial = withContext(Dispatchers.IO) {
+                        runCatching {
+                            contentResolver.query(uri, arrayOf(Phone.NUMBER), null, null, null)?.use {
+                                if (it.moveToFirst()) TypedCommandParser.parse("dial ${it.getString(0)}") as? TypedCommand.Dial else null
+                            }
+                        }.getOrNull()
+                    }
+                    val started = dial?.let(::commandIntent)?.let { runCatching { startActivity(it) }.isSuccess } ?: false
+                    if (!started) Toast.makeText(this@LauncherActivity, "Couldn't open that number in the dialer.", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+        controller.pickPhoneContact = {
+            runCatching { phonePicker.launch(Intent(Intent.ACTION_PICK, Phone.CONTENT_URI)) }
+                .onFailure { Toast.makeText(this, "No contacts picker is available.", Toast.LENGTH_SHORT).show() }
+        }
         val permission = registerForActivityResult(ActivityResultContracts.RequestPermission()) { controller.refreshEvents() }
         controller.requestPermission = { p -> runCatching { permission.launch(p) } }
         val health = registerForActivityResult(PermissionController.createRequestPermissionResultContract()) { }

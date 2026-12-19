@@ -2,7 +2,6 @@ package app.atmos.search
 
 import android.app.SearchManager
 import android.content.Intent
-import android.provider.AlarmClock
 import android.provider.Settings
 import androidx.compose.runtime.Immutable
 import app.atmos.data.AppEntry
@@ -13,7 +12,7 @@ import java.util.Locale
 sealed interface SearchResult {
     data class App(val app: AppEntry, val score: Int) : SearchResult
     data class Calc(val expression: String, val value: String) : SearchResult
-    data class Command(val title: String, val subtitle: String, val intent: Intent) : SearchResult
+    data class Typed(val command: TypedCommand) : SearchResult
     data class SettingsPage(val title: String, val intent: Intent) : SearchResult
     data class Web(val query: String, val intent: Intent) : SearchResult
 }
@@ -29,7 +28,7 @@ object SearchEngine {
         if (q.isEmpty()) return emptyList()
         val out = mutableListOf<SearchResult>()
         Calculator.evaluate(q)?.let { out += SearchResult.Calc(q, it) }
-        command(q)?.let { out += it }
+        TypedCommandParser.parse(q)?.let { out += SearchResult.Typed(it) }
 
         val nq = norm(q)
         val boost = predicted.withIndex().associate { (i, k) -> k to (10 - i).coerceAtLeast(0) }
@@ -81,38 +80,10 @@ object SearchEngine {
         return d[a.length][b.length]
     }
 
-    private val timerRe = Regex("^timer\\s+(?:(\\d+)\\s*h)?\\s*(?:(\\d+)\\s*m(?:in)?)?\\s*(?:(\\d+)\\s*s(?:ec)?)?$", RegexOption.IGNORE_CASE)
-    private val alarmRe = Regex("^alarm\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?$", RegexOption.IGNORE_CASE)
-
-    private fun command(q: String): SearchResult.Command? {
-        timerRe.matchEntire(q)?.let { m ->
-            val h = m.groupValues[1].toIntOrNull() ?: 0
-            val min = m.groupValues[2].toIntOrNull() ?: 0
-            val s = m.groupValues[3].toIntOrNull() ?: 0
-            val total = h * 3600 + min * 60 + s
-            if (total > 0) {
-                val parts = listOfNotNull(h.takeIf { it > 0 }?.let { "${it}h" }, min.takeIf { it > 0 }?.let { "${it}m" }, s.takeIf { it > 0 }?.let { "${it}s" })
-                return SearchResult.Command(
-                    "Start a ${parts.joinToString(" ")} timer", "Clock",
-                    Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, total).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
-                )
-            }
-        }
-        alarmRe.matchEntire(q)?.let { m ->
-            var h = m.groupValues[1].toInt()
-            val min = m.groupValues[2].toIntOrNull() ?: 0
-            when (m.groupValues[3].lowercase()) {
-                "pm" -> if (h < 12) h += 12
-                "am" -> if (h == 12) h = 0
-            }
-            if (h in 0..23 && min in 0..59) {
-                return SearchResult.Command(
-                    "Set an alarm for %d:%02d".format(h, min), "Clock",
-                    Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, min),
-                )
-            }
-        }
-        return null
+    /** Explicit opening may only dispatch when this list contains exactly one visible app. */
+    fun exactOpenMatches(appQuery: String, apps: List<AppEntry>): List<AppEntry> {
+        val label = norm(appQuery.trim())
+        return if (label.isEmpty()) emptyList() else apps.filter { norm(it.label) == label }
     }
 
     private val settingsPages = listOf(
@@ -143,8 +114,17 @@ object SearchEngine {
 object Calculator {
     private val allowed = Regex("^[0-9+\\-*/x×÷^%().,\\s]+$")
 
+    private val percentOf = Regex("""^([+\-]?[0-9]+(?:\.[0-9]+)?)\s*%\s+of\s+([+\-]?[0-9]+(?:\.[0-9]+)?)$""", RegexOption.IGNORE_CASE)
+
     fun evaluate(input: String): String? {
-        val s = input.trim().removeSuffix("=")
+        if (input.length > 240) return null
+        val s = input.trim().removeSuffix("=").trimEnd()
+        percentOf.matchEntire(s)?.let { match ->
+            val rate = match.groupValues[1].toDoubleOrNull() ?: return null
+            val amount = match.groupValues[2].toDoubleOrNull() ?: return null
+            val answer = rate / 100.0 * amount
+            return answer.takeIf(Double::isFinite)?.let(::format)
+        }
         if (!allowed.matches(s)) return null
         if (s.none { it in "+-*/x×÷^%" }) return null
         if (s.count { it.isDigit() } < 2) return null

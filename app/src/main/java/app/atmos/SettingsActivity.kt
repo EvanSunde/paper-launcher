@@ -2,6 +2,9 @@ package app.atmos
 
 import android.app.role.RoleManager
 import android.content.Intent
+import android.content.Context
+import app.atmos.data.PaperSettingEntry
+import app.atmos.data.PaperSettingsCatalog
 import android.os.Bundle
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -256,63 +259,19 @@ class SettingsActivity : ComponentActivity() {
         val depth: Int get() = if (parent == null) 1 else 2
     }
 
-    private data class SettingMatch(val title: String, val page: Page, val section: String?, val terms: String)
+    companion object {
+        private const val EXTRA_SETTING = "app.atmos.extra.PAPER_SETTING"
 
-    private val targets = listOf(
-        SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged style editor live preview"),
-        SettingMatch("Perspective wrap", Page.Clock, "Defaults", "scene wrapping curvature tilt depth angle lane road flat"),
-        SettingMatch("Clock color", Page.Clock, "Defaults", "ink tint neutral pigment"),
-        SettingMatch("Liquid Glass clock", Page.Clock, null, "reflection refraction lens bend wallpaper sheen lit edge contrast bleed fill frosted occlusion finish"),
-        SettingMatch("Submerged clock", Page.Clock, null, "water ripple motion gloss reflective dye density lens refraction aquarium waterline finish"),
-        SettingMatch("Spatial wallpaper depth", Page.Spatial, "Depth Anything", "depth anything parallax foreground model layers geometry v2 v3 small download"),
-        SettingMatch("Window perspective", Page.Spatial, "Camera motion", "window camera tilt depth parallax horizon roll pose photo camera"),
-        SettingMatch("Depth light and atmosphere", Page.Spatial, "Light and air", "depth light sun relight shading lighting haze fog mist dusk golden hour moonlight rim finger touch lamp atmosphere air photo light v3"),
-        SettingMatch("Depth focus in the drawer", Page.Spatial, "Drawer focus", "drawer selective focus defocus blur near far foreground distance"),
-        SettingMatch("Blur behind the subject", Page.Spatial, "Wallpaper layering", "background fog blur portrait foreground subject wallpaper"),
-        SettingMatch("Composed clock", Page.Clock, "Composition", "procedural generative typography font weight width regenerate lock digit motion animation per wallpaper"),
-        SettingMatch("Split hours and minutes", Page.Clock, "Composition", "split clock two parts digits placement"),
-        SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
-        SettingMatch("Learn shuffle preferences", Page.Wallpaper, "Changing", "taste wallpaper rotation learning shuffle personalization"),
-        SettingMatch("Wallpaper location", Page.Wallpaper, "Show Paper wallpapers on", "Home only lock screen wallpaper"),
-        SettingMatch("At a glance", Page.Home, "At a glance", "glance relevance situation meeting timer navigation delivery missed call reply suggestions actions shortcuts private hide details sensitive"),
-        SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous duotone two tone glowing"),
-        SettingMatch("Wallpaper-driven materials", Page.Look, "Icons", "scene materials local glass lighting temperature frost palette adaptive icon treatments adaptive wallpaper brand glass"),
-        SettingMatch("Frosted glass panes", Page.Effects, "Frosted glass", "frost blur darkness clarity vibrancy grain edge light drawer station dock cards auto manual"),
-        SettingMatch("Liquid response", Page.Effects, "Liquid response", "reactive touch finger light swell stretch gel squash sway tilt swipe velocity water ripple tap"),
-        SettingMatch("Icon glass lens", Page.Effects, "Icon glass", "bead lens refraction frost rim tint icon glass glow diffusion symbol size"),
-        SettingMatch("Icon pack", Page.Effects, "Icon glass", "icon pack lawnicons arcticons adw nova third party line"),
-        SettingMatch("Background effect", Page.Effects, "Background", "blur dim zoom behind drawer station wallpaper focus"),
-        SettingMatch("Glass clock and water", Page.Effects, "Clock glass and water", "liquid glass frosted clear finish submerged water flow motion slosh"),
-        SettingMatch("Clock vibrancy and glow", Page.Effects, "Clock glass and water", "vibrancy glow bloom shine clock glass water submerged colour color vivid light halo caustics"),
-        SettingMatch("Widget card background", Page.Effects, "Station and widgets", "widget card glass tinted none background"),
-        SettingMatch("Dock position and size", Page.Home, "Dock", "alignment center right maximum apps adaptive dock icon mis tap suggestions"),
-        SettingMatch("Dock icon glass", Page.Look, "Dock icons", "frosted dock icons glass tint sheen reflection opacity strength no base wallpaper color"),
-        SettingMatch("Date and status placement", Page.Home, "Date and status", "battery headphones sound notification chips glance center bottom date"),
-        SettingMatch("Home gestures", Page.Home, "Gestures", "double tap swipe pinch shortcuts two finger previous wallpaper"),
-        SettingMatch("Drawer tint and glass", Page.Drawer, "Appearance", "transparent solid custom color background hex frosted wallpaper"),
-        SettingMatch("Drawer icon glass", Page.Look, "Drawer icons", "frosted drawer icons sheen reflection strength no base wallpaper color"),
-        SettingMatch("Drawer icon size and spacing", Page.Drawer, "Layout", "larger bigger comfortable compact grid size icon labels rows density"),
-        SettingMatch("Prediction ranking", Page.Home, "Dock", "experimental compare local learn app prediction suggestions dock routines model"),
-        SettingMatch("Drawer layout and suggestions", Page.Drawer, "Layout", "grid list number categories sort next up labels"),
-        SettingMatch("Drawer keyboard and clipboard", Page.Drawer, "Search", "auto keyboard open typing paste clipboard"),
-        SettingMatch("Station appearance", Page.Surfaces, "Cards", "color contrast wallpaper tint readable panel frosted backdrop"),
-        SettingMatch("Station media tint", Page.Surfaces, "Media", "album art poster player color playing now"),
-        SettingMatch("Long-press menu appearance", Page.Look, "Press and hold", "color contrast popup wallpaper tint shortcuts context menu"),
-        SettingMatch("App and drawer animations", Page.Motion, "Transitions", "opening closing gesture speed adaptive settle reduce motion animation"),
-        SettingMatch("Hidden apps", Page.Drawer, "Apps", "hide unhide never suggest exclude"),
-        SettingMatch("Notification priority", Page.Notifications, "Needs you", "notification VIP important apps alerts"),
-        SettingMatch("AI and providers", Page.Ai, null, "assistant on device local claude key"),
-        SettingMatch("Privacy and backups", Page.Privacy, null, "export import erase reset learning privacy data backup restore"),
-    )
-
-    private fun matches(query: String): List<SettingMatch> {
-        val words = query.lowercase().trim().split(Regex("\\s+")).filter { it.isNotBlank() }
-        if (words.isEmpty()) return emptyList()
-        return targets.filter { target ->
-            val text = "${target.title} ${target.page.title} ${target.terms}".lowercase()
-            words.all { it in text }
-        }.sortedByDescending { target -> words.count { it in target.title.lowercase() } }
+        /** Open an allowlisted Paper destination, never an Android system setting. */
+        fun intentFor(context: Context, id: String): Intent? =
+            PaperSettingsCatalog.find(id)?.let {
+                Intent(context, SettingsActivity::class.java).putExtra(EXTRA_SETTING, it.id).apply {
+                    if (context !is android.app.Activity) addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                }
+            }
     }
+
+    private fun PaperSettingEntry.destination(): Page? = Page.entries.firstOrNull { it.name == page }
 
     private val defaults = AtmosSettings()
 
@@ -338,11 +297,12 @@ class SettingsActivity : ComponentActivity() {
 
     @Composable
     private fun SettingsScreen(wallpaper: AtmosPalette) {
-        val gesturesShortcut = intent.getStringExtra("section") == "gestures"
-        var page by rememberSaveable { mutableStateOf<String?>(if (gesturesShortcut) Page.Home.name else null) }
+        val initial = intent.getStringExtra(EXTRA_SETTING)?.let(PaperSettingsCatalog::find)
+        val gesturesShortcut = initial == null && intent.getStringExtra("section") == "gestures"
+        var page by rememberSaveable { mutableStateOf<String?>(initial?.destination()?.name ?: if (gesturesShortcut) Page.Home.name else null) }
         var query by rememberSaveable { mutableStateOf("") }
         var searchOpen by rememberSaveable { mutableStateOf(false) }
-        var anchor by rememberSaveable { mutableStateOf<String?>(if (gesturesShortcut) "Gestures" else null) }
+        var anchor by rememberSaveable { mutableStateOf<String?>(initial?.section ?: if (gesturesShortcut) "Gestures" else null) }
         val pg = Page.entries.firstOrNull { it.name == page }
         val focus = LocalFocusManager.current
         val s by atmos.settings.settings.collectAsStateWithLifecycle()
@@ -385,7 +345,7 @@ class SettingsActivity : ComponentActivity() {
                         val shown = Page.entries.firstOrNull { it.name == screen.page }
                         Column(Modifier.fillMaxSize().verticalScroll(rememberScrollState()).padding(horizontal = 16.dp).padding(bottom = 40.dp)) {
                             if (screen.searching) {
-                                SearchResults(query) { go(it.page, it.section) }
+                                SearchResults(query) { go(it.destination(), it.section) }
                             } else if (shown == null) {
                                 Overview { go(it) }
                             } else {
@@ -467,13 +427,13 @@ class SettingsActivity : ComponentActivity() {
     }
 
     @Composable
-    private fun SearchResults(query: String, open: (SettingMatch) -> Unit) {
-        val found = remember(query) { matches(query) }
+    private fun SearchResults(query: String, open: (PaperSettingEntry) -> Unit) {
+        val found = remember(query) { PaperSettingsCatalog.search(query, limit = PaperSettingsCatalog.entries.size) }
         SettingsSection(if (found.isEmpty()) "No matching settings" else "Search results",
             if (found.isEmpty()) "Try a short term such as dock, gestures, spatial, or wallpaper." else null) {
             if (found.isEmpty()) InfoRow("Search covers every page: glass, icons, clock, drawer, privacy and more.", SettingsIcons.Search)
             found.forEach { result ->
-                NavRow(result.title, listOfNotNull(result.page.title, result.section).joinToString("  ›  "), result.page.icon) { open(result) }
+                NavRow(result.title, listOfNotNull(result.category, result.section).joinToString("  ›  "), result.destination()?.icon ?: SettingsIcons.Search) { open(result) }
             }
         }
     }

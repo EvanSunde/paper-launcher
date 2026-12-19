@@ -128,6 +128,7 @@ class LauncherController(private val activity: ComponentActivity) {
     /** Set by the activity: system pickers for wallpaper folders and photos. */
     var pickFolder: () -> Unit = {}
     var pickImages: () -> Unit = {}
+    var pickPhoneContact: () -> Unit = {}
     /** Pixels of finger travel that take the drawer from closed to open. Set from layout. */
     var travelPx = 1600f
     /** The drawer rises from the bottom edge and follows the finger 1:1 over most of the screen. */
