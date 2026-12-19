@@ -10,6 +10,9 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import app.atmos.ui.glass.FrostProgram
+import app.atmos.core.color.OkLch
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.mutableStateOf
@@ -124,22 +127,38 @@ fun AppIconView(
     val clearLens = drawerInk != null && clearDrawerLens(base, settings.drawerLensDarkBacking)
     val hasBase = base != IconBaseStyle.None && glassAmount > 0f
     val usePhoto = wallpaper != null && (base == IconBaseStyle.Lens || drawerWallpaper != null)
+    // Icons over the photo itself (a clear lens, or a bare symbol) read the patch right behind them, so
+    // ink and bead tone are chosen for *that* patch, not for the wallpaper as a whole.
+    val resolvedInk = inkStyle.resolved(base)
+    val followsPatch = wallpaper != null && !onGlass && (resolvedInk == IconInkStyle.Auto || resolvedInk == IconInkStyle.Wallpaper) &&
+        (usePhoto || !hasBase)
+    val coordinates = remember { mutableStateOf(Offset.Zero) }
+    val patch by remember(wallpaper, followsPatch, px) {
+        derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
+            if (!followsPatch || wallpaper == null) null else {
+                val p = coordinates.value
+                val (lo, mean, hi) = FrostProgram.behind(wallpaper, p.x, p.y, px.toFloat(), px.toFloat())
+                PatchTone.of(lo, mean, hi)
+            }
+        }
+    }
+    val track = if (usePhoto || followsPatch) Modifier.onGloballyPositioned { coordinates.value = it.positionInRoot() } else Modifier
+    val beadLight = patch?.light ?: palette.isLight
     val frost = when {
-        !hasBase -> Modifier
+        !hasBase -> track
         usePhoto && wallpaper != null -> {
-            val coordinates = remember { mutableStateOf(Offset.Zero) }
             val window = LocalWindowInfo.current.containerSize
-            Modifier.onGloballyPositioned { coordinates.value = it.positionInRoot() }
-                .wallpaperIconBase(wallpaper, window, { coordinates.value }, palette.isLight, palette.accent, glassAmount, base, clearLens, settings, LocalLiquid.current)
+            track.wallpaperIconBase(wallpaper, window, { coordinates.value }, beadLight, palette.accent, glassAmount, base, clearLens, settings, LocalLiquid.current)
         }
         clearLens -> Modifier.clearLensRim(glassAmount)
         else -> Modifier.glass(CircleShape, emphasis = glassAmount * if (onGlass) 0.8f else 1f)
     }
-    val ink = when (inkStyle.resolved(base)) {
+    val tone = patch
+    val ink = when (resolvedInk) {
         IconInkStyle.White -> Color.White
         IconInkStyle.Black -> Color.Black
-        IconInkStyle.Wallpaper -> drawerInk ?: palette.accent
-        IconInkStyle.Auto -> if (onGlass) palette.onGlass else palette.accent
+        IconInkStyle.Wallpaper -> tone?.ink(drawerInk ?: palette.accent) ?: drawerInk ?: palette.accent
+        IconInkStyle.Auto -> if (onGlass) palette.onGlass else tone?.ink(palette.accent) ?: palette.accent
         IconInkStyle.Duotone -> Color.White
         IconInkStyle.Luminous -> androidx.compose.ui.graphics.lerp(Color.White, glowColor ?: palette.glow, 0.18f)
     }
@@ -158,7 +177,7 @@ fun AppIconView(
     }
     // A narrow, cached contrast halo follows only the symbol, not the lens disc. This
     // keeps clear optics legible over bright and dark patches without hiding the photo.
-    val contrastHalo = inkStyle.isFixed &&
+    val contrastHalo = (inkStyle.isFixed || tone?.mixed == true) &&
         settings.iconStyle == IconStyle.Line && icon?.line != null
     val contrastColor = if (ink.luminance() >= 0.42f) Color.Black else Color.White
     val fullHasBase = hasBase && baseStyle != null
@@ -275,7 +294,7 @@ private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, posi
         // Android 13+: a real glass bead (IconLens). Older phones keep the two-sample lens below.
         if (isLens && with(IconLens) {
                 // Auto contrast: each bead is tinted just enough that its symbol reads over what is behind it.
-                val (lo, mean, hi) = app.atmos.ui.glass.FrostProgram.behind(backdrop, pos.x, pos.y, size.width, size.height)
+                val (lo, mean, hi) = FrostProgram.behind(backdrop, pos.x, pos.y, size.width, size.height)
                 val tl = 0.2126f * tint.red + 0.7152f * tint.green + 0.0722f * tint.blue
                 val need = if (!light) { val bg = hi * 0.5f + mean * 0.5f; (bg - 0.34f) / (bg - tl).coerceAtLeast(0.05f) }
                     else { val bg = lo * 0.5f + mean * 0.5f; (0.74f - bg) / (tl - bg).coerceAtLeast(0.05f) }
@@ -349,4 +368,24 @@ internal fun luminousMatrix(): androidx.compose.ui.graphics.ColorMatrix {
         lr * gain, lg * gain, (lb + k) * gain, 0f, lift,
         0f, 0f, 0f, 1f, 0f,
     ))
+}
+
+
+/**
+ * What is right behind one icon: whether it is light (then the bead is light glass and the ink dark) and
+ * whether it is mixed (bright and dark both under the symbol: then a thin halo keeps its outline).
+ * Quantized, so an icon recomposes only when its answer changes, not on every pixel of a scroll.
+ */
+@androidx.compose.runtime.Immutable
+internal data class PatchTone(val light: Boolean, val mixed: Boolean) {
+    /** The wallpaper's hue at a tone that reads on this patch: deep on light ground, pale on dark. */
+    fun ink(hue: Color): Color {
+        val h = OkLch.from(hue)
+        return if (light) OkLch(0.27, minOf(h.c, 0.09), h.h).toColor()
+        else OkLch(0.95, minOf(h.c, 0.05), h.h).toColor()
+    }
+
+    companion object {
+        fun of(lo: Float, mean: Float, hi: Float) = PatchTone(light = mean * 0.6f + hi * 0.4f > 0.56f, mixed = hi - lo > 0.42f)
+    }
 }

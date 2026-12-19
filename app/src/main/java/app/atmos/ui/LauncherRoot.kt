@@ -24,6 +24,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
+import androidx.compose.runtime.collectAsState
+import app.atmos.wallpaper.WallpaperMapHub
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -182,7 +184,10 @@ fun LauncherRoot(controller: LauncherController) {
         } else homeReturn.snapTo(1f)
     }
     val backdrop = scene?.takeIf { active }?.let { s ->
-        s.blur?.let { b -> remember(s.bitmap, b) { Backdrop(b, s.bitmap.width, s.bitmap.height, s.profile.lightSide, s.bitmap.asImageBitmap()) } }
+        // One light for every surface: the shading-derived direction when depth found it, else the brightness side.
+        val map by WallpaperMapHub.current.collectAsState()
+        val light = map?.takeIf { it.wallpaperId == s.profile.id }?.lightSide ?: s.profile.lightSide
+        s.blur?.let { b -> remember(s.bitmap, b, light) { Backdrop(b, s.bitmap.width, s.bitmap.height, light, s.bitmap.asImageBitmap()) } }
     }
 
     // First load, and whenever the app list changes (install, uninstall), refill the dock.

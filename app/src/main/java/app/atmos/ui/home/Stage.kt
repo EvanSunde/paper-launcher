@@ -343,10 +343,12 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     val mapsNow = currentAnalysis?.second
     val geometryMap = depthMap.takeIf { spatialPrefs.adaptiveClock }
     // One shared reading of this wallpaper for every surface (glance, dock, drawer), built from the same maps.
-    val wallpaperMap = remember(mapsNow, sourceProfile?.id, depthMap) {
+    val wallpaperMap = remember(mapsNow, sourceProfile?.id, depthMap, spatialAsset?.geometry) {
         val m = mapsNow ?: return@remember null
         val id = sourceProfile?.id ?: return@remember null
-        WallpaperMap(id, m, sourceProfile.subjectFine, depthMap?.let { d -> { x: Float, y: Float -> d.near(x, y) } })
+        val geo = spatialAsset?.geometry?.takeIf { it.lightConfidence > 0.35f }
+        WallpaperMap(id, m, sourceProfile.subjectFine, depthMap?.let { d -> { x: Float, y: Float -> d.near(x, y) } },
+            lightSide = geo?.lightX?.coerceIn(-1f, 1f))
     }
     LaunchedEffect(wallpaperMap) { WallpaperMapHub.publish(wallpaperMap) }
     val autoFace = remember(profile, mode, read, mapsNow, geometryMap) {

@@ -104,7 +104,9 @@ internal fun autoTint(spec: GlassSpec, lightGlass: Boolean, tintLuma: Float, beh
         val bg = lo * 0.6f + mean * 0.4f
         ((0.80f - 0.08f * clarity) - bg) / (tintLuma - bg).coerceAtLeast(0.05f)
     }
-    return (need.coerceIn(0.30f - 0.14f * clarity, 0.9f) * weight).coerceIn(0f, 0.95f)
+    // Mixed ground (a bright sky edge under a dark hill): a little more body, so text keeps one ground.
+    val mixed = ((hi - lo) - 0.30f).coerceAtLeast(0f) * 0.25f
+    return ((need.coerceIn(0.30f - 0.14f * clarity, 0.9f) + mixed) * weight).coerceIn(0f, 0.95f)
 }
 
 /**

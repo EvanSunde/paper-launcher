@@ -28,6 +28,11 @@ class WallpaperMap(
     private val subject: FloatArray = FloatArray(0),
     /** Nearness 0 (far) .. 1 (near) at a screen point, when depth is known. */
     private val near: ((Float, Float) -> Float)? = null,
+    /**
+     * Where the photo's light comes from across the screen, -1 left .. 1 right, when depth could tell
+     * (the surfaces' shading). Every glass highlight, icon rim and the clock use it, so they agree.
+     */
+    val lightSide: Float? = null,
 ) {
     /** What a patch of the wallpaper is like. Luma is linear (as contrast is measured); chroma and hue OkLCh. */
     @Immutable
