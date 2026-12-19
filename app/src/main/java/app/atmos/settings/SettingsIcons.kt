@@ -41,6 +41,7 @@ internal object SettingsIcons {
     val Motion by lazy { line("M3 14c3 0 3-6 6-6s3 8 6 8 3-6 6-6") }
     val Bell by lazy { line("M6 16v-5a6 6 0 0 1 12 0v5l1.5 2h-15z", "M10 20.5h4") }
     val Ai by lazy { line("M10 4l1.4 4.1 4.1 1.4-4.1 1.4L10 15l-1.4-4.1-4.1-1.4 4.1-1.4z", "M17.5 14l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z") }
+    val Key = line("M8 15a4 4 0 1 1 3.87-5H21v3h-2v2.5h-3V13h-4.13A4 4 0 0 1 8 15z", "M7 11h.01")
     val Privacy by lazy { line("M12 3l7 3v5c0 4.5-3 8-7 10-4-2-7-5.5-7-10V6z", "M9 12l2 2 4-4") }
     val Layers by lazy { line("M12 4l8 4-8 4-8-4z", "M4 12l8 4 8-4", "M4 16l8 4 8-4") }
     val Reset by lazy { line("M5.5 12a6.5 6.5 0 1 0 2-4.7", "M5 4.5v4h4") }

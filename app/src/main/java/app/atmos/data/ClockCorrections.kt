@@ -15,6 +15,9 @@ fun effectiveClockFace(own: String?, global: String): String = own ?: global
 
 data class ClockPositionPrior(val x: Float?, val y: Float?)
 
+/** The band (fractions of screen height) the clock's top should stay within. */
+data class ClockErgonomics(val minTop: Float, val maxTop: Float)
+
 enum class ClockAnchor { Top, Middle, Bottom }
 
 enum class ClockLayer(val label: String, val threshold: Float? = null) {
@@ -90,6 +93,19 @@ class ClockCorrections(context: Context) {
 
     @Synchronized
     fun globalLayer(): ClockLayer = globalLayer
+
+    /**
+     * Ergonomics, learned across every wallpaper: the vertical band you keep the clock within (away from
+     * the top edge, your thumb or your widgets). A constraint for the planner, not a style to copy.
+     * Needs a few adjustments before it says anything.
+     */
+    @Synchronized
+    fun ergonomics(): ClockErgonomics? {
+        val ys = lessons.values.flatten().mapNotNull { it.y }.sorted()
+        if (ys.size < 3) return null
+        fun q(f: Float) = ys[((ys.size - 1) * f).toInt()]
+        return ClockErgonomics(minTop = (q(0.1f) - 0.06f).coerceIn(0f, 0.9f), maxTop = (q(0.9f) + 0.06f).coerceIn(0.1f, 1f))
+    }
 
     /** Learned coordinates are a small planner preference, never a manual pin. */
     @Synchronized

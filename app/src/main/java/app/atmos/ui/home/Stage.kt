@@ -269,7 +269,9 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         glassStore.forPhoto(sourceProfile?.id, globalGlass)
     }
     val saved = remember(sourceProfile, tweaks) { app.clockTweaks.tweakFor(sourceProfile) }
-    val positionPrior = remember(sourceProfile, tweaks) { app.clockTweaks.positionPrior(sourceProfile) }
+    // Style memory across wallpapers is opt-in; ergonomic memory (where you keep the clock clear of) is on by default.
+    val positionPrior = remember(sourceProfile, tweaks, settings.clockStyleLearning) { if (settings.clockStyleLearning) app.clockTweaks.positionPrior(sourceProfile) else null }
+    val ergonomics = remember(tweaks, settings.clockErgonomicLearning) { if (settings.clockErgonomicLearning) app.clockTweaks.ergonomics() else null }
     val selectedLayer = edit?.layer ?: saved.layer ?: ClockLayer.Auto
     val positionTweak = edit?.let { saved.copy(y = it.y, x = it.x, centered = null, scale = it.scale, manualScale = it.manualScale, sceneAnchor = it.sceneAnchor, depth = it.depth, split = it.split, face = it.face?.name) } ?: saved
     // Compose the same layout for every layer choice. The old Boolean (including a migrated
@@ -353,6 +355,7 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         splitAuto = settings.splitClock, splitAnywhere = settings.splitAnywhere, safeTopPx = safeTop, spatial = placementMap, positionPrior = positionPrior,
         protectDepthSubject = spatialPrefs.protectClockSubject, perspectiveAllowed = spatialPrefs.spatialClockPerspective,
         reserveBottomRowPx = reserveBottom, comparePlacements = edit != null && !manualPosition, anchorUsesDepth = anchorMask != null,
+        ergonomics = ergonomics,
     )
     // Procedural typography: compose clocks for this photo once (off the main thread), best first. Position
     // edits do not regenerate them: dragging moves the clock, it does not change its type.
@@ -381,7 +384,7 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         ClockLayout.place(profile, mode, anchor?.let { tweak.copy(x = it.u, y = (it.v - .08f).coerceIn(.05f, .71f)) } ?: tweak, canOcclude && face != ClockFace.Lane, face, read)
     }
     // The finger's position previews immediately. Only the settled editor pose runs the glyph search.
-    val key = listOf(planningProfile, anchorMask, mode, tweak, canOcclude, face, style, mapsNow, win, read, safeTop, reserveBottom, placementMap, positionPrior, spatialPrefs.protectClockSubject, spatialPrefs.spatialClockPerspective, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
+    val key = listOf(planningProfile, anchorMask, mode, tweak, canOcclude, face, style, mapsNow, win, read, safeTop, reserveBottom, placementMap, positionPrior, ergonomics, spatialPrefs.protectClockSubject, spatialPrefs.spatialClockPerspective, foreground, onlyModel, settings.splitClock, settings.splitAnywhere)
     var asyncPlan by remember(bitmap, mode) { mutableStateOf<Pair<List<Any?>, ClockPlacement>?>(null) }
     LaunchedEffect(key, planned, edit != null, lockApplies) {
         if (!planned || lockApplies) return@LaunchedEffect

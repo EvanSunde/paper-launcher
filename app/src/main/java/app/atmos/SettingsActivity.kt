@@ -241,6 +241,7 @@ class SettingsActivity : ComponentActivity() {
         Surfaces("Station", "Layout, contrast and album-art tint"),
         Notifications("Notifications", "Needs you and VIPs"),
         Ai("AI", "On-device or your own provider"),
+        Permissions("Permissions and downloads", "What Paper may use, and optional on-device models"),
         Privacy("Privacy and data", "Learning, export and restore");
 
         val icon: ImageVector get() = when (this) {
@@ -248,6 +249,7 @@ class SettingsActivity : ComponentActivity() {
             Look -> SettingsIcons.Icons; Effects -> SettingsIcons.Glass; Motion -> SettingsIcons.Motion
             Home -> SettingsIcons.Home; Drawer -> SettingsIcons.Drawer; Surfaces -> SettingsIcons.Station
             Notifications -> SettingsIcons.Bell; Ai -> SettingsIcons.Ai; Privacy -> SettingsIcons.Privacy
+            Permissions -> SettingsIcons.Key
         }
         /** Where Back goes from this page. */
         val parent: Page? get() = if (this == Spatial) Wallpaper else null
@@ -257,6 +259,8 @@ class SettingsActivity : ComponentActivity() {
     private data class SettingMatch(val title: String, val page: Page, val section: String?, val terms: String)
 
     private val targets = listOf(
+        SettingMatch("Permissions", Page.Permissions, null, "permission access allow grant notification listener usage access calendar contacts phone call photos reminders alarms accessibility live wallpaper home default"),
+        SettingMatch("Optional models", Page.Permissions, "Downloads", "download model language understanding wallpaper understanding search minilm clip ai offline"),
         SettingMatch("Clock face and size", Page.Clock, null, "font typeface digits resize submerged style editor live preview"),
         SettingMatch("Perspective wrap", Page.Clock, "Defaults", "scene wrapping curvature tilt depth angle lane road flat"),
         SettingMatch("Clock color", Page.Clock, "Defaults", "ink tint neutral pigment"),
@@ -267,6 +271,8 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Depth light and atmosphere", Page.Spatial, "Light and air", "depth light sun relight shading lighting haze fog mist dusk golden hour moonlight rim finger touch lamp atmosphere air photo light v3"),
         SettingMatch("Depth focus in the drawer", Page.Spatial, "Drawer focus", "drawer selective focus defocus blur near far foreground distance"),
         SettingMatch("Blur behind the subject", Page.Spatial, "Wallpaper layering", "background fog blur portrait foreground subject wallpaper"),
+        SettingMatch("Clock learning across wallpapers", Page.Clock, "Memory", "learn cross wallpaper style placement ergonomic thumb memory carry"),
+        SettingMatch("Wallpaper rotation learning", Page.Wallpaper, null, "taste learn keep skip rotation next wallpaper"),
         SettingMatch("Composed clock", Page.Clock, "Composition", "procedural generative typography font weight width regenerate lock digit motion animation per wallpaper"),
         SettingMatch("Split hours and minutes", Page.Clock, "Composition", "split clock two parts digits placement"),
         SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
@@ -398,6 +404,7 @@ class SettingsActivity : ComponentActivity() {
                                         Page.Notifications -> NotificationsPage()
                                         Page.Ai -> AiSettings()
                                         Page.Privacy -> WhatItKnows()
+                                        Page.Permissions -> app.atmos.settings.PermissionsPage()
                                     }
                                 }
                             }
@@ -507,7 +514,7 @@ class SettingsActivity : ComponentActivity() {
         listOf(
             "Launcher" to listOf(Page.Home, Page.Drawer, Page.Surfaces),
             "Customize" to listOf(Page.Clock, Page.Wallpaper, Page.Effects, Page.Look, Page.Motion),
-            "Notifications and data" to listOf(Page.Notifications, Page.Ai, Page.Privacy),
+            "Notifications and data" to listOf(Page.Notifications, Page.Permissions, Page.Ai, Page.Privacy),
         ).forEach { (group, entries) ->
             SettingsSection(group) {
                 entries.forEach { p -> NavRow(p.title, status[p] ?: p.blurb, p.icon) { open(p) } }
@@ -567,6 +574,16 @@ class SettingsActivity : ComponentActivity() {
                 store.update { it.copy(clockDigitMotion = v) }
             }
             ToggleRow("Split hours and minutes around the subject", s.splitClock) { v -> store.update { it.copy(splitClock = v) } }
+        }
+        SettingsSection("Memory", "Your adjustments to the clock on a wallpaper are always kept for that wallpaper.") {
+            ToggleRow("Keep clear of where I always move it", s.clockErgonomicLearning,
+                supporting = "Learns the band you keep the clock within on every wallpaper (away from the top edge, your thumb or widgets).") { v ->
+                store.update { it.copy(clockErgonomicLearning = v) }
+            }
+            ToggleRow("Carry my clock style to other wallpapers", s.clockStyleLearning,
+                supporting = "Off: every wallpaper gets its own fresh composition. On: placement you chose on similar photos is preferred.") { v ->
+                store.update { it.copy(clockStyleLearning = v) }
+            }
             ToggleRow("Allow diagonal placement", s.splitAnywhere, enabled = s.splitClock) { v -> store.update { it.copy(splitAnywhere = v) } }
         }
     }
@@ -751,6 +768,8 @@ class SettingsActivity : ComponentActivity() {
             DropdownRow("Change every", Rotation.entries, wall.rotation, { it.label }) { atmos.wallpapers.setRotation(it) }
             SegmentedRow("Order", Order.entries, wall.order, { it.label }) { atmos.wallpapers.setOrder(it) }
             ToggleRow("Darker wallpapers at night", wall.nightDarker) { atmos.wallpapers.setNightDarker(it) }
+            ToggleRow("Learn from what I keep and skip", wall.tasteRotation,
+                supporting = "Steers which wallpaper comes next. It never changes how Paper designs around a wallpaper.") { atmos.wallpapers.setTasteRotation(it) }
             AdvancedGroup("System theme colors") {
                 DropdownRow("Update system colors", ColorPolicy.entries, wall.colorPolicy, { it.label },
                     supporting = "Each update makes open apps reload their colors.") { atmos.wallpapers.setColorPolicy(it) }

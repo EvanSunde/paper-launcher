@@ -171,6 +171,8 @@ object ClockPlanner {
         val style: ClockStyle? = null,
         /** A quicker, coarser search, for scoring many generated styles. */
         val coarse: Boolean = false,
+        /** Where the user keeps the clock on every wallpaper (a soft band), when learned. */
+        val ergonomics: app.atmos.data.ClockErgonomics? = null,
     ) {
         internal val font get() = style?.font() ?: face.font(mode)
         internal val stacked get() = style?.stacked ?: face.stacked(mode)
@@ -455,6 +457,11 @@ object ClockPlanner {
             if (fixedX == null) cost += when { bias < 0.02f -> 0f; abs(bias - 0.5f) < 0.02f -> 0.015f; bias > 0.98f -> 0.03f; else -> 0.05f }
             if (fixedX == null) inp.positionPrior?.x?.let { cost += abs(bias - it) * 0.035f }
             if (fixedY == null) inp.positionPrior?.y?.let { cost += abs(y / H - it) * 0.055f }
+            if (fixedY == null) inp.ergonomics?.let { e ->
+                val top = y / H
+                val out = when { top < e.minTop -> e.minTop - top; top > e.maxTop -> top - e.maxTop; else -> 0f }
+                cost += out * 0.6f
+            }
             if (requested == null) cost += (largest - s) / largest.coerceAtLeast(0.01f) * 0.45f
             if (!depth && comparison != null) {
                 val row = ((y - top) / (dockTop - glanceRoom - top).coerceAtLeast(1f) * 4.5f).toInt().coerceIn(0, 2)

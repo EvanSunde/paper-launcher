@@ -174,6 +174,11 @@ data class AtmosSettings(
     val clockGlassVibrancy: Float = 0.5f,
     /** Liquid glass and Submerged: 0..1 light the glass catches and gives off: lit edge, inner light, bloom (0 = off). */
     val clockGlassGlow: Float = 0.5f,
+    // Memory (0.19)
+    /** Learn clock style and placement from one wallpaper and carry it to others (off: every wallpaper starts fresh). */
+    val clockStyleLearning: Boolean = false,
+    /** Learn where you keep the clock clear of (top edge, thumb, widgets) on every wallpaper. */
+    val clockErgonomicLearning: Boolean = true,
 ) {
     val glassSpec: app.atmos.ui.glass.GlassSpec get() = app.atmos.ui.glass.GlassSpec(
         darkness = if (glassAutoDarkness) null else glassDarkness, clarity = glassClarity, vibrancy = glassVibrancy,
@@ -326,6 +331,9 @@ class SettingsStore(context: Context) {
         // Clock glow (0.18.1)
         clockGlassVibrancy = prefs.getFloat("clockGlassVibrancy", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
         clockGlassGlow = prefs.getFloat("clockGlassGlow", 0.5f).takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: 0.5f,
+        // Memory (0.19)
+        clockStyleLearning = prefs.getBoolean("clockStyleLearning", false),
+        clockErgonomicLearning = prefs.getBoolean("clockErgonomicLearning", true),
     )
 
     private fun write(s: AtmosSettings) {
@@ -437,6 +445,9 @@ class SettingsStore(context: Context) {
             // Clock glow (0.18.1)
             .putFloat("clockGlassVibrancy", s.clockGlassVibrancy)
             .putFloat("clockGlassGlow", s.clockGlassGlow)
+            // Memory (0.19)
+            .putBoolean("clockStyleLearning", s.clockStyleLearning)
+            .putBoolean("clockErgonomicLearning", s.clockErgonomicLearning)
             .apply()
     }
 

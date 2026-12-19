@@ -276,6 +276,6 @@ object ClockGenerator {
         if (style?.depth == false) tweak.copy(depth = false) else tweak,
         depthAllowed, screenW, screenH, spPx, dp, splitAuto, splitAnywhere, safeTopPx, spatial, positionPrior,
         protectDepthSubject, perspectiveAllowed, reserveBottomRowPx, anchorUsesDepth,
-        comparePlacements = comparePlacements && !coarse, style = style, coarse = coarse,
+        comparePlacements = comparePlacements && !coarse, style = style, coarse = coarse, ergonomics = ergonomics,
     )
 }

@@ -13,6 +13,9 @@
     <uses-permission android:name="com.android.alarm.permission.SET_ALARM" />
     <!-- Station: calendar, reminders, screenshots, weather (opt-in, the only network use with cloud AI). -->
     <uses-permission android:name="android.permission.READ_CALENDAR" />
+    <!-- Optional: "call mom" and contact results in search. -->
+    <uses-permission android:name="android.permission.READ_CONTACTS" />
+    <uses-permission android:name="android.permission.CALL_PHONE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
