@@ -32,6 +32,8 @@ class AtmosApp : Application() {
     val apps by lazy { AppRepository(this, scope).also { it.start() } }
     private val iconDelegate = lazy { IconCache(this, apps) { settings.settings.value.iconPack } }
     val icons by iconDelegate
+    /** Optional downloadable models (language and wallpaper understanding); run only in :vision. */
+    val models by lazy { app.atmos.vision.ModelStore(this, scope) }
     val usage by lazy { UsageModel(this, scope) }
     val status by lazy { StatusMonitor(this) }
     private val wallpaperDelegate = lazy { WallpaperRepo(this, scope) }
