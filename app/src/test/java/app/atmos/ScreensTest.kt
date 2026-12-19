@@ -613,7 +613,7 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(600)
         compose.waitForIdle()
         shot("29_clock_editor")
-        compose.onNodeWithText("Layer", substring = false).performClick()
+        compose.onNodeWithText("Depth", substring = false).performClick()
         compose.onNodeWithText("Front", substring = false).performClick()
         compose.onNodeWithText("Done", substring = false).performClick()
         compose.waitForIdle()
@@ -628,7 +628,7 @@ class ScreensTest {
         val setup = ClockSetup(sc, sc.profile, ClockFace.Poster, ClockFace.Poster, ClockMode.Balanced,
             ClockPlacement(0.15f, 0.1f, false, 1f, null), app.palette.palette.value, null, app.wallpapers.depthStatus.value)
         compose.runOnUiThread { c.editClock(setup) }
-        compose.onNodeWithText("Size & position").performClick()
+        compose.onNodeWithText("Place", substring = false).performClick()
         compose.onNodeWithText("Pick scene anchor").performClick()
         compose.onRoot().performTouchInput { click(Offset(width * 0.62f, height * 0.30f)) }
         val preview = compose.runOnIdle { c.clockEdit?.sceneAnchor }
