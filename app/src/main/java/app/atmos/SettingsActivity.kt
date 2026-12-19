@@ -279,6 +279,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Paper wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("At a glance", Page.Home, "At a glance", "glance relevance situation meeting timer navigation delivery missed call reply suggestions actions shortcuts private hide details sensitive"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous duotone two tone glowing"),
+        SettingMatch("Learn how I choose", Page.Privacy, "How you choose", "prediction learned ranking model suggestions dock"),
         SettingMatch("Icon look", Page.Look, "Icon look", "icon preset original wallpaper glass brand adaptive"),
         SettingMatch("Frosted glass panes", Page.Effects, "Frosted glass", "frost blur darkness clarity vibrancy grain edge light drawer station dock cards auto manual"),
         SettingMatch("Liquid response", Page.Effects, "Liquid response", "reactive touch finger light swell stretch gel squash sway tilt swipe velocity water ripple tap"),
@@ -1295,6 +1296,30 @@ class SettingsActivity : ComponentActivity() {
             Fact("Wallpaper taste", if (taste.isEmpty()) "Nothing learned yet" else taste.take(4).joinToString { (k, v) -> "${k.removePrefix("tag:")} ${if (v > 0) "+" else "−"}" }) { atmos.wallpapers.taste.reset(); tick++ }
             Fact("Clock corrections", "${atmos.clockTweaks.lessonCount()} lessons from your adjustments") { atmos.clockTweaks.resetAll(); tick++ }
             Fact("Situation corrections", "${atmos.contextEngine.corrections()} times you corrected the situation chip") { atmos.contextEngine.reset(); tick++ }
+        }
+        val report = remember(tick) { atmos.usage.learnerReport() }
+        val settingsNow by atmos.settings.settings.collectAsStateWithLifecycle()
+        SettingsSection("How you choose", "A small model on this phone learns which app you pick out of what was likely, and is used only while it predicts better.") {
+            ToggleRow("Learn how I choose", settingsNow.learnedRanking,
+                supporting = "Off: suggestions use counted habits only.") { v -> atmos.settings.update { it.copy(learnedRanking = v) } }
+            val status = when {
+                report.judged < app.atmos.data.RankLearner.MIN_JUDGED -> "Learning: ${report.judged} of ${app.atmos.data.RankLearner.MIN_JUDGED} launches judged"
+                report.inUse -> "In use: right ${(report.learnedHits * 100).toInt()}% of the time, counted habits ${(report.countedHits * 100).toInt()}%"
+                else -> "Standing by: right ${(report.learnedHits * 100).toInt()}% of the time, counted habits ${(report.countedHits * 100).toInt()}%"
+            }
+            Fact("Learned ranking", status, null)
+            report.habits.forEach { (appKey, where, _) ->
+                val whenText = when {
+                    where == "we" -> "at weekends"
+                    where.startsWith("p") -> listOf("at night", "early in the day", "in the morning", "around midday", "in the afternoon", "in the evening").getOrElse(where.drop(1).toIntOrNull() ?: -1) { "at this time" }
+                    where.startsWith("f:") -> when (val f = where.removePrefix("f:")) {
+                        "headphones" -> "with headphones"; "car" -> "in the car"; "charging" -> "while charging"
+                        "meeting", "meeting-soon" -> "around meetings"; else -> "during ${f.removePrefix("ctx:")}"
+                    }
+                    else -> "now and then"
+                }
+                ItemRow("${labelOf(appKey)} $whenText", "You pick it over the usual choice", "Forget") { atmos.usage.forgetHabit(appKey, where); tick++ }
+            }
         }
         val triggers = remember(tick) { atmos.usage.learnedTriggers() }
         SettingsSection("Notifications that lead to apps") {

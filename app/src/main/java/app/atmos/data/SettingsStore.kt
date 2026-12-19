@@ -71,6 +71,8 @@ data class AtmosSettings(
     val vips: Set<String> = emptySet(),
     /** Apps the user asked never to be suggested in the dock or Next up. */
     val neverSuggest: Set<String> = emptySet(),
+    /** Use the learned ranking once it predicts your launches better than the counted one. */
+    val learnedRanking: Boolean = true,
     /** Apps that get a short breathing pause before they open. */
     val pauseApps: Set<String> = emptySet(),
     /** Offer to act on something just copied (link, number, code) when the drawer opens. Reads the clipboard only then. */
@@ -273,6 +275,7 @@ class SettingsStore(context: Context) {
         }.toMap(),
         hiddenApps = prefs.getStringSet("hiddenApps", emptySet()).orEmpty().toSet(),
         neverSuggest = prefs.getStringSet("neverSuggest", emptySet()).orEmpty().toSet(),
+        learnedRanking = prefs.getBoolean("learnedRanking", true),
         mood = prefs.getString("mood", "").orEmpty(),
         customMoods = Moods.decode(prefs.getString("customMoods", null)),
         autoNightMood = prefs.getBoolean("autoNightMood", false),
@@ -360,6 +363,7 @@ class SettingsStore(context: Context) {
             .putString("pinnedDock", s.pinnedDock.entries.joinToString(";") { "${it.key}=${it.value}" })
             .putStringSet("hiddenApps", s.hiddenApps)
             .putStringSet("neverSuggest", s.neverSuggest)
+            .putBoolean("learnedRanking", s.learnedRanking)
             .putString("mood", s.mood)
             .putString("customMoods", Moods.encode(s.customMoods))
             .putBoolean("autoNightMood", s.autoNightMood)

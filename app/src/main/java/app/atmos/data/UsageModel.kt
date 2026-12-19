@@ -52,6 +52,10 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
     private val hourlyDay = HashMap<String, FloatArray>()
     /** Learned signal weights: hour, next, recency, frequency, context, fresh, cue. */
     private val weights = DEFAULT_WEIGHTS.copyOf()
+    /** Learns how you choose between apps; used for ranking only while it predicts better (see [RankLearner]). */
+    private val learner = RankLearner(DEFAULT_WEIGHTS)
+    /** Whether the learned order may be used once it has proven itself. Set from settings. */
+    @Volatile var useLearned: Boolean = true
     private var lastScores: Map<String, Score> = emptyMap()
     /** Notification triggers: trigger -> how many times seen; trigger -> app -> times followed by it. */
     private val triggerSeen = HashMap<String, Float>()
@@ -84,6 +88,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
             return
         }
         if (acceptedPrediction) learnWeights(key)
+        train(key, now, features)
         exposedScores = emptyMap()
         recentAtmos.addLast(key to now); while (recentAtmos.size > 200) recentAtmos.removeFirst()
         count(key, now)
@@ -203,6 +208,8 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         synchronized(this) {
             for ((key, t) in launches) {
                 if (recentAtmos.any { it.first == key && kotlin.math.abs(it.second - t) < 10_000 }) continue
+                // Replay history through the learner too: each launch is predicted, then learned from.
+                train(key, t, emptySet())
                 count(key, t)
             }
             lastImport = now
@@ -244,6 +251,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         hourly.clear(); transitions.clear(); lastUsed.clear(); totals.clear(); contextCounts.clear()
         hourlyDay.clear(); triggerSeen.clear(); triggerFollow.clear(); recentNotes.clear()
         DEFAULT_WEIGHTS.copyInto(weights)
+        learner.reset(DEFAULT_WEIGHTS)
         exposedScores = emptyMap(); lastScores = emptyMap(); pendingLaunches.clear()
         lastKey = null; lastTime = 0L
         file.delete()
@@ -265,6 +273,39 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
             lastScores = emptyMap()
             return emptyList()
         }
+        var list = raw(candidates, now, features, fresh, includeNotificationCues).filter { it.second }.map { it.first }
+            .sortedWith(compareByDescending<Score> { it.total }.thenBy { it.key })
+        // The learned order, once it has beaten the counted one on your own launches.
+        if (useLearned && learner.promoted) list = learner.order(list, moment(now, features), ::candidate)
+        lastScores = list.associateBy { it.key }
+        return list
+    }
+
+    private fun moment(now: Long, features: Set<String>) = RankLearner.Moment(RankLearner.partOfDay(hourOf(now)), weekend(now), features)
+    private fun candidate(s: Score) = RankLearner.Candidate(s.key, floatArrayOf(s.hour, s.next, s.recency, s.freq, s.ctx, s.fresh, s.cue), s.total)
+
+    /** One learning step for a launch of [chosen]: what was on offer is the top of the counted order plus what was shown. */
+    private fun train(chosen: String, now: Long, features: Set<String>) {
+        if (totals.size < 3) return
+        val fresh = exposedScores.mapValues { it.value.fresh }.filterValues { it > 0f }
+        val all = raw(totals.keys + exposedScores.keys + chosen, now, features, fresh, includeCues = true).map { it.first }
+        val offered = all.sortedByDescending { it.total }.take(OFFERED).toMutableList()
+        all.filter { it.key == chosen || it.key in exposedScores }.forEach { c -> if (offered.none { it.key == c.key }) offered += c }
+        learner.learn(chosen, offered.map(::candidate), moment(now, features), now)
+    }
+
+    /** "What Paper knows" about the learned ranking: judged launches, both hit rates, whether it is in use. */
+    @Synchronized
+    fun learnerReport(): LearnerReport = LearnerReport(learner.judged, learner.learnedHits, learner.countedHits, learner.promoted && useLearned, learner.habits())
+
+    @Synchronized
+    fun forgetHabit(app: String, where: String) { learner.forget(app, where); scheduleSave() }
+
+    class LearnerReport(val judged: Int, val learnedHits: Float, val countedHits: Float, val inUse: Boolean, val habits: List<Triple<String, String, Float>>)
+
+    /** Every candidate's score, with whether it passes the evidence floor. Does not touch [lastScores]. */
+    private fun raw(candidates: Collection<String>, now: Long, features: Set<String>, fresh: Map<String, Float>, includeCues: Boolean): List<Pair<Score, Boolean>> {
+        val includeNotificationCues = includeCues
         decayIfNeeded(now)
         val h = hourOf(now)
         val off = if (weekend(now)) 24 else 0
@@ -284,7 +325,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         val prevRow = lastKey?.takeIf { now - lastTime in 0L until 1_200_000L }?.let { transitions[it] }
         val prevSum = prevRow?.values?.sum() ?: 0f
         val activeRows = features.sorted().mapNotNull { f -> contextCounts[f]?.let { Triple(f, it, it.values.sum()) } }
-        val list = candidates.distinct().mapNotNull { key ->
+        return candidates.distinct().map { key ->
             val count = totals[key] ?: 0f
             val routineCount = window(key)
             val pHour = routineCount / (windowSum + 3f)
@@ -305,12 +346,10 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
             val score = w[0] * pHour + w[1] * pNext + w[2] * rec + w[3] * freq + w[4] * ctx + w[5] * fr + w[6] * (cue?.first ?: 0f)
             // Evidence floor: no class defaults, list backfill, or confidence from an ancient
             // one-off. An acted-on notification, recent repeat, routine or sequence may qualify.
-            if (score < 0.065f || ((routineCount < 1.4f || pHour < 0.10f) && pNext < 0.16f && rec < 0.18f &&
-                        (count < 1.6f || freq < 0.12f) && ctx < 0.14f && fr < 0.26f && (cue?.first ?: 0f) < 0.22f)) null
-            else Score(key, score, pHour, pNext, rec, freq, ctx, ctxF, fr, cue?.first ?: 0f, cue?.second)
-        }.sortedWith(compareByDescending<Score> { it.total }.thenBy { it.key })
-        lastScores = list.associateBy { it.key }
-        return list
+            val weak = score < 0.065f || ((routineCount < 1.4f || pHour < 0.10f) && pNext < 0.16f && rec < 0.18f &&
+                        (count < 1.6f || freq < 0.12f) && ctx < 0.14f && fr < 0.26f && (cue?.first ?: 0f) < 0.22f)
+            Score(key, score, pHour, pNext, rec, freq, ctx, ctxF, fr, cue?.first ?: 0f, cue?.second) to !weak
+        }
     }
 
     /** "Why this?": the strongest reason this app is suggested now, in plain words. */
@@ -347,6 +386,8 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
     private fun weekend(t: Long) = Calendar.getInstance().apply { timeInMillis = t }.get(Calendar.DAY_OF_WEEK).let { it == Calendar.SATURDAY || it == Calendar.SUNDAY }
 
     companion object {
+        /** How many of the counted model's best a learning step compares the chosen app against. */
+        private const val OFFERED = 24
         private val DEFAULT_WEIGHTS = floatArrayOf(0.34f, 0.29f, 0.16f, 0.12f, 0.27f, 0.18f, 0.30f)
         /** Plain words for notification kinds, for explanations. */
         val TRIGGER_WORDS = mapOf(
@@ -381,7 +422,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
     fun exportJson(): JSONObject = JSONObject(snapshot())
 
     @Synchronized
-    fun importJson(o: JSONObject) { file.writeText(o.toString()); hourly.clear(); transitions.clear(); lastUsed.clear(); totals.clear(); contextCounts.clear(); hourlyDay.clear(); triggerSeen.clear(); triggerFollow.clear(); load() }
+    fun importJson(o: JSONObject) { file.writeText(o.toString()); learner.reset(DEFAULT_WEIGHTS); hourly.clear(); transitions.clear(); lastUsed.clear(); totals.clear(); contextCounts.clear(); hourlyDay.clear(); triggerSeen.clear(); triggerFollow.clear(); load() }
 
     @Synchronized
     private fun snapshot(): String = JSONObject().apply {
@@ -396,6 +437,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         put("context", JSONObject().apply { contextCounts.forEach { (f, row) -> put(f, JSONObject().apply { row.forEach { (k, v) -> put(k, v.toDouble()) } }) } })
         put("hourlyDay", JSONObject().apply { hourlyDay.forEach { (k, a) -> put(k, a.joinToString(",")) } })
         put("weights", weights.joinToString(","))
+        put("learner", learner.toJson())
         put("triggerSeen", JSONObject().apply { triggerSeen.forEach { (k, v) -> put(k, v.toDouble()) } })
         put("triggerFollow", JSONObject().apply { triggerFollow.forEach { (k, row) -> put(k, JSONObject().apply { row.forEach { (k2, v) -> put(k2, v.toDouble()) } }) } })
         put("transitions", JSONObject().apply {
@@ -423,6 +465,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
             o.optJSONObject("lastUsed")?.let { t -> t.keys().forEach { k -> lastUsed[k] = t.getLong(k) } }
             o.optJSONObject("context")?.let { t -> t.keys().forEach { f -> val row = t.getJSONObject(f); contextCounts[f] = HashMap<String, Float>().apply { row.keys().forEach { k -> put(k, row.getDouble(k).toFloat()) } } } }
             o.optJSONObject("hourlyDay")?.let { h -> h.keys().forEach { k -> hourlyDay[k] = h.getString(k).split(",").map { it.toFloat() }.toFloatArray().takeIf { it.size == 48 } ?: FloatArray(48) } }
+            o.optJSONObject("learner")?.let { learner.load(it) }
             o.optString("weights").takeIf { it.isNotEmpty() }?.split(",")?.mapNotNull { it.toFloatOrNull() }?.takeIf { it.size == 7 }?.forEachIndexed { i, f -> weights[i] = f }
             o.optJSONObject("triggerSeen")?.let { t -> t.keys().forEach { k -> triggerSeen[k] = t.getDouble(k).toFloat() } }
             o.optJSONObject("triggerFollow")?.let { t -> t.keys().forEach { k -> val row = t.getJSONObject(k); triggerFollow[k] = HashMap<String, Float>().apply { row.keys().forEach { k2 -> put(k2, row.getDouble(k2).toFloat()) } } } }

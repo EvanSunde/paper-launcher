@@ -890,6 +890,7 @@ class LauncherController(private val activity: ComponentActivity) {
         val byKey = apps.associateBy { it.key }
         val focusHidden = if (s.mood == "Focus") s.focusApps else emptySet()
         val candidates = apps.filter { it.key !in s.hiddenApps && it.key !in s.neverSuggest && it.key !in focusHidden }.map { it.key }
+        usage.useLearned = s.learnedRanking
         val ranked = usage.scores(candidates, System.currentTimeMillis(), snapshot.features, freshBoost(apps), includeNotificationCues = app.notifications.connected.value)
         val slots = dockModel.refresh(ranked, s.dockAppLimit)
         dock = slots.map { k -> k?.let { byKey[it] } }
