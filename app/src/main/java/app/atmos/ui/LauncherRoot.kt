@@ -206,6 +206,10 @@ fun LauncherRoot(controller: LauncherController) {
 
     // First load, and whenever the app list changes (install, uninstall), refill the dock.
     LaunchedEffect(apps, settings.hiddenApps, settings.neverSuggest, settings.dockAppLimit, settings.predictionMode) { controller.refreshSuggestions() }
+    // Unlike reordering the dock, removing excluded shortcuts cannot wait for a return Home.
+    LaunchedEffect(settings.hiddenApps, settings.neverSuggest, settings.mood, settings.focusApps, settings.actionSuggestions) {
+        controller.refreshActions()
+    }
     // A notification that usually leads you to an app moves that app up while you're on Home.
     val ctxApp = androidx.compose.ui.platform.LocalContext.current.atmos
     LaunchedEffect(Unit) { ctxApp.notifications.fresh.collect { kotlinx.coroutines.delay(300); controller.refreshSuggestions() } }

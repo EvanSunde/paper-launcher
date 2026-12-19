@@ -38,14 +38,15 @@ internal fun commandHint(query: String): String? {
         q.startsWith("timer ") || q.startsWith("set timer ") || q.startsWith("set a timer ") -> "Try ‘timer 10 minutes’."
         q.startsWith("alarm ") || q.startsWith("set alarm ") || q.startsWith("set an alarm ") -> "Try ‘alarm 7:30 am’. For a date, use the Clock app."
         q.startsWith("call ") || q.startsWith("dial ") -> "Enter a phone number or a contact name."
-        q.startsWith("remind me ") || q.startsWith("reminder ") -> "Try ‘remind me to stretch in 20 minutes’."
+        q.startsWith("remind me ") || q.startsWith("reminder ") -> "Try ‘remind me to stretch in 20 minutes’ or ‘remind me to stretch tomorrow at 7 pm’."
         else -> null
     }
 }
 
 internal data class CommandCard(val title: String, val detail: String, val canRun: Boolean = true)
 
-internal fun describeCommand(command: TypedCommand, apps: List<AppEntry>, flashlightPresent: Boolean): CommandCard =
+internal fun describeCommand(command: TypedCommand, apps: List<AppEntry>, flashlightPresent: Boolean,
+    due: Long? = (command as? TypedCommand.Reminder)?.let { reminderDue(it, System.currentTimeMillis()) }): CommandCard =
     when (command) {
         is TypedCommand.Timer -> {
             val duration = listOf(
@@ -67,18 +68,32 @@ internal fun describeCommand(command: TypedCommand, apps: List<AppEntry>, flashl
         is TypedCommand.Flashlight -> if (flashlightPresent) {
             CommandCard("Turn flashlight ${if (command.enabled) "on" else "off"}", "Tap to change")
         } else CommandCard("No flashlight available", "Use the flashlight tile if your device has one.", false)
-        is TypedCommand.Reminder -> CommandCard("Add reminder: ${command.text}", if (command.delaySeconds == null && !command.tomorrow) {
-            "Station · No due time"
-        } else {
-            val due = reminderDue(command, System.currentTimeMillis()) ?: error("Unsupported reminder duration")
-            "Station · ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM, DateFormat.SHORT).format(Date(due))}"
-        })
+        is TypedCommand.Reminder -> {
+            val title = "Add reminder: ${command.text}"
+            when {
+                !command.isTimed -> CommandCard(title, "Station · No due time · Tap to save")
+                due == null -> CommandCard(title, "That time has passed. Choose a future time.", false)
+                else -> CommandCard(title, "Station · ${DateFormat.getDateTimeInstance(DateFormat.MEDIUM,
+                    DateFormat.SHORT).format(Date(due))} · Tap to save")
+            }
+        }
     }
 
-internal fun reminderDue(command: TypedCommand.Reminder, now: Long, zone: ZoneId = ZoneId.systemDefault()): Long? =
-    if (command.tomorrow) Instant.ofEpochMilli(now).atZone(zone).toLocalDate().plusDays(1)
-        .atTime(9, 0).atZone(zone).toInstant().toEpochMilli()
-    else command.delaySeconds?.let { seconds -> Math.addExact(now, Math.multiplyExact(seconds, 1000L)) }
+internal val TypedCommand.Reminder.isTimed: Boolean get() = delaySeconds != null || tomorrow || localMinute != null
+
+internal fun reminderDue(command: TypedCommand.Reminder, now: Long, zone: ZoneId = ZoneId.systemDefault()): Long? {
+    command.delaySeconds?.let { return Math.addExact(now, Math.multiplyExact(it, 1000L)) }
+    val minute = command.localMinute ?: if (command.tomorrow) 9 * 60 else return null
+    val current = Instant.ofEpochMilli(now).atZone(zone)
+    var date = current.toLocalDate().plusDays(if (command.tomorrow) 1 else 0)
+    fun due() = date.atTime(minute / 60, minute % 60).atZone(zone).toInstant().toEpochMilli()
+    var resolved = due()
+    if (resolved <= now && !command.tomorrow && !command.today) {
+        date = date.plusDays(1)
+        resolved = due()
+    }
+    return resolved.takeIf { it > now }
+}
 
 /** Explicit command-card intents. Alarms are reviewed in Clock; calls are never placed here. */
 internal fun commandIntent(command: TypedCommand): Intent? = when (command) {
@@ -95,7 +110,7 @@ internal fun commandIntent(command: TypedCommand): Intent? = when (command) {
     else -> null
 }
 
-internal fun runTypedCommand(ctx: Context, controller: LauncherController, command: TypedCommand, apps: List<AppEntry>) {
+internal fun runTypedCommand(ctx: Context, controller: LauncherController, command: TypedCommand, apps: List<AppEntry>, reminderPreviewDue: Long? = null) {
     commandIntent(command)?.let { intent ->
         val started = runCatching { ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)) }.isSuccess
         if (!started) Toast.makeText(ctx, "No installed app can handle this command.", Toast.LENGTH_SHORT).show()
@@ -105,14 +120,18 @@ internal fun runTypedCommand(ctx: Context, controller: LauncherController, comma
         is TypedCommand.PickContact -> controller.pickPhoneContact()
         is TypedCommand.Open -> SearchEngine.exactOpenMatches(command.appQuery, apps).singleOrNull()?.let { controller.launch(it, null) }
         is TypedCommand.Reminder -> {
-            val result = runCatching { ctx.atmos.reminders.add(command.text, reminderDue(command, System.currentTimeMillis()), source = "search") }
+            if (command.isTimed && (reminderPreviewDue == null || reminderPreviewDue <= System.currentTimeMillis())) {
+                Toast.makeText(ctx, "This preview has expired. Re-enter the reminder time.", Toast.LENGTH_SHORT).show()
+                return
+            }
+            val result = runCatching { ctx.atmos.reminders.add(command.text, reminderPreviewDue, source = "search") }
             if (result.isSuccess) {
                 controller.query = ""
                 controller.haptics.confirm()
             }
             val message = when {
                 result.isFailure -> "Couldn't add this reminder."
-                (command.delaySeconds != null || command.tomorrow) && !ctx.atmos.reminders.canNotify() ->
+                command.isTimed && !ctx.atmos.reminders.canNotify() ->
                     "Saved in Station. Notifications are off."
                 else -> "Reminder added to Station"
             }

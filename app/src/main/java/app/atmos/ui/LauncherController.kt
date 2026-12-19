@@ -30,6 +30,8 @@ import app.atmos.core.motion.DrawerMotion
 import app.atmos.core.motion.Fling
 import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
+import app.atmos.data.AtmosSettings
+import app.atmos.data.afterShortcutLaunch
 import app.atmos.data.ClockAnchor
 import app.atmos.data.ClockMode
 import app.atmos.data.AUTOMATIC_CLOCK_FACE
@@ -775,40 +777,55 @@ class LauncherController(private val activity: ComponentActivity) {
         private set
     private var actionsJob: Job? = null
 
+    private fun AtmosSettings.shortcutExclusions() =
+        hiddenApps + neverSuggest + if (mood == "Focus") focusApps else emptySet()
+
     /** Re-reads the learned actions for this moment; called with the app predictions (on events, never polled). */
     fun refreshActions() {
         val s = settings.settings.value
+        actionsJob?.cancel()
         if (!s.actionSuggestions) { predictedActions = emptyList(); return }
+        val excluded = s.shortcutExclusions()
+        predictedActions = predictedActions.filterNot { it.app.key in excluded }
         val now = System.currentTimeMillis()
-        val suggestions = app.actions.predict(snapshot.features, now, priorApp = usage.recentLaunchKey(now))
+        val suggestions = app.actions.predict(snapshot.features, now, priorApp = usage.recentLaunchKey(now), excludedApps = excluded)
         if (suggestions.isEmpty()) { predictedActions = emptyList(); return }
         val byKey = repo.apps.value.associateBy { it.key }
-        actionsJob?.cancel()
         actionsJob = activity.lifecycleScope.launch {
-            predictedActions = kotlinx.coroutines.withContext(Dispatchers.IO) {
+            val resolved = kotlinx.coroutines.withContext(Dispatchers.IO) {
                 suggestions.mapNotNull { sug ->
-                    val owner = byKey[sug.appKey]?.takeIf { it.key !in s.hiddenApps } ?: return@mapNotNull null
+                    val owner = byKey[sug.appKey] ?: return@mapNotNull null
                     // Dynamic shortcuts come and go: offer only ones the app still publishes.
                     val sc = repo.findShortcut(owner, sug.shortcutId) ?: return@mapNotNull null
                     PredictedAction(sug.copy(label = (sc.shortLabel ?: sc.longLabel)?.toString() ?: sug.label), owner, sc)
                 }
             }
+            val latest = settings.settings.value
+            predictedActions = if (latest.actionSuggestions) resolved.filterNot { it.app.key in latest.shortcutExclusions() } else emptyList()
         }
     }
 
     /** Starts an app shortcut and remembers it for action prediction. */
     fun startShortcut(owner: AppEntry, sc: android.content.pm.ShortcutInfo, bounds: Rect?) {
-        repo.startShortcut(sc, bounds?.toAndroid())
-        haptics.confirm()
-        app.actions.record(owner.key, sc.id, (sc.shortLabel ?: sc.longLabel)?.toString() ?: "Shortcut", snapshot.features, priorApp = usage.recentLaunchKey())
+        afterShortcutLaunch({ repo.startShortcut(sc, bounds?.toAndroid()) }) {
+            haptics.confirm()
+            app.actions.record(owner.key, sc.id, (sc.shortLabel ?: sc.longLabel)?.toString() ?: "Shortcut", snapshot.features, priorApp = usage.recentLaunchKey())
+        }
     }
 
-    fun runPredictedAction(a: PredictedAction, bounds: Rect?) = startShortcut(a.app, a.shortcut, bounds)
+    fun runPredictedAction(a: PredictedAction, bounds: Rect?) {
+        val latest = settings.settings.value
+        if (!latest.actionSuggestions || a.app.key in latest.shortcutExclusions()) return
+        startShortcut(a.app, a.shortcut, bounds)
+    }
 
     fun actionMenu(a: PredictedAction, anchor: Rect) {
         haptics.longPress()
         menu.open(MenuRequest(anchor, a.suggestion.label, listOf(
-            MenuItem("Open ${a.app.label}", Glyphs.Shortcut) { launch(a.app, anchor) },
+            MenuItem("Open ${a.app.label}", Glyphs.Shortcut) {
+                val latest = settings.settings.value
+                if (latest.actionSuggestions && a.app.key !in latest.shortcutExclusions()) launch(a.app, anchor)
+            },
             MenuItem("Don't suggest this", Glyphs.Ban) {
                 app.actions.block(a.suggestion.id)
                 predictedActions = predictedActions.filter { it.suggestion.id != a.suggestion.id }

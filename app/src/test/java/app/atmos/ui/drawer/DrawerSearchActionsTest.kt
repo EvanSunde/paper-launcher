@@ -47,4 +47,17 @@ class DrawerSearchActionsTest {
         assertEquals(Instant.parse("2025-03-09T13:00:00Z").toEpochMilli(), reminderDue(tomorrow, now, zone))
         assertEquals(now + 20_000L, reminderDue(TypedCommand.Reminder("submit", 20), now, zone))
     }
+
+    @Test fun clockTimePreviewRollsOnlyWhenDayWasUnspecifiedAndNeverRunsOnEnter() {
+        val now = Instant.parse("2025-03-08T22:00:00Z").toEpochMilli()
+        val zone = ZoneId.of("America/New_York")
+        val cmd = TypedCommand.Reminder("stretch", null, localMinute = 7 * 60)
+        val due = reminderDue(cmd, now, zone)
+        assertEquals(Instant.parse("2025-03-09T11:00:00Z").toEpochMilli(), due)
+        assertNull(reminderDue(cmd.copy(today = true), now, zone))
+        assertTrue(describeCommand(cmd, emptyList(), false, due).canRun)
+        assertFalse(describeCommand(cmd.copy(today = true), emptyList(), false, null).canRun)
+        val query = "remind me to stretch at 7 am"
+        assertNull(DrawerSearchSnapshot(query, listOf(SearchResult.Typed(cmd))).enterTarget(query))
+    }
 }

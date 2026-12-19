@@ -106,7 +106,10 @@ internal data class WallBrowsePhoto(
     val favorite: Boolean,
     val look: WallLook? = null,
     val tags: List<String> = emptyList(),
-)
+) {
+    internal val nameWords by lazy { WallpaperBrowse.words(name) }
+    internal val tagWords by lazy { tags.flatMap(WallpaperBrowse::words).toSet() }
+}
 
 internal object WallpaperBrowse {
     const val QUERY_LIMIT = 100
@@ -118,8 +121,9 @@ internal object WallpaperBrowse {
         "vivid" to WallCollection.Vivid, "colorful" to WallCollection.Vivid, "colourful" to WallCollection.Vivid,
         "warm" to WallCollection.Warm, "cool" to WallCollection.Cool,
     )
+    private val negative = setOf("no", "not", "without", "except")
     private val filler = setOf("a", "an", "the", "with", "in", "and", "show", "me", "wallpaper", "wallpapers", "photo", "photos")
-    private fun words(s: String): List<String> = separators
+    internal fun words(s: String): List<String> = separators
         .split(Normalizer.normalize(s.lowercase(Locale.ROOT), Normalizer.Form.NFKD).replace(combining, ""))
         .filter(String::isNotEmpty)
 
@@ -137,7 +141,7 @@ internal object WallpaperBrowse {
     fun ids(photos: List<WallBrowsePhoto>, collection: WallCollection, query: String, anchorId: String?): List<String> {
         val tokens = words(query.take(QUERY_LIMIT)).filterNot { it in filler }.distinct()
         // This is deterministic browse, not a parser for negative or open-ended descriptions.
-        if (tokens.any { it in setOf("no", "not", "without", "except") }) return emptyList()
+        if (tokens.any { it in negative }) return emptyList()
         val anchor = if (collection == WallCollection.Similar) {
             photos.firstOrNull { it.id == anchorId }?.look ?: return emptyList()
         } else null
@@ -150,8 +154,8 @@ internal object WallpaperBrowse {
             }
         }.mapNotNull { photo ->
             if (tokens.isEmpty()) return@mapNotNull photo to 0
-            val name = words(photo.name)
-            val tags = photo.tags.flatMap(::words)
+            val name = photo.nameWords
+            val tags = photo.tagWords
             var score = 0
             for (token in tokens) {
                 score += when {

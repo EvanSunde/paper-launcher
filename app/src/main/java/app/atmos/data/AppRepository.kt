@@ -166,7 +166,6 @@ class AppRepository(private val context: Context, private val scope: CoroutineSc
         return runCatching { launcherApps.getShortcuts(q, app.user) }.getOrNull().orEmpty().firstOrNull { it.isEnabled }
     }
 
-    fun startShortcut(s: ShortcutInfo, bounds: Rect?) {
-        runCatching { launcherApps.startShortcut(s, bounds, null) }
-    }
+    fun startShortcut(s: ShortcutInfo, bounds: Rect?): Boolean =
+        runCatching { launcherApps.startShortcut(s, bounds, null) }.isSuccess
 }

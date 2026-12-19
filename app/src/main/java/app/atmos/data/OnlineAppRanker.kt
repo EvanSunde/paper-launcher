@@ -91,6 +91,16 @@ internal class OnlineAppRanker {
         return trust * (score * LOGIT_SCALE).coerceIn(-CORRECTION_CAP, CORRECTION_CAP)
     }
 
+    /**
+     * Conservative product guard, not a statistical significance claim. These are
+     * pre-click comparisons on the same observed impressions, not randomised traffic.
+     * The shadow candidate and learner stay active irrespective of this guard.
+     */
+    fun hasOrderingEvidence(): Boolean =
+        pairs >= WARMUP && evaluated >= MIN_ORDERING_COMPARISONS &&
+            candidateMrrSum - baselineMrrSum >= evaluated * MIN_MRR_LIFT &&
+            candidateTop1 - baselineTop1 >= evaluated * MIN_TOP1_LIFT
+
     fun snapshot() = Snapshot(weights.toList(), pairs, evaluated, baselineMrrSum, candidateMrrSum, baselineTop1, candidateTop1)
 
     /** Reject malformed state atomically. No exposure or individual launch is persisted. */
@@ -128,6 +138,9 @@ internal class OnlineAppRanker {
         private const val TTL = 120_000L
         private const val MAX_COUNT = 1_000_000
         private const val WARMUP = 40
+        private const val MIN_ORDERING_COMPARISONS = 80
+        private const val MIN_MRR_LIFT = 0.015
+        private const val MIN_TOP1_LIFT = 0.02
         private const val RATE = 0.14f
         private const val L2 = 0.035f
         private const val WEIGHT_CAP = 1.8f

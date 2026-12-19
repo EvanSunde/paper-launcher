@@ -826,7 +826,7 @@ private fun SearchBar(controller: LauncherController, focus: FocusRequester, sea
         Spacer(Modifier.width(12.dp))
         BasicTextField(
             value = controller.query,
-            onValueChange = { controller.query = it },
+            onValueChange = { controller.query = it.take(SearchEngine.MAX_QUERY_LENGTH + 1) },
             singleLine = true,
             textStyle = TextStyle(fontFamily = Flex.ui, fontSize = 16.sp, color = palette.onGlass),
             cursorBrush = SolidColor(palette.accent),
@@ -880,17 +880,21 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
     val ctx = LocalContext.current
     val results = search.results
     val typed = results.filterIsInstance<SearchResult.Typed>().firstOrNull()?.command
-    val commandHelp = if (typed == null) commandHint(search.query) else null
+    val tooLong = search.query.length > SearchEngine.MAX_QUERY_LENGTH
+    val commandHelp = if (typed == null && !tooLong) commandHint(search.query) else null
+    val reminderPreview = remember(search.query, typed) {
+        (typed as? TypedCommand.Reminder)?.let { reminderDue(it, System.currentTimeMillis()) }
+    }
     val appHits = if (typed is TypedCommand.Open) {
         SearchEngine.exactOpenMatches(typed.appQuery, apps).takeIf { it.size > 1 }
             ?.map { SearchResult.App(it, 120) }.orEmpty()
     } else results.filterIsInstance<SearchResult.App>()
-    val paperSettings = remember(search.query, typed) { if (typed == null) PaperSettingsCatalog.search(search.query) else emptyList() }
+    val paperSettings = remember(search.query, typed) { if (typed == null && !tooLong) PaperSettingsCatalog.search(search.query) else emptyList() }
     val appGraph = ctx.atmos
     val shortcutHits = remember(search.query, apps, typed) {
         val q = search.query.trim().lowercase()
         val visibleKeys = apps.mapTo(HashSet()) { it.key }
-        if (q.length < 2 || typed != null) emptyList() else appGraph.apps.cachedShortcuts().mapNotNull { pair ->
+        if (tooLong || q.length < 2 || typed != null) emptyList() else appGraph.apps.cachedShortcuts().mapNotNull { pair ->
             if (pair.first.key !in visibleKeys) return@mapNotNull null
             val label = (pair.second.shortLabel ?: pair.second.longLabel)?.toString()?.lowercase() ?: return@mapNotNull null
             val sc = SearchEngine.matchScore(q, label).let { if (it < 70 && pair.first.label.lowercase().startsWith(q.substringBefore(' ')) && q.contains(' ')) SearchEngine.matchScore(q.substringAfter(' '), label) else it }
@@ -898,7 +902,7 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
         }.sortedByDescending { it.second }.take(4).map { it.first }
     }
     val ai = ctx.atmos.ai
-    val canAsk = typed == null && commandHelp == null && remember(search.query) { ai.looksLikeRequest(search.query) }
+    val canAsk = !tooLong && typed == null && commandHelp == null && remember(search.query) { ai.looksLikeRequest(search.query) }
     var askReply by remember(controller.query) { mutableStateOf<String?>(null) }
     LazyColumn(modifier.fillMaxSize(), contentPadding = PaddingValues(start = 18.dp, end = 18.dp, bottom = 24.dp)) {
         results.filterIsInstance<SearchResult.Calc>().forEach { c ->
@@ -906,11 +910,15 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
                 ResultCard(Glyphs.Calc, "= ${c.value}", "Tap to copy", big = true) { perform(ctx, controller, c) }
             }
         }
-        if (commandHelp != null) {
+        if (search.query.length > SearchEngine.MAX_QUERY_LENGTH) {
+            item(key = "search-length") { ResultCard(Glyphs.Search, "Search is too long",
+                "Use ${SearchEngine.MAX_QUERY_LENGTH} characters or fewer.", enabled = false) {} }
+        }
+        if (commandHelp != null && search.query.length <= SearchEngine.MAX_QUERY_LENGTH) {
             item(key = "command-hint") { ResultCard(Glyphs.Search, "Command not recognized", commandHelp, enabled = false) {} }
         }
         if (typed != null) {
-            val card = describeCommand(typed, apps, ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_FLASH))
+            val card = describeCommand(typed, apps, ctx.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_CAMERA_FLASH), due = reminderPreview)
             val icon = when (typed) {
                 is TypedCommand.Dial, is TypedCommand.PickContact -> Glyphs.Phone
                 is TypedCommand.Open -> Glyphs.Search
@@ -918,7 +926,7 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
             }
             item(key = "typed-command") {
                 ResultCard(icon, card.title, card.detail, tag = "drawer-typed-command", enabled = card.canRun) {
-                    if (controller.query == search.query) runTypedCommand(ctx, controller, typed, apps)
+                    if (controller.query == search.query) runTypedCommand(ctx, controller, typed, apps, reminderPreview)
                 }
             }
         }

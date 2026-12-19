@@ -22,8 +22,11 @@ sealed interface SearchResult {
  * substring, letters in order, or one typo. Ties go to the app the prediction model ranks higher.
  */
 object SearchEngine {
+    internal const val MAX_QUERY_LENGTH = 240
+    private const val MAX_LABEL_LENGTH = 512
 
     fun search(query: String, apps: List<AppEntry>, predicted: List<String>): List<SearchResult> {
+        if (query.length > MAX_QUERY_LENGTH) return emptyList()
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val out = mutableListOf<SearchResult>()
@@ -33,6 +36,7 @@ object SearchEngine {
         val nq = norm(q)
         val boost = predicted.withIndex().associate { (i, k) -> k to (10 - i).coerceAtLeast(0) }
         out += apps.mapNotNull { app ->
+            if (app.label.length > MAX_LABEL_LENGTH) return@mapNotNull null
             val s = matchScore(nq, norm(app.label))
             if (s > 0) SearchResult.App(app, s + (boost[app.key] ?: 0)) else null
         }.sortedByDescending { it.score }.take(12)
@@ -45,7 +49,7 @@ object SearchEngine {
     }
 
     fun matchScore(q: String, label: String): Int {
-        if (q.isEmpty()) return 0
+        if (q.isEmpty() || q.length > MAX_QUERY_LENGTH || label.length > MAX_LABEL_LENGTH) return 0
         if (label == q) return 120
         if (label.startsWith(q)) return 100
         val words = label.split(' ', '-', '_', '.').filter { it.isNotEmpty() }
@@ -54,7 +58,7 @@ object SearchEngine {
         if (initials.length >= 2 && initials.startsWith(q)) return 85
         if (label.contains(q)) return 70
         if (isSubsequence(q, label.replace(" ", ""))) return 50
-        if (q.length >= 4 && words.any { w -> osaDistance(q, w.take(q.length + 1)) <= 1 || osaDistance(q, w.take(q.length)) <= 1 }) return 40
+        if (q.length >= 4 && words.any { w -> withinOneSearchEdit(q, w, minOf(w.length, q.length + 1)) || withinOneSearchEdit(q, w, minOf(w.length, q.length)) }) return 40
         return 0
     }
 
@@ -67,23 +71,11 @@ object SearchEngine {
         return i == q.length
     }
 
-    /** Optimal string alignment distance: edits, plus swapped neighbours ("whatsap" -> "whatsapp", "yuotube"). */
-    private fun osaDistance(a: String, b: String): Int {
-        val d = Array(a.length + 1) { IntArray(b.length + 1) }
-        for (i in 0..a.length) d[i][0] = i
-        for (j in 0..b.length) d[0][j] = j
-        for (i in 1..a.length) for (j in 1..b.length) {
-            val cost = if (a[i - 1] == b[j - 1]) 0 else 1
-            d[i][j] = minOf(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + cost)
-            if (i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1]) d[i][j] = minOf(d[i][j], d[i - 2][j - 2] + 1)
-        }
-        return d[a.length][b.length]
-    }
-
     /** Explicit opening may only dispatch when this list contains exactly one visible app. */
     fun exactOpenMatches(appQuery: String, apps: List<AppEntry>): List<AppEntry> {
+        if (appQuery.length > MAX_QUERY_LENGTH) return emptyList()
         val label = norm(appQuery.trim())
-        return if (label.isEmpty()) emptyList() else apps.filter { norm(it.label) == label }
+        return if (label.isEmpty()) emptyList() else apps.filter { it.label.length <= MAX_LABEL_LENGTH && norm(it.label) == label }
     }
 
     private val settingsPages = listOf(

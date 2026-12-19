@@ -24,4 +24,9 @@ class WallpaperDraftTest {
     @Test fun anAppliedSelectionNoLongerHasAnApplyAction() {
         assertEquals(WallpaperDraft("night", null), wallpaperDraft("night", "night", photos))
     }
+    @Test fun switchingPlaylistPreviewsAMemberWithoutSelectingTheLivePhoto() {
+        assertEquals(WallpaperDraft("b", "b"), wallpaperDraft(null, "a", listOf("b"), playlistChanged = true))
+        assertEquals(WallpaperDraft("a", "a"), wallpaperDraft(null, "a", listOf("a", "b"), playlistChanged = true))
+        assertEquals(WallpaperDraft(null, null), wallpaperDraft(null, "a", emptyList(), playlistChanged = true))
+    }
 }

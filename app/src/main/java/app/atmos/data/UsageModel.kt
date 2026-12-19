@@ -365,7 +365,7 @@ class UsageModel(context: Context, private val scope: CoroutineScope) {
         lastScores = list.associateBy { it.key }
         // Standard and Compare give the same order. Only eligible baseline apps participate;
         // the small learned correction never bypasses evidence or inserts filler.
-        if (predictionMode != PredictionMode.Experimental) {
+        if (predictionMode != PredictionMode.Experimental || !online.hasOrderingEvidence()) {
             return list.sortedWith(compareByDescending<Score> { it.total }.thenBy { it.key })
         }
         return list.map { it to (it.total + online.correction(it.vector())) }

@@ -7,7 +7,8 @@ sealed interface TypedCommand {
     data class PickContact(val label: String) : TypedCommand
     data class Open(val appQuery: String) : TypedCommand
     data class Flashlight(val enabled: Boolean) : TypedCommand
-    data class Reminder(val text: String, val delaySeconds: Long?, val tomorrow: Boolean = false) : TypedCommand
+    data class Reminder(val text: String, val delaySeconds: Long?, val tomorrow: Boolean = false, val localMinute: Int? = null,
+        val today: Boolean = false) : TypedCommand
 }
 
 /** Parse only explicit, bounded phrases. Parsing never dispatches or asks for a permission. */
@@ -17,6 +18,11 @@ object TypedCommandParser {
     private val dial = pattern("(?:call|dial) (\\+?[0-9() .-]+)")
     private val contact = pattern("(?:call|dial) ([\\p{L}\\p{M}][\\p{L}\\p{M} .’'\\-]{0,79})")
     private val tomorrowReminder = pattern("(.+?) tomorrow")
+    private val time = "([0-9]{1,2})(?::([0-9]{2}))? *(am|pm)?"
+    private val absolute = pattern("(.+?) (?:(today|tomorrow) )?at " + time + "(?: (today|tomorrow))?")
+    private val absolutePrefix = pattern("(?:(today|tomorrow) )?at " + time + "(?: (today|tomorrow))? to (.+)")
+    private val unsupportedTiming = pattern(".* (?:at (?:[0-9].*|noon|midnight)|(?:today|tomorrow) .+|in [0-9].*|(?:on|next) (?:mon|tues|wednes|thurs|fri|satur|sun)day.*)")
+
     private val open = pattern("open (.+)")
     private val flashlight = pattern("(?:turn )?(?:the )?(?:flashlight|torch) (on|off)")
     private val reminder = pattern("(?:remind me (?:to )?|reminder )(.+)")
@@ -65,11 +71,33 @@ object TypedCommandParser {
             durationSuffix.matchEntire(detail)?.let { timed ->
                 return duration(timed.groupValues[2], 7 * 86_400L)?.let { TypedCommand.Reminder(timed.groupValues[1], it) }
             }
+            absolutePrefix.matchEntire(detail)?.let { m ->
+                return absoluteReminder(m.groupValues[6], m.groups[1]?.value, m.groups[5]?.value,
+                    m.groupValues[2], m.groups[3]?.value, m.groups[4]?.value)
+            }
+            absolute.matchEntire(detail)?.let { m ->
+                return absoluteReminder(m.groupValues[1], m.groups[2]?.value, m.groups[6]?.value,
+                    m.groupValues[3], m.groups[4]?.value, m.groups[5]?.value)
+            }
+            if (unsupportedTiming.matches(detail) || detail.startsWith("at ", ignoreCase = true) ||
+                detail.startsWith("today ", ignoreCase = true) || detail.startsWith("tomorrow ", ignoreCase = true)) return null
             tomorrowReminder.matchEntire(detail)?.let { return TypedCommand.Reminder(it.groupValues[1], null, tomorrow = true) }
             if (detail.startsWith("in ", ignoreCase = true)) return null
             return TypedCommand.Reminder(detail, null)
         }
         return null
+    }
+
+    private fun absoluteReminder(text: String, dayBefore: String?, dayAfter: String?, hourText: String,
+        minuteText: String?, period: String?): TypedCommand.Reminder? {
+        if (dayBefore != null && dayAfter != null) return null
+        val hour = hourText.toInt()
+        val minute = minuteText?.toInt() ?: 0
+        if (minute !in 0..59 || (period == null && hour !in 0..23) || (period != null && hour !in 1..12)) return null
+        val h = if (period == null) hour else hour % 12 + if (period.equals("pm", true)) 12 else 0
+        val day = dayBefore ?: dayAfter
+        return TypedCommand.Reminder(text, null, tomorrow = day.equals("tomorrow", true), localMinute = h * 60 + minute,
+            today = day.equals("today", true))
     }
 
     private fun duration(value: String, maxSeconds: Long): Long? {

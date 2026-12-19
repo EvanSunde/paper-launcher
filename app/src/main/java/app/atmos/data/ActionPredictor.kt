@@ -58,10 +58,10 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
 
     /** The best actions for now, most confident first; empty unless something clearly fits. */
     @Synchronized
-    fun predict(features: Set<String>, now: Long = System.currentTimeMillis(), max: Int = 2, threshold: Float = THRESHOLD, priorApp: String? = null): List<ActionSuggestion> {
+    fun predict(features: Set<String>, now: Long = System.currentTimeMillis(), max: Int = 2, threshold: Float = THRESHOLD, priorApp: String? = null, excludedApps: Set<String> = emptySet()): List<ActionSuggestion> {
         decay(now)
         return stats.values.asSequence()
-            .filter { "${it.appKey}|${it.shortcutId}" !in blocked }
+            .filter { it.appKey !in excludedApps && "${it.appKey}|${it.shortcutId}" !in blocked }
             .mapNotNull { s -> score(s, features, now, priorApp)?.takeIf { it.confidence >= threshold } }
             .sortedWith(compareByDescending<ActionSuggestion> { it.confidence }.thenBy { it.id })
             .take(max.coerceAtLeast(0)).toList()
@@ -195,4 +195,10 @@ class ActionPredictor(private val prefs: SharedPreferences? = null) {
         private fun bin(now: Long) = (minuteOfDay(now) / 30).coerceIn(0, BINS - 1)
         private fun weekend(now: Long) = cal(now).get(Calendar.DAY_OF_WEEK).let { it == Calendar.SATURDAY || it == Calendar.SUNDAY }
     }
+}
+
+
+/** Success feedback belongs to accepted launches, not stale/disabled shortcut attempts. */
+internal inline fun afterShortcutLaunch(launch: () -> Boolean, onSuccess: () -> Unit) {
+    if (launch()) onSuccess()
 }

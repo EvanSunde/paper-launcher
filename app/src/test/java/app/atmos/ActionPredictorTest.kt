@@ -1,6 +1,7 @@
 package app.atmos
 
 import app.atmos.data.ActionPredictor
+import app.atmos.data.afterShortcutLaunch
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -28,6 +29,31 @@ class ActionPredictorTest {
         assertEquals(listOf("upload"), model.predict(emptySet(), later, priorApp = "camera").map { it.shortcutId })
         model.block("files|upload")
         assertEquals(emptyList<String>(), model.predict(emptySet(), later, priorApp = "camera").map { it.shortcutId })
+    }
+
+    @Test fun excludedOwnersCannotFillPredictionSlots() {
+        val p = ActionPredictor()
+        (14..18).forEach { d ->
+            p.record("a-hidden", "habit", "Hidden", weekday, at(d, 8, 10))
+            p.record("b-visible", "habit", "Visible", weekday, at(d, 8, 10))
+        }
+        assertEquals(listOf("a-hidden"), p.predict(weekday, at(21, 8, 20), max = 1).map { it.appKey })
+        assertEquals(listOf("b-visible"), p.predict(weekday, at(21, 8, 20), max = 1, excludedApps = setOf("a-hidden")).map { it.appKey })
+    }
+
+    @Test fun failedShortcutAttemptsDoNotBuildAHistory() {
+        val p = ActionPredictor()
+        var confirms = 0
+        (14..18).forEach { d ->
+            afterShortcutLaunch({ false }) { confirms++; p.record("transit", "ticket", "Day ticket", weekday, at(d, 8, 10)) }
+        }
+        assertEquals(0, confirms)
+        assertTrue(p.predict(weekday, at(21, 8, 20)).isEmpty())
+        (14..18).forEach { d ->
+            afterShortcutLaunch({ true }) { confirms++; p.record("transit", "ticket", "Day ticket", weekday, at(d, 8, 10)) }
+        }
+        assertEquals(5, confirms)
+        assertEquals(listOf("ticket"), p.predict(weekday, at(21, 8, 20)).map { it.shortcutId })
     }
 
     @Test fun coldStartSuggestsNothing() {

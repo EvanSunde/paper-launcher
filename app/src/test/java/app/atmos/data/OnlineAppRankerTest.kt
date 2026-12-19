@@ -10,6 +10,30 @@ class OnlineAppRankerTest {
         OnlineAppRanker.Candidate("preferred", 0.19f, vector(1f)),
     )
 
+    @Test fun warmupAllowsShadowCorrectionButNotExperimentalOrderingByItself() {
+        val model = OnlineAppRanker()
+        repeat(45) { runImpression(model, it) }
+        assertTrue(model.correction(vector(1f)) > 0f)
+        assertFalse(model.hasOrderingEvidence())
+        repeat(120) { runImpression(model, it + 45) }
+        assertTrue(model.hasOrderingEvidence())
+    }
+
+    @Test fun orderingEvidenceRequiresBothMetricsAndCanFallAway() {
+        val model = OnlineAppRanker()
+        val neutral = OnlineAppRanker.Snapshot(List(7) { 0.25f }, 100, 100, 60.0, 60.0, 25, 25)
+        assertTrue(model.restore(neutral))
+        assertFalse(model.hasOrderingEvidence())
+        assertTrue(model.restore(neutral.copy(candidateMrrSum = 65.0)))
+        assertFalse(model.hasOrderingEvidence())
+        assertTrue(model.restore(neutral.copy(candidateTop1 = 30)))
+        assertFalse(model.hasOrderingEvidence())
+        assertTrue(model.restore(neutral.copy(candidateMrrSum = 65.0, candidateTop1 = 30)))
+        assertTrue(model.hasOrderingEvidence())
+        assertTrue(model.restore(neutral.copy(candidateMrrSum = 58.0, candidateTop1 = 23)))
+        assertFalse(model.hasOrderingEvidence())
+    }
+
     @Test fun warmsUpThenLearnsAPreferenceWithinABoundedCorrection() {
         val model = OnlineAppRanker()
         repeat(39) { runImpression(model, it) }

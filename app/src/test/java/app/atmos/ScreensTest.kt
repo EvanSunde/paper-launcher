@@ -374,6 +374,64 @@ class ScreensTest {
         compose.onNodeWithText("Current photo").assertExists()
     }
 
+    @Test fun wallpaperPlaylistBrowseDoesNotCommitUntilApply() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        val ctx = compose.activity
+        val repo = ctx.atmos.wallpapers
+        val files = listOf(0xff081a42.toInt(), 0xfffad985.toInt()).mapIndexed { i, color ->
+            java.io.File(ctx.cacheDir, "playlist-test-$i.jpg").apply {
+                val bitmap = Bitmap.createBitmap(64, 96, Bitmap.Config.ARGB_8888)
+                bitmap.eraseColor(color)
+                outputStream().use { bitmap.compress(Bitmap.CompressFormat.JPEG, 90, it) }
+                bitmap.recycle()
+            }
+        }
+        kotlinx.coroutines.runBlocking { repo.addImages(files.map(android.net.Uri::fromFile)).join() }
+        val ids = repo.playlistEntries().map { it.id }
+        org.junit.Assert.assertEquals(2, ids.size)
+        compose.waitUntil(10_000) { repo.scene.value?.entry?.id in ids }
+        val original = repo.scene.value!!.entry.id
+        val target = ids.single { it != original }
+        val originalConfig = repo.config.value
+        fun openEditor() {
+            compose.runOnUiThread { c.openSheet(Sheet.Wallpaper) }
+            compose.mainClock.advanceTimeBy(1000)
+        }
+        fun dismissWith(label: String) {
+            compose.onNodeWithText(label).performClick()
+            compose.mainClock.advanceTimeBy(1200)
+            compose.waitForIdle()
+        }
+        openEditor()
+        compose.onNodeWithText("All wallpapers").performClick()
+        dismissWith("Done")
+        org.junit.Assert.assertEquals(original, repo.current)
+        org.junit.Assert.assertEquals(originalConfig, repo.config.value)
+        kotlinx.coroutines.runBlocking {
+            repo.upsertPlaylist(app.atmos.wallpaper.Playlist("target-playlist", "Evening set", images = listOf(target))).join()
+        }
+        fun stageOtherPlaylist() {
+            openEditor()
+            compose.onNodeWithText("All wallpapers").performClick()
+            compose.onNodeWithText("Evening set").performClick()
+            compose.waitUntil(10_000) { compose.onNodeWithText("Apply playlist").isPresent() }
+            org.junit.Assert.assertEquals(original, repo.current)
+            org.junit.Assert.assertEquals(originalConfig.active, repo.config.value.active)
+        }
+        stageOtherPlaylist()
+        dismissWith("Cancel")
+        org.junit.Assert.assertEquals(original, repo.current)
+        org.junit.Assert.assertEquals(originalConfig.active, repo.config.value.active)
+        org.junit.Assert.assertEquals(originalConfig.rotation, repo.config.value.rotation)
+        stageOtherPlaylist()
+        compose.onNodeWithText("Apply playlist").performClick()
+        compose.waitUntil(10_000) { repo.scene.value?.entry?.id == target }
+        org.junit.Assert.assertEquals("target-playlist", repo.config.value.active)
+        org.junit.Assert.assertEquals(originalConfig.rotation, repo.config.value.rotation)
+        val history = repo.exportJson().getJSONArray("history")
+        org.junit.Assert.assertEquals(listOf(original, target), (0 until history.length()).map(history::getString))
+    }
+
     @Test fun wallpaperBrowseSearchAndColorsDoNotApplyOrRotate() {
         val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
         val ctx = compose.activity

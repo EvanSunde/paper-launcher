@@ -112,23 +112,27 @@ fun WallpaperSheet(controller: LauncherController) {
         slide.animateTo(1f, popupSpec(false, motion, 1f - slide.value)); controller.closeSheet()
     }
 
-    val list = remember(config, entries) { repo.playlistEntries(config) }
+    var draftPlaylist by remember(config.active) { mutableStateOf<String?>(null) }
+    var playlistPicker by remember { mutableStateOf(false) }
+    val playlistId = draftPlaylist?.takeIf { id -> config.playlists.any { it.id == id } } ?: config.active
+    val playlistChanged = playlistId != config.active
+    val list = remember(config, entries, playlistId) { repo.editorPlaylistEntries(playlistId, config) }
     val current = scene?.entry?.id
     val active = controller.wallpaperActive
-    var draft by remember(config.active) { mutableStateOf<String?>(null) }
-    var draftThumb by remember(config.active) { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
+    var draft by remember(playlistId) { mutableStateOf<String?>(null) }
+    var draftThumb by remember(playlistId) { mutableStateOf<Pair<String, ImageBitmap>?>(null) }
     var applying by remember { mutableStateOf(false) }
     var failed by remember { mutableStateOf(false) }
     var expanded by remember { mutableStateOf(false) }
     val ids = remember(list) { list.map { it.id } }
-    var browsing by remember(config.active) { mutableStateOf(false) }
-    var query by remember(config.active) { mutableStateOf("") }
-    var collection by remember(config.active) { mutableStateOf(WallCollection.All) }
-    var anchor by remember(config.active) { mutableStateOf<String?>(null) }
-    var indexRequest by remember(config.active, list) { mutableStateOf<Pair<String?, Set<String>>?>(null) }
-    var attempted by remember(config.active, list) { mutableStateOf(emptySet<String>()) }
-    var photos by remember(config.active, list) { mutableStateOf<List<WallBrowsePhoto>?>(null) }
-    var working by remember(config.active, list) { mutableStateOf(false) }
+    var browsing by remember(playlistId) { mutableStateOf(false) }
+    var query by remember(playlistId) { mutableStateOf("") }
+    var collection by remember(playlistId) { mutableStateOf(WallCollection.All) }
+    var anchor by remember(playlistId) { mutableStateOf<String?>(null) }
+    var indexRequest by remember(playlistId, list) { mutableStateOf<Pair<String?, Set<String>>?>(null) }
+    var attempted by remember(playlistId, list) { mutableStateOf(emptySet<String>()) }
+    var photos by remember(playlistId, list) { mutableStateOf<List<WallBrowsePhoto>?>(null) }
+    var working by remember(playlistId, list) { mutableStateOf(false) }
     val anchorAvailable = anchor?.takeIf { it in ids }
     LaunchedEffect(browsing, list, config.favorites, indexRequest) {
         if (!browsing) return@LaunchedEffect
@@ -156,7 +160,7 @@ fun WallpaperSheet(controller: LauncherController) {
     val currentFilter = Triple(chosen, query, anchorAvailable)
     val matching = filtered?.takeIf { it.first == currentFilter }?.second
     val visibleIds = if (rawFilter) matching.orEmpty() else ids
-    val selection = wallpaperDraft(draft, current, ids)
+    val selection = wallpaperDraft(draft, current, ids, playlistChanged)
     val previewId = selection.previewId
     val loaded by produceState<Pair<String, ImageBitmap?>?>(null, previewId) {
         value = previewId?.let { it to repo.preview(it) }
@@ -172,16 +176,16 @@ fun WallpaperSheet(controller: LauncherController) {
         applying = true
         failed = false
         scope.launch {
-            repo.select(id).join()
-            // Selecting schedules scene loading on the repository's own scope. The job
-            // can finish before the decoded photo is visible, so wait for the scene itself.
-            val shown = withTimeoutOrNull(12_000L) { repo.scene.first { it?.entry?.id == id } } != null
+            val accepted = repo.applyEditorSelection(playlistId, id)
+            // The repository schedules scene decoding separately from committing the selection.
+            val shown = accepted && withTimeoutOrNull(12_000L) { repo.scene.first { it?.entry?.id == id } } != null
             applying = false
-            if (shown) { draft = null; draftThumb = null; controller.haptics.confirm() } else failed = true
+            if (shown) { draftPlaylist = null; draft = null; draftThumb = null; controller.haptics.confirm() } else failed = true
         }
     }
     BackHandler {
         if (expanded) expanded = false
+        else if (!applying && playlistPicker) playlistPicker = false
         else if (!applying && browsing) browsing = false
         else if (!applying) dismiss()
     }
@@ -209,10 +213,20 @@ fun WallpaperSheet(controller: LauncherController) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Wallpaper", style = TextStyle(fontFamily = Flex.family(650, 100f, 28f), fontSize = 22.sp, color = palette.onGlass))
                 Spacer(Modifier.weight(1f))
-                val pl = config.playlists.firstOrNull { it.id == config.active }
+                val pl = config.playlists.firstOrNull { it.id == playlistId }
                 Pill(pl?.name ?: "Playlist", Glyphs.Folder) {
-                    val i = config.playlists.indexOfFirst { it.id == config.active }
-                    if (!applying) repo.setActivePlaylist(config.playlists[(i + 1) % config.playlists.size].id)
+                    if (!applying && config.playlists.size > 1) playlistPicker = !playlistPicker
+                }
+            }
+            if (playlistPicker) {
+                Spacer(Modifier.height(8.dp))
+                Label("PREVIEW A PLAYLIST")
+                ChipRow(config.playlists.map { it.name }, config.playlists.indexOfFirst { it.id == playlistId }) { i ->
+                    if (!applying) {
+                        draftPlaylist = config.playlists[i].id
+                        playlistPicker = false
+                        failed = false
+                    }
                 }
             }
             Spacer(Modifier.height(12.dp))
@@ -262,7 +276,8 @@ fun WallpaperSheet(controller: LauncherController) {
 
             if (list.isEmpty()) {
                 Text(
-                    "Add a folder (it is checked for new photos once a day) or pick some photos.",
+                    if (playlistChanged) "No photos in this playlist. Choose another to apply."
+                    else "Add a folder (it is checked for new photos once a day) or pick some photos.",
                     style = TextStyle(fontFamily = Flex.ui, fontSize = 14.sp, color = palette.onGlassMuted),
                     modifier = Modifier.padding(vertical = 18.dp),
                 )
@@ -330,6 +345,7 @@ fun WallpaperSheet(controller: LauncherController) {
                     }
                 }
             }
+            if (!playlistChanged) {
             Spacer(Modifier.height(14.dp))
             Label("APPLIED PHOTO TOOLS")
             Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -364,13 +380,16 @@ fun WallpaperSheet(controller: LauncherController) {
             }
             Spacer(Modifier.height(8.dp))
             }
+            }
             if (failed) Text("Couldn’t apply this photo. Try again or choose another.", color = palette.onGlass, fontSize = 13.sp)
             Row(Modifier.fillMaxWidth().padding(top = 12.dp), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalAlignment = Alignment.CenterVertically) {
-                Pill(if (selection.applyId != null) "Cancel" else "Done", Glyphs.Close) { if (!applying) dismiss() }
+                Pill(if (selection.applyId != null || playlistChanged) "Cancel" else "Done", Glyphs.Close) { if (!applying) dismiss() }
                 if (selection.applyId != null) {
                     if (applying) Label("Applying…")
-                    else if (preview != null) Box(Modifier.testTag("wallpaper-apply")) { Pill("Apply photo", Glyphs.Check) { apply() } }
+                    else if (preview != null) Box(Modifier.testTag("wallpaper-apply")) {
+                        Pill(if (playlistChanged) "Apply playlist" else "Apply photo", Glyphs.Check) { apply() }
+                    }
                 }
             }
             }

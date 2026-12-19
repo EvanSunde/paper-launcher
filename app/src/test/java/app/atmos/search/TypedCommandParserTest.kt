@@ -34,4 +34,17 @@ class TypedCommandParserTest {
         assertEquals(TypedCommand.Flashlight(false), TypedCommandParser.parse("Turn the torch off"))
         for (q in listOf("flashlight", "flashlight toggle", "remind me to stretch in 0m", "remind me to stretch in 900h")) assertNull(q, TypedCommandParser.parse(q))
     }
+
+    @Test fun explicitClockTimesAndUnsupportedSchedules() {
+        assertEquals(TypedCommand.Reminder("stretch", null, true, 19 * 60 + 15),
+            TypedCommandParser.parse("remind me to stretch tomorrow at 7:15 pm"))
+        assertEquals(TypedCommand.Reminder("stretch", null, false, 17 * 60, today = true),
+            TypedCommandParser.parse("remind me at 17:00 today to stretch"))
+        assertEquals(TypedCommand.Reminder("stretch", null, true, 7 * 60),
+            TypedCommandParser.parse("remind me to stretch at 7 am tomorrow"))
+        for (q in listOf("remind me to stretch at 25:00", "remind me to stretch at 8:90",
+            "remind me to stretch at 8pm today tomorrow", "remind me to stretch next Monday")) {
+            assertNull(q, TypedCommandParser.parse(q))
+        }
+    }
 }

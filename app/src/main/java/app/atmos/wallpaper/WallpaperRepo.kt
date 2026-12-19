@@ -197,6 +197,14 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     fun playlistEntries(cfg: WallConfig = _config.value): List<WallEntry> {
         val wanted = contextPlaylist ?: cfg.active
         val p = cfg.playlists.firstOrNull { it.id == wanted } ?: cfg.playlists.firstOrNull { it.id == cfg.active } ?: cfg.playlists.first()
+        return entriesFor(p, cfg)
+    }
+
+    /** Lists a staged editor playlist without consulting or changing rotation state. */
+    fun editorPlaylistEntries(id: String, cfg: WallConfig): List<WallEntry> =
+        cfg.playlists.firstOrNull { it.id == id }?.let { entriesFor(it, cfg) }.orEmpty()
+
+    private fun entriesFor(p: Playlist, cfg: WallConfig): List<WallEntry> {
         val all = _entries.value.values
         val inList = all.filter { e -> e.source in p.folders || e.id in p.images || (p.folders.isEmpty() && p.images.isEmpty()) }
             .filter { it.id !in cfg.banned }
@@ -314,6 +322,23 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
 
     fun select(id: String) = scope.launch(io) { _entries.value[id]?.let { outgoingSignal(manual = true); setCurrent(it) } }
 
+    /** Confirm the exact previewed candidate, without advancing a playlist or picking an intermediate photo. */
+    suspend fun applyEditorSelection(playlistId: String, photoId: String): Boolean = withContext(io) {
+        val cfg = _config.value
+        val photo = editorPlaylistEntries(playlistId, cfg).firstOrNull { it.id == photoId }
+            ?: return@withContext false
+        val changingPlaylist = cfg.active != playlistId
+        val changingPhoto = currentId != photoId
+        if (!changingPlaylist && !changingPhoto) return@withContext true
+        if (changingPhoto) outgoingSignal(manual = true)
+        if (changingPlaylist) {
+            _config.value = cfg.copy(active = playlistId)
+            bag.clear()
+        }
+        if (changingPhoto) setCurrent(photo) else save()
+        true
+    }
+
     fun toggleFavorite() = scope.launch(io) {
         val id = currentId ?: return@launch
         val fav = id in _config.value.favorites
@@ -343,7 +368,13 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     fun setLearnRotationTaste(v: Boolean) = scope.launch(io) { update { it.copy(learnRotationTaste = v) } }
     fun setVaryShuffleLooks(v: Boolean) = scope.launch(io) { update { it.copy(varyShuffleLooks = v) } }
     fun setNightDarker(v: Boolean) = scope.launch(io) { update { it.copy(nightDarker = v) } }
-    fun setActivePlaylist(id: String) = scope.launch(io) { update { it.copy(active = id) }; bag.clear(); advance(manual = false) }
+    fun setActivePlaylist(id: String) = scope.launch(io) {
+        val cfg = _config.value
+        if (id == cfg.active || cfg.playlists.none { it.id == id }) return@launch
+        update { it.copy(active = id) }
+        bag.clear()
+        advance(manual = false)
+    }
 
     fun upsertPlaylist(p: Playlist) = scope.launch(io) {
         update { c -> c.copy(playlists = c.playlists.filter { it.id != p.id } + p) }
