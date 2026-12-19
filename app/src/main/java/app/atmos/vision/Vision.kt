@@ -28,6 +28,8 @@ internal object Vision {
     const val DEPTH = 1
     const val SEGMENT = 2
     const val TEXT_EMBED = 10
+    const val CLIP_IMAGE = 20
+    const val CLIP_TEXT = 21
     const val TEXTS = "texts"
     const val OK = "ok"
     const val ERROR = "error"
@@ -68,6 +70,37 @@ internal object Vision {
             val reply = call(context.applicationContext, TEXT_EMBED, data, 60_000)
             if (!reply.getBoolean(OK)) throw IOException("Text job failed: ${reply.getString(ERROR)}")
             return readOutput(output) { buf -> List(texts.size) { FloatArray(dim).also { v -> buf.get(v) } } }
+        }
+    }
+
+    /** One unit vector for a wallpaper, from the image model in [dir]. */
+    suspend fun clipImage(context: Context, photo: Bitmap, dir: File): FloatArray {
+        val s = 256f / minOf(photo.width, photo.height)
+        val w = maxOf(256, (photo.width * s).toInt()); val h = maxOf(256, (photo.height * s).toInt())
+        val scaled = Bitmap.createScaledBitmap(photo, w, h, true)
+        try {
+            SharedMemory.create("paper-clip", ClipModel.DIM * Float.SIZE_BYTES).use { output ->
+                val image = scaled.asShared()
+                val reply = try {
+                    val data = Bundle().apply { putString(MODEL, dir.path); putParcelable(IMAGE, image); putParcelable(OUT, output) }
+                    call(context.applicationContext, CLIP_IMAGE, data, 90_000)
+                } finally { if (image !== scaled) image.recycle() }
+                if (!reply.getBoolean(OK)) throw IOException("Image job failed: ${reply.getString(ERROR)}")
+                return readOutput(output) { FloatArray(ClipModel.DIM).also { v -> it.get(v) } }
+            }
+        } finally {
+            if (scaled !== photo) scaled.recycle()
+        }
+    }
+
+    /** Unit vectors for [texts] in the image model's space, from the text model in [dir]. */
+    suspend fun clipTexts(context: Context, dir: File, texts: List<String>): List<FloatArray> {
+        if (texts.isEmpty()) return emptyList()
+        SharedMemory.create("paper-cliptext", texts.size * ClipModel.DIM * Float.SIZE_BYTES).use { output ->
+            val data = Bundle().apply { putString(MODEL, dir.path); putStringArray(TEXTS, texts.toTypedArray()); putParcelable(OUT, output) }
+            val reply = call(context.applicationContext, CLIP_TEXT, data, 60_000)
+            if (!reply.getBoolean(OK)) throw IOException("Text job failed: ${reply.getString(ERROR)}")
+            return readOutput(output) { buf -> List(texts.size) { FloatArray(ClipModel.DIM).also { v -> buf.get(v) } } }
         }
     }
 

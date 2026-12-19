@@ -45,6 +45,9 @@ object SceneConcepts {
         ARCHITECTURE, INTERIOR, SKY, SPACE, FLOWERS, ANIMAL, CAR, SNOW, DESERT, WATER, NIGHT, SUNSET, FOG, RAIN,
         GOLDEN, BRIGHT, DARK, CALM, ENERGETIC, DREAMLIKE, MOODY, COZY,
     )
+
+    /** Concepts compete only within their group: a photo is one medium, shows some things, in some light. */
+    val GROUPS: List<List<String>> = listOf(ALL.subList(0, 15), ALL.subList(15, 32), ALL.subList(32, ALL.size))
 }
 
 /** The current wallpaper's semantics, published by the image model and read by the design engine. */

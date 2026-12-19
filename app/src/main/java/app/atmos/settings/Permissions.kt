@@ -181,6 +181,7 @@ internal fun ModelRows() {
                     store.delete(m)
                     // Stored vectors belong to that model: drop them with it.
                     if (m == app.atmos.vision.SmartModel.Language) (ctx.applicationContext as app.atmos.AtmosApp).semantic.clear()
+                    if (m == app.atmos.vision.SmartModel.Vision) (ctx.applicationContext as app.atmos.AtmosApp).sense.clear()
                 }
                 is app.atmos.vision.ModelStore.State.Downloading -> CardButton("Cancel", tonal = true) { store.cancel(m) }
                 else -> CardButton("Get") { store.download(m) }

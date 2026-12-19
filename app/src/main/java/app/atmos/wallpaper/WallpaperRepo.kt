@@ -353,10 +353,14 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
             done++
         }
         prefetchDepth(4)
+        // Read the library for similar-photo and description search (optional image model).
+        sense.index(_entries.value.keys.toList(), 40) { id -> _entries.value[id]?.let { decodeCover(it, w / 2, h / 2) } }
         if (_scene.value?.profile?.segmented == false) currentId?.let { id -> _entries.value[id]?.let { loadScene(it) } }
     }
 
     // ---- Internals -----------------------------------------------------------------------------
+
+    private val sense get() = (context.applicationContext as app.atmos.AtmosApp).sense
 
     private fun advance(manual: Boolean, signal: Boolean = true) {
         if (signal) outgoingSignal(manual)
@@ -383,6 +387,9 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                         s += (p.aesthetic - 0.5f) * 0.3f
                     }
                     if (id in cfg.favorites) s += 0.3f
+                    // Not two near-identical photos in a row (when the image model has read both).
+                    val like = sense.similarity(currentId, id)
+                    if (like != null && like > 0.88f) s -= 0.9f * (like - 0.88f) / 0.12f + 0.4f
                     s
                 }
                 bag.remove(pick)
@@ -426,6 +433,9 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
             val blur = loadBlur(e.id)
             _scene.value = Scene(e, bmp, fast, blur, null)
             maybeReportColors(force = false)
+            // What it shows (optional image model): published at once when known, else read after depth below.
+            val sense = (context.applicationContext as app.atmos.AtmosApp).sense
+            sense.understand(e.id, null)
             // The ML pass (subject mask, labels) follows; the depth layer appears when it lands.
             if (!fast.segmented) {
                 _depth.value = DepthStatus.Finding
@@ -455,6 +465,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                     DepthReveal.trigger()
                 }
             }
+            if (currentId == e.id) runCatching { sense.understand(e.id, bmp) }
             // While charging, read depth for the next few photos now, so they arrive with their layers.
             if (charging()) { kotlinx.coroutines.delay(8_000); prefetchDepth(3) }
         }

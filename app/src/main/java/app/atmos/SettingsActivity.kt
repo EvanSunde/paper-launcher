@@ -279,6 +279,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Paper wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("At a glance", Page.Home, "At a glance", "glance relevance situation meeting timer navigation delivery missed call reply suggestions actions shortcuts private hide details sensitive"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous duotone two tone glowing"),
+        SettingMatch("Find wallpapers", Page.Wallpaper, "Find wallpapers", "search describe similar like this wallpaper understanding clip"),
         SettingMatch("Learn how I choose", Page.Privacy, "How you choose", "prediction learned ranking model suggestions dock"),
         SettingMatch("Icon look", Page.Look, "Icon look", "icon preset original wallpaper glass brand adaptive"),
         SettingMatch("Frosted glass panes", Page.Effects, "Frosted glass", "frost blur darkness clarity vibrancy grain edge light drawer station dock cards auto manual"),
@@ -781,6 +782,7 @@ class SettingsActivity : ComponentActivity() {
                     supporting = "Each update makes open apps reload their colors.") { atmos.wallpapers.setColorPolicy(it) }
             }
         }
+        app.atmos.settings.WallpaperFinder()
         SettingsSection("Playlists") {
             DropdownRow("Playlist", wall.playlists, wall.playlists.first { it.id == wall.active }, { it.name }) { atmos.wallpapers.setActivePlaylist(it.id) }
             var smartName by remember { mutableStateOf("") }

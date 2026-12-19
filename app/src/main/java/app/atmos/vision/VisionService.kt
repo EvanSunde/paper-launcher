@@ -64,6 +64,12 @@ class VisionService : Service() {
         val reply = Bundle()
         try {
             val data = msg.data
+            if (msg.what == Vision.CLIP_IMAGE || msg.what == Vision.CLIP_TEXT) {
+                clip(msg.what, data)
+                reply.putBoolean(Vision.OK, true)
+                runCatching { msg.replyTo?.send(Message.obtain(null, msg.what).also { it.data = reply }) }
+                return
+            }
             if (msg.what in 10..19) {
                 text(msg.what, data)
                 reply.putBoolean(Vision.OK, true)
@@ -95,6 +101,28 @@ class VisionService : Service() {
             reply.putString(Vision.ERROR, t.toString())
         }
         runCatching { msg.replyTo?.send(Message.obtain(null, msg.what).also { it.data = reply }) }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun clip(what: Int, data: Bundle) {
+        val dir = File(requireNotNull(data.getString(Vision.MODEL)))
+        requireNotNull(data.getParcelable<SharedMemory>(Vision.OUT)).use { memory ->
+            val buffer = memory.mapReadWrite()
+            try {
+                buffer.order(ByteOrder.nativeOrder())
+                val out = buffer.asFloatBuffer()
+                if (what == Vision.CLIP_IMAGE) {
+                    val image = requireNotNull(data.getParcelable<Bitmap>(Vision.IMAGE))
+                    try { ClipModel.embedImage(dir, image, out) } finally { image.recycle() }
+                } else {
+                    val texts = requireNotNull(data.getStringArray(Vision.TEXTS))
+                    require(buffer.capacity() == texts.size * ClipModel.DIM * Float.SIZE_BYTES)
+                    ClipModel.embedTexts(dir, texts, out)
+                }
+            } finally {
+                SharedMemory.unmap(buffer)
+            }
+        }
     }
 
     @Suppress("DEPRECATION")
