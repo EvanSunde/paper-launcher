@@ -13,7 +13,12 @@ import java.util.Locale
 sealed interface SearchResult {
     data class App(val app: AppEntry, val score: Int) : SearchResult
     data class Calc(val expression: String, val value: String) : SearchResult
-    data class Command(val title: String, val subtitle: String, val intent: Intent) : SearchResult
+    data class Command(val title: String, val subtitle: String, val intent: Intent, val kind: Kind = Kind.Clock) : SearchResult
+    /** Something Paper does itself, without another app (the flashlight). */
+    data class Action(val title: String, val subtitle: String, val kind: Kind, val run: (android.content.Context) -> Unit) : SearchResult
+    /** Found by meaning rather than by name ("edit photos" → an editor), with the reason shown. */
+    data class Related(val app: AppEntry, val similarity: Float) : SearchResult
+    enum class Kind { Clock, Call, Message, Map, Panel, Flash }
     data class SettingsPage(val title: String, val intent: Intent) : SearchResult
     data class Web(val query: String, val intent: Intent) : SearchResult
 }
@@ -24,16 +29,23 @@ sealed interface SearchResult {
  */
 object SearchEngine {
 
-    fun search(query: String, apps: List<AppEntry>, predicted: List<String>): List<SearchResult> {
+    fun search(query: String, apps: List<AppEntry>, predicted: List<String>, contacts: ContactIndex? = null): List<SearchResult> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
         val out = mutableListOf<SearchResult>()
         Calculator.evaluate(q)?.let { out += SearchResult.Calc(q, it) }
-        command(q)?.let { out += it }
+        val parsed = Commands.parse(q)
+        if (parsed is Command.Open) {
+            // "open maps": the app itself goes first.
+            val target = norm(parsed.app)
+            apps.map { it to matchScore(target, norm(it.label)) }.filter { it.second >= 70 }.maxByOrNull { it.second }
+                ?.let { (app, sc) -> out += SearchResult.App(app, 200 + sc) }
+        } else if (parsed != null) out += results(parsed, contacts)
 
         val nq = norm(q)
         val boost = predicted.withIndex().associate { (i, k) -> k to (10 - i).coerceAtLeast(0) }
-        out += apps.mapNotNull { app ->
+        val opened = out.filterIsInstance<SearchResult.App>().map { it.app.key }.toSet()
+        out += apps.filter { it.key !in opened }.mapNotNull { app ->
             val s = matchScore(nq, norm(app.label))
             if (s > 0) SearchResult.App(app, s + (boost[app.key] ?: 0)) else null
         }.sortedByDescending { it.score }.take(12)
@@ -81,38 +93,59 @@ object SearchEngine {
         return d[a.length][b.length]
     }
 
-    private val timerRe = Regex("^timer\\s+(?:(\\d+)\\s*h)?\\s*(?:(\\d+)\\s*m(?:in)?)?\\s*(?:(\\d+)\\s*s(?:ec)?)?$", RegexOption.IGNORE_CASE)
-    private val alarmRe = Regex("^alarm\\s+(\\d{1,2})(?::(\\d{2}))?\\s*(am|pm)?$", RegexOption.IGNORE_CASE)
-
-    private fun command(q: String): SearchResult.Command? {
-        timerRe.matchEntire(q)?.let { m ->
-            val h = m.groupValues[1].toIntOrNull() ?: 0
-            val min = m.groupValues[2].toIntOrNull() ?: 0
-            val s = m.groupValues[3].toIntOrNull() ?: 0
-            val total = h * 3600 + min * 60 + s
-            if (total > 0) {
-                val parts = listOfNotNull(h.takeIf { it > 0 }?.let { "${it}h" }, min.takeIf { it > 0 }?.let { "${it}m" }, s.takeIf { it > 0 }?.let { "${it}s" })
-                return SearchResult.Command(
-                    "Start a ${parts.joinToString(" ")} timer", "Clock",
-                    Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, total).putExtra(AlarmClock.EXTRA_SKIP_UI, true),
-                )
+    /** Commands as results: an intent for another app, or an action Paper runs itself. */
+    fun results(c: Command, contacts: ContactIndex?): List<SearchResult> = when (c) {
+        is Command.Timer -> listOf(SearchResult.Command(
+            c.label?.let { "Remind me: $it" } ?: "Start a ${Commands.describe(c.seconds)} timer",
+            if (c.label != null) "In ${Commands.describe(c.seconds)} \u00b7 Clock" else "Clock",
+            Intent(AlarmClock.ACTION_SET_TIMER).putExtra(AlarmClock.EXTRA_LENGTH, c.seconds).putExtra(AlarmClock.EXTRA_SKIP_UI, true)
+                .apply { c.label?.let { putExtra(AlarmClock.EXTRA_MESSAGE, it) } },
+        ))
+        is Command.Alarm -> {
+            val at = "%d:%02d".format(c.hour, c.minute)
+            listOf(SearchResult.Command(
+                c.label?.let { "Remind me: $it" } ?: "Set an alarm for $at",
+                if (c.label != null) "At $at \u00b7 Clock" else "Clock",
+                Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, c.hour).putExtra(AlarmClock.EXTRA_MINUTES, c.minute)
+                    .apply { c.label?.let { putExtra(AlarmClock.EXTRA_MESSAGE, it) } },
+            ))
+        }
+        is Command.Call -> {
+            val digits = c.who.filter { it.isDigit() || it == '+' }
+            val direct = contacts?.canCall() == true
+            fun dial(number: String) = Intent(if (direct) Intent.ACTION_CALL else Intent.ACTION_DIAL, android.net.Uri.parse("tel:" + android.net.Uri.encode(number)))
+            when {
+                digits.length >= 3 && digits.length >= c.who.count { !it.isWhitespace() } - 2 ->
+                    listOf(SearchResult.Command("Call $digits", "Phone", dial(digits), SearchResult.Kind.Call))
+                contacts?.granted() == true -> contacts.find(c.who, 2).map { p -> SearchResult.Command("Call ${p.name}", p.number, dial(p.number), SearchResult.Kind.Call) }
+                else -> listOf(SearchResult.Command("Call \u201c${c.who}\u201d", "Allow contacts in Paper's permissions to call by name",
+                    Intent(Intent.ACTION_DIAL), SearchResult.Kind.Call))
             }
         }
-        alarmRe.matchEntire(q)?.let { m ->
-            var h = m.groupValues[1].toInt()
-            val min = m.groupValues[2].toIntOrNull() ?: 0
-            when (m.groupValues[3].lowercase()) {
-                "pm" -> if (h < 12) h += 12
-                "am" -> if (h == 12) h = 0
-            }
-            if (h in 0..23 && min in 0..59) {
-                return SearchResult.Command(
-                    "Set an alarm for %d:%02d".format(h, min), "Clock",
-                    Intent(AlarmClock.ACTION_SET_ALARM).putExtra(AlarmClock.EXTRA_HOUR, h).putExtra(AlarmClock.EXTRA_MINUTES, min),
-                )
-            }
+        is Command.Text -> {
+            fun sms(number: String) = Intent(Intent.ACTION_SENDTO, android.net.Uri.parse("smsto:" + android.net.Uri.encode(number)))
+                .apply { c.body?.let { putExtra("sms_body", it) } }
+            if (contacts?.granted() == true) contacts.find(c.who, 2).map { p ->
+                SearchResult.Command("Text ${p.name}", c.body?.let { "\u201c$it\u201d" } ?: p.number, sms(p.number), SearchResult.Kind.Message)
+            } else emptyList()
         }
-        return null
+        is Command.Torch -> listOf(SearchResult.Action(
+            when (c.on) { true -> "Turn the flashlight on"; false -> "Turn the flashlight off"; null -> "Flashlight on or off" },
+            "Flashlight", SearchResult.Kind.Flash,
+        ) { ctx -> Torch.set(ctx, c.on) })
+        is Command.Panel -> {
+            val (title, action) = when (c.what) {
+                "wifi" -> "Wi-Fi" to android.provider.Settings.Panel.ACTION_WIFI
+                "internet", "mobile data" -> "Internet" to android.provider.Settings.Panel.ACTION_INTERNET_CONNECTIVITY
+                "nfc" -> "NFC" to android.provider.Settings.Panel.ACTION_NFC
+                "volume" -> "Volume" to android.provider.Settings.Panel.ACTION_VOLUME
+                else -> "Bluetooth" to Settings.ACTION_BLUETOOTH_SETTINGS
+            }
+            listOf(SearchResult.Command(title, "Quick setting", Intent(action), SearchResult.Kind.Panel))
+        }
+        is Command.Directions -> listOf(SearchResult.Command("Directions to ${c.place}", "Maps",
+            Intent(Intent.ACTION_VIEW, android.net.Uri.parse("geo:0,0?q=" + android.net.Uri.encode(c.place))), SearchResult.Kind.Map))
+        is Command.Open -> emptyList()
     }
 
     private val settingsPages = listOf(
@@ -137,6 +170,26 @@ object SearchEngine {
         "NFC" to Settings.ACTION_NFC_SETTINGS,
         "Settings" to Settings.ACTION_SETTINGS,
     )
+}
+
+/** The camera flash as a torch. Remembers its state from the system's callback, so "flashlight" toggles. */
+object Torch {
+    @Volatile private var on = false
+    @Volatile private var watching = false
+
+    fun set(context: android.content.Context, wanted: Boolean?) {
+        val cm = context.getSystemService(android.hardware.camera2.CameraManager::class.java) ?: return
+        val id = runCatching {
+            cm.cameraIdList.firstOrNull { cm.getCameraCharacteristics(it).get(android.hardware.camera2.CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+        }.getOrNull() ?: return
+        if (!watching) {
+            watching = true
+            cm.registerTorchCallback(object : android.hardware.camera2.CameraManager.TorchCallback() {
+                override fun onTorchModeChanged(cameraId: String, enabled: Boolean) { if (cameraId == id) on = enabled }
+            }, android.os.Handler(android.os.Looper.getMainLooper()))
+        }
+        runCatching { cm.setTorchMode(id, wanted ?: !on) }
+    }
 }
 
 /** A small, safe expression evaluator: + - x / ^ % and parentheses. No variables, no code. */

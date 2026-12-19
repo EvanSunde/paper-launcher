@@ -52,6 +52,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -873,7 +874,7 @@ private fun SearchBar(controller: LauncherController, focus: FocusRequester, app
 
 /** Enter runs the top result: copy a calculation, run a command, or launch the best app. */
 private fun runTopResult(ctx: Context, controller: LauncherController, apps: List<AppEntry>) {
-    val top = SearchEngine.search(controller.query, apps, controller.predictedKeys()).firstOrNull() ?: return
+    val top = SearchEngine.search(controller.query, apps, controller.predictedKeys(), ctx.atmos.contacts).firstOrNull() ?: return
     perform(ctx, controller, top)
 }
 
@@ -885,9 +886,20 @@ private fun perform(ctx: Context, controller: LauncherController, r: SearchResul
             controller.haptics.confirm()
         }
         is SearchResult.Command -> start(ctx, r.intent)
+        is SearchResult.Action -> { r.run(ctx); controller.haptics.confirm() }
+        is SearchResult.Related -> controller.launch(r.app, null)
         is SearchResult.SettingsPage -> start(ctx, r.intent)
         is SearchResult.Web -> start(ctx, r.intent)
     }
+}
+
+private fun kindGlyph(k: SearchResult.Kind): ImageVector = when (k) {
+    SearchResult.Kind.Clock -> Glyphs.Timer
+    SearchResult.Kind.Call -> Glyphs.Call
+    SearchResult.Kind.Message -> Glyphs.Reply
+    SearchResult.Kind.Map -> Glyphs.Navigate
+    SearchResult.Kind.Panel -> Glyphs.Gear
+    SearchResult.Kind.Flash -> Glyphs.Flash
 }
 
 private fun start(ctx: Context, i: Intent) {
@@ -897,7 +909,10 @@ private fun start(ctx: Context, i: Intent) {
 @Composable
 private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
-    val results = remember(controller.query, apps) { SearchEngine.search(controller.query, apps, controller.predictedKeys()) }
+    // Contacts are read once per search session (when allowed), off the main thread.
+    var contactsReady by remember { mutableIntStateOf(0) }
+    LaunchedEffect(Unit) { withContext(Dispatchers.IO) { ctx.atmos.contacts.refresh() }; contactsReady++ }
+    val results = remember(controller.query, apps, contactsReady) { SearchEngine.search(controller.query, apps, controller.predictedKeys(), ctx.atmos.contacts) }
     val appHits = results.filterIsInstance<SearchResult.App>()
     val appGraph = ctx.atmos
     val shortcutHits = remember(controller.query) {
@@ -917,8 +932,13 @@ private fun SearchResults(controller: LauncherController, apps: List<AppEntry>, 
                 ResultCard(Glyphs.Calc, "= ${c.value}", "Tap to copy", big = true) { perform(ctx, controller, c) }
             }
         }
-        results.filterIsInstance<SearchResult.Command>().forEach { c ->
-            item { ResultCard(Glyphs.Timer, c.title, c.subtitle) { perform(ctx, controller, c) } }
+        results.filter { it is SearchResult.Command || it is SearchResult.Action }.forEach { c ->
+            val (icon, title, subtitle) = when (c) {
+                is SearchResult.Command -> Triple(kindGlyph(c.kind), c.title, c.subtitle)
+                is SearchResult.Action -> Triple(kindGlyph(c.kind), c.title, c.subtitle)
+                else -> return@forEach
+            }
+            item { ResultCard(icon, title, subtitle) { perform(ctx, controller, c) } }
         }
         if (appHits.isNotEmpty()) {
             item(key = "matches-label") {
