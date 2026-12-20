@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 88 88" width="88" height="88">
+  <title>Paper Launcher</title>
+  <defs>
+    <linearGradient id="sky" x2="0" y2="1">
+      <stop stop-color="#3b4a6b"/>
+      <stop offset="1" stop-color="#14171f"/>
+    </linearGradient>
+  </defs>
+  <rect width="88" height="88" rx="23" fill="url(#sky)"/>
+  <g transform="translate(-10 -14)" fill="none" stroke="white" stroke-linecap="round" stroke-width="3.5">
+    <path d="M36 62a18 18 0 0 1 36 0M30 70h48"/>
+    <path d="M40 78h28" stroke-width="3" stroke-opacity=".7"/>
+  </g>
+</svg>
