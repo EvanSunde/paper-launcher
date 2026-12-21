@@ -278,6 +278,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Wallpaper playlists", Page.Wallpaper, "Playlists", "folder album local photos slideshow rotation images"),
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Paper wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("At a glance", Page.Home, "At a glance", "glance relevance situation meeting timer navigation delivery missed call reply suggestions actions shortcuts private hide details sensitive"),
+        SettingMatch("Icon auto contrast", Page.Look, "Icons", "automatic contrast brightness flicker scrolling symbols dock drawer"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous duotone two tone glowing"),
         SettingMatch("Favourite wallpapers", Page.Wallpaper, "Favourites", "favorite favourite heart liked wallpapers only favourites never shown hidden banned not interested"),
         SettingMatch("Find wallpapers", Page.Wallpaper, "Find wallpapers", "search describe similar like this wallpaper understanding clip"),
@@ -851,7 +852,7 @@ class SettingsActivity : ComponentActivity() {
         val drawer = s.drawerIconBaseStyle ?: (if (s.drawerIconGlass) IconBaseStyle.Lens else IconBaseStyle.None)
         fun look(base: IconBaseStyle, ink: IconInkStyle, strength: Float, backing: Boolean) = IconLook(
             draft.iconStyle, base, ink, draft.glowSource, draft.glowIntensity, draft.glowDiffusion, draft.iconSymbolScale, strength,
-            draft.lensRefraction, draft.lensFrost, draft.lensRim, draft.lensTint, backing, size = 46.dp)
+            draft.lensRefraction, draft.lensFrost, draft.lensRim, draft.lensTint, backing, size = 46.dp, autoContrast = draft.iconAutoContrast)
         SettingsSection(null) {
             IconPreview(listOf(
                 "Dock" to look(dock, draft.dockIconInk, draft.dockIconGlassStrength, false),
@@ -867,6 +868,10 @@ class SettingsActivity : ComponentActivity() {
         }
         SettingsSection("Icons") {
             SegmentedRow("Icon style", IconStyle.entries, s.iconStyle, { it.name }) { v -> store.update { it.copy(iconStyle = v) } }
+            ToggleRow("Icon auto contrast", s.iconAutoContrast,
+                supporting = "Adjusts Auto and Wallpaper symbols to the light behind each icon. Turn off for a steady color everywhere.") { v ->
+                store.update { it.copy(iconAutoContrast = v) }
+            }
             SegmentedRow("Glow", GlowSource.entries, s.glowSource, { if (it == GlowSource.App) "App color" else it.name }) { v -> store.update { it.copy(glowSource = v) } }
             Reveal(s.glowSource != GlowSource.Off) {
                 RowDivider()
@@ -967,7 +972,7 @@ class SettingsActivity : ComponentActivity() {
                 lensRefraction = from.lensRefraction, lensFrost = from.lensFrost, lensRim = from.lensRim, lensTint = from.lensTint,
                 iconSymbolScale = from.iconSymbolScale, glowDiffusion = from.glowDiffusion) })) {
             IconPreview(listOf(null to IconLook(draft.iconStyle, IconBaseStyle.Lens, IconInkStyle.Auto, draft.glowSource, draft.glowIntensity,
-                draft.glowDiffusion, draft.iconSymbolScale, 1f, draft.lensRefraction, draft.lensFrost, draft.lensRim, draft.lensTint, false, 54.dp)),
+                draft.glowDiffusion, draft.iconSymbolScale, 1f, draft.lensRefraction, draft.lensFrost, draft.lensRim, draft.lensTint, false, 54.dp, autoContrast = draft.iconAutoContrast)),
                 "Preview of Lens icons")
             SliderRow("Symbol size", s.iconSymbolScale, 0.6f..1.4f, ::pct, onLive = { v -> draft = draft.copy(iconSymbolScale = v) }) { v ->
                 store.update { it.copy(iconSymbolScale = v) }
@@ -1118,7 +1123,7 @@ class SettingsActivity : ComponentActivity() {
             val base = s.dockIconBaseStyle ?: (if (s.dockIconGlass && s.iconStyle == IconStyle.Line) IconBaseStyle.Frosted else IconBaseStyle.None)
             DockPreview(iconDp, s.dockAppLimit, s.dockAlignment == DockAlignment.Right, s.dockBackground,
                 IconLook(s.iconStyle, base, s.dockIconInk, s.glowSource, s.glowIntensity, s.glowDiffusion, s.iconSymbolScale, s.dockIconGlassStrength,
-                    s.lensRefraction, s.lensFrost, s.lensRim, s.lensTint))
+                    s.lensRefraction, s.lensFrost, s.lensRim, s.lensTint, autoContrast = s.iconAutoContrast))
             SegmentedRow("Position", DockAlignment.entries, s.dockAlignment, { if (it == DockAlignment.Right) "Right side" else "Centered" }) { v ->
                 store.update { it.copy(dockAlignment = v) }
             }
@@ -1186,7 +1191,7 @@ class SettingsActivity : ComponentActivity() {
             DrawerPreview(tint, draft.drawerTintStrength, draft.drawerFrost, draft.drawerIconDp.toFloat(), draft.drawerSpacing.tilePadding,
                 draft.drawerLabels && !draft.drawerList,
                 IconLook(s.iconStyle, drawerBase, s.drawerIconInk, s.glowSource, s.glowIntensity, s.glowDiffusion, s.iconSymbolScale, s.drawerIconGlassStrength,
-                    s.lensRefraction, s.lensFrost, s.lensRim, s.lensTint, s.drawerLensDarkBacking))
+                    s.lensRefraction, s.lensFrost, s.lensRim, s.lensTint, s.drawerLensDarkBacking, autoContrast = s.iconAutoContrast))
             ToggleRow("Frosted wallpaper backdrop", s.drawerFrost,
                 supporting = "Uses the Paper wallpaper. Other wallpapers give their colors, but Android may not share their pixels.") { v ->
                 store.update { it.copy(drawerFrost = v) }

@@ -34,6 +34,11 @@ class WallpaperMap(
      */
     val lightSide: Float? = null,
 ) {
+    internal val iconField by lazy {
+        app.atmos.core.color.IconField(SceneMaps.C, SceneMaps.R,
+            FloatArray(maps.luma.size) { sqrt(maps.luma[it]) }, maps.busy, maps.sat, maps.hue)
+    }
+
     /** What a patch of the wallpaper is like. Luma is linear (as contrast is measured); chroma and hue OkLCh. */
     @Immutable
     data class Region(
