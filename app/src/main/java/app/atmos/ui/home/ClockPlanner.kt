@@ -8,6 +8,7 @@ import app.atmos.data.ClockMode
 import app.atmos.data.ClockTweak
 import app.atmos.ui.clock.ClockFace
 import app.atmos.ui.clock.ClockStyle
+import app.atmos.core.color.AdaptiveInk
 import app.atmos.ui.clock.DigitAtlas
 import app.atmos.ui.clock.SceneRead
 import app.atmos.wallpaper.SceneProfile
@@ -132,7 +133,13 @@ data class SplitPlan(val hours: PartAt, val minutes: PartAt)
 
 /** Light or dark ink, decided from the actual pixels behind the text, and how much halo it needs. */
 @Immutable
-data class InkPlan(val light: Boolean, val halo: Float, val tintHue: Float? = null, val tintChroma: Float = 0f)
+data class InkPlan(
+    val light: Boolean, val halo: Float, val tintHue: Float? = null, val tintChroma: Float = 0f,
+    /** OkLab lightness of the ink, chosen continuously for what is behind it (null: the classic white or ink). */
+    val lightness: Float? = null,
+    /** 0..1: how clearly this polarity won. Near 0, a previous choice may be kept instead of flipping. */
+    val margin: Float = 1f,
+)
 
 /**
  * Plans the clock for one wallpaper, from its pixels: which face suits it, where the clock reads best
@@ -345,6 +352,11 @@ object ClockPlanner {
         var lightWorst = 0f
         var darkWorst = 0f
         var sumBusy = 0f
+        // Every visible sample of every numeral: the ground the ink is chosen for, continuously.
+        // Bound the scratch space per pose. Thousands of glyph samples share the same map cells.
+        val hist = IntArray(256)
+        var sumLuma = 0f
+        var grounds = 0
         var sumHidden = 0f
         var seen = 0
         for (row in 0 until rows) for (col in 0 until cols) {
@@ -368,6 +380,11 @@ object ClockPlanner {
                     light += (1f - (0.93f / (l + 0.05f)) / 4.5f).coerceIn(0f, 1f) * weight
                     dark += (1f - ((l + 0.05f) / 0.075f) / 4.5f).coerceIn(0f, 1f) * weight
                     visible += weight
+                    if (weight > 0.5f) {
+                        hist[(l * 255f + 0.5f).toInt().coerceIn(0, 255)]++
+                        grounds++
+                        sumLuma += l
+                    }
                     sumBusy += inp.maps.busy[at] * weight
                     count++
                 }
@@ -387,8 +404,21 @@ object ClockPlanner {
         if (behind && hidden < 0.018f) return null // Do not spend a subject pass if no ink goes behind it.
         val contrastCost = min(lightWorst, darkWorst)
         val reward = if (behind) 0.11f + min(hidden, 0.18f) * 0.48f else 0f
-        return GlyphRead(contrastCost * 0.72f + sumBusy / seen * 0.22f - reward,
-            InkPlan(lightWorst <= darkWorst, (contrastCost * 1.25f).coerceIn(0f, 1f)), contrastCost)
+        val light = lightWorst <= darkWorst
+        fun percentile(q: Float): Float {
+            var k = (grounds * q).toInt()
+            for (i in hist.indices) {
+                k -= hist[i]
+                if (k < 0) return i / 255f
+            }
+            return 0.5f
+        }
+        val mean = if (grounds == 0) 0.5f else sumLuma / grounds
+        val ground = AdaptiveInk.Ground(min(mean, percentile(0.12f)), mean, max(mean, percentile(0.88f)), busy = sumBusy / seen)
+        val adaptive = AdaptiveInk.choose(ground, 0f, 0f, force = light)
+        val ink = InkPlan(light, max((contrastCost * 1.25f).coerceIn(0f, 1f), adaptive.halo * 0.85f),
+            lightness = adaptive.lightness, margin = (abs(lightWorst - darkWorst) * 3f).coerceIn(0f, 1f))
+        return GlyphRead(contrastCost * 0.72f + sumBusy / seen * 0.22f - reward, ink, contrastCost)
     }
 
     /** Prefer one consistent depth plane behind the time, a little farther away. Never overrides legibility. */
@@ -457,13 +487,19 @@ object ClockPlanner {
                     // At the same time, let a cluttered shore win on legibility when it has to.
                     val crossing = (waterline * H - y) / h.coerceAtLeast(1f)
                     cost += (abs(crossing - 0.27f) * 0.78f).coerceAtMost(0.88f)
+                } else if (inp.style?.zoneY != null) {
+                    // A composed layout asks for its own band of the screen (its centre, not its top).
+                    val centre = (y + h / 2f) / H
+                    cost += abs(centre - inp.style.zoneY) * 0.55f
                 } else {
                     val target = if (face == ClockFace.Water) 0.53f - 0.28f * h / H else 0.1f
                     cost += abs(y / H - target) * (if (inp.mode == ClockMode.Expressive) 0.18f else 0.3f)
                 }
             }
             val bias = if (W - 2 * margin - w < 1f) 0.5f else ((x - margin) / (W - 2 * margin - w)).coerceIn(0f, 1f)
-            if (fixedX == null) cost += when { bias < 0.02f -> 0f; abs(bias - 0.5f) < 0.02f -> 0.015f; bias > 0.98f -> 0.03f; else -> 0.05f }
+            val zoneX = inp.style?.zoneX
+            if (fixedX == null && zoneX != null) cost += abs(bias - zoneX) * 0.22f
+            else if (fixedX == null) cost += when { bias < 0.02f -> 0f; abs(bias - 0.5f) < 0.02f -> 0.015f; bias > 0.98f -> 0.03f; else -> 0.05f }
             if (fixedX == null) inp.positionPrior?.x?.let { cost += abs(bias - it) * 0.035f }
             if (fixedY == null) inp.positionPrior?.y?.let { cost += abs(y / H - it) * 0.055f }
             if (fixedY == null) inp.ergonomics?.let { e ->
@@ -516,9 +552,11 @@ object ClockPlanner {
 
         // Split composition uses independent occlusion and ink for each half.
         val splitFace = face.supportsSplit
-        val split = if (splitFace && (inp.tweak.split == true || (hasSubject && inp.mode != ClockMode.Subtle)) && fixedX == null && fixedY == null &&
-            inp.tweak.split != false && (inp.splitAuto || inp.tweak.split == true))
-            planSplit(inp, face, glyphs, geometry, canDepth, best?.second ?: b.cost, force = inp.tweak.split == true)
+        // A composed layout decides whether it parts around the subject; the user's choice still wins.
+        val styleSplit = inp.style?.split.takeIf { inp.tweak.split == null }
+        val split = if (splitFace && styleSplit != false && (inp.tweak.split == true || styleSplit == true || (hasSubject && inp.mode != ClockMode.Subtle)) &&
+            fixedX == null && fixedY == null && inp.tweak.split != false && (inp.splitAuto || inp.tweak.split == true))
+            planSplit(inp, face, glyphs, geometry, canDepth, best?.second ?: b.cost, force = inp.tweak.split == true || styleSplit == true)
         else null
         val wholeContrast = readOf[b]?.contrast ?: 1f
         val ink = localInk(inp, best?.third ?: inkFor(inp, b.x, b.y, w, h, b.depth), b.x, b.y, w, h, b.depth)
@@ -652,7 +690,18 @@ object ClockPlanner {
 
     private fun inkFor(inp: Input, x: Float, y: Float, w: Float, h: Float, depth: Boolean): InkPlan {
         val st = stats(inp, x, y, w, h, ignoreSubject = !depth)
-        return InkPlan(st.bestLight, ((3.6f - st.bestContrast) / 2.4f).coerceIn(0f, 1f))
+        val g = groundOf(inp.maps, x / inp.screenW, y / inp.screenH, (x + w) / inp.screenW, (y + h) / inp.screenH)
+        val a = AdaptiveInk.choose(g, 0f, 0f, force = st.bestLight)
+        return InkPlan(st.bestLight, max(((3.6f - st.bestContrast) / 2.4f).coerceIn(0f, 1f), a.halo * 0.85f), lightness = a.lightness, margin = a.margin)
+    }
+
+    /** The planner maps' cells inside a screen rectangle (fractions) as an ink ground. */
+    internal fun groundOf(maps: SceneMaps, l: Float, t: Float, r: Float, b: Float): AdaptiveInk.Ground {
+        val c0 = (l.coerceIn(0f, 1f) * C).toInt().coerceIn(0, C - 1); val c1 = (r.coerceIn(0f, 1f) * C).toInt().coerceIn(c0, C - 1)
+        val r0 = (t.coerceIn(0f, 1f) * R).toInt().coerceIn(0, R - 1); val r1 = (b.coerceIn(0f, 1f) * R).toInt().coerceIn(r0, R - 1)
+        val v = FloatArray((c1 - c0 + 1) * (r1 - r0 + 1)); var n = 0; var busy = 0f
+        for (yy in r0..r1) for (xx in c0..c1) { val k = yy * C + xx; v[n++] = maps.luma[k]; busy += maps.busy[k] }
+        return AdaptiveInk.ground(v, n, busy = busy / n.coerceAtLeast(1))
     }
 
     fun glanceInk(maps: SceneMaps, yTop: Float, align: Float): InkPlan {
@@ -660,10 +709,7 @@ object ClockPlanner {
         val c0 = when { align < 0.3f -> 1; align > 0.7f -> C / 3; else -> C / 6 }; val c1 = when { align < 0.3f -> C * 2 / 3; align > 0.7f -> C - 2; else -> C * 5 / 6 }
         val l = ArrayList<Float>(); var busy = 0f
         for (r in r0..r1) for (c in c0..c1) { l += maps.luma[r * C + c]; busy += maps.busy[r * C + c] }
-        l.sort()
-        val cLight = 1.05f / (l[(l.size * 0.85f).toInt().coerceAtMost(l.size - 1)] + 0.05f)
-        val cDark = (l[(l.size * 0.15f).toInt()] + 0.05f) / 0.075f
-        val best = max(cLight, cDark)
-        return InkPlan(cLight >= cDark, (((4.5f - best) / 3f) + busy / l.size).coerceIn(0f, 1f))
+        val a = AdaptiveInk.choose(AdaptiveInk.ground(l.toFloatArray(), busy = busy / l.size), 0f, 0f)
+        return InkPlan(a.light, a.halo, lightness = a.lightness, margin = a.margin)
     }
 }

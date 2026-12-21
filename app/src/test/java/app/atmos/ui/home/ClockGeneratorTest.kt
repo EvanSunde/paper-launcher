@@ -90,8 +90,8 @@ class ClockGeneratorTest {
         for (i in list.indices) for (j in i + 1 until list.size) {
             assertTrue("${list[i].style} vs ${list[j].style}", ClockGenerator.distinct(list[i], list[j]))
         }
-        // Best first.
-        assertTrue(list.zipWithNext().all { (a, b) -> a.score <= b.score + 1e-4f })
+        // The best design comes first; the rest are a plan of visibly different ones.
+        assertTrue(list.drop(1).all { list.first().score <= it.score + 1e-4f })
         bitmap.recycle()
     }
 
@@ -109,13 +109,14 @@ class ClockGeneratorTest {
         val traits = ClockGenerator.traits(inp)
         val moods = ClockGenerator.tendencies(traits, ClockFace.Poster)
         assertEquals(ClockMood.Mountain, moods.maxByOrNull { it.value }?.key)
-        val a = ClockGenerator.sample(42, traits, moods, ClockMode.Balanced, ClockFace.Poster, null)
-        assertEquals(a, ClockGenerator.sample(42, traits, moods, ClockMode.Balanced, ClockFace.Poster, null))
-        // Materials that need something the photo lacks never appear.
-        repeat(40) { seed ->
-            val s = ClockGenerator.sample(seed, traits, moods, ClockMode.Balanced, ClockFace.Poster, null)
-            assertTrue(s.material != ClockFace.Water && s.material != ClockFace.Lane && s.material != ClockFace.Board)
-        }
+        val intent = DesignIntent.of(traits, null, ClockMode.Balanced, ClockFace.Poster)
+        // A mountain asks for heavy, large type.
+        assertTrue("weight ${intent.weight}", intent.weight > 0.3f)
+        val a = ClockGenerator.sample(42, traits, intent, ClockMode.Balanced, ClockFace.Poster, null, ClockComposeLayout.Crown, ClockFace.Poster)
+        assertEquals(a, ClockGenerator.sample(42, traits, intent, ClockMode.Balanced, ClockFace.Poster, null, ClockComposeLayout.Crown, ClockFace.Poster))
+        // Materials that need something the photo lacks are never offered.
+        assertTrue(!ClockGenerator.allowed(ClockFace.Lane, traits, ClockFace.Poster, intent))
+        assertTrue(!ClockGenerator.allowed(ClockFace.Board, traits, ClockFace.Poster, intent))
         bitmap.recycle()
     }
 
@@ -152,4 +153,5 @@ class ClockGeneratorTest {
         val copy = ClockCorrections(context).apply { import(store.export()) }
         assertNotNull(ClockComposition.fromJson(copy.lockFor(profile)))
     }
+
 }

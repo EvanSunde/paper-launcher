@@ -99,7 +99,7 @@ internal fun WallpaperFinder() {
 }
 
 @Composable
-private fun Thumbs(ids: List<String>, onPick: (String) -> Unit) {
+internal fun Thumbs(ids: List<String>, onPick: (String) -> Unit) {
     val wall = (LocalContext.current.applicationContext as AtmosApp).wallpapers
     LazyRow(contentPadding = PaddingValues(horizontal = RowPadding, vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
         items(ids, key = { it }) { id ->

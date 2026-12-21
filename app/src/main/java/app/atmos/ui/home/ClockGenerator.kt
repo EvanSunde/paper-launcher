@@ -55,11 +55,10 @@ object ClockGenerator {
     @Immutable
     data class Generated(val style: ClockStyle, val placement: ClockPlacement, val score: Float)
 
-    private const val SLACK = 0.30f
     /** At least this many styles are judged; more while the time budget lasts, up to [MAX_CANDIDATES]. */
-    const val CANDIDATES = 12
-    const val MAX_CANDIDATES = 64
-    private const val BUDGET_MS = 300L
+    const val CANDIDATES = 24
+    const val MAX_CANDIDATES = 48
+    private const val BUDGET_MS = 320L
 
     // ------------------------------------------------------------------------------------ reading
 
@@ -146,159 +145,218 @@ object ClockGenerator {
 
     // ------------------------------------------------------------------------------------ sampling
 
-    private class Recipe(
-        val weight: IntRange, val width: ClosedFloatingPointRange<Float>, val figure: IntRange,
-        val tracking: ClosedFloatingPointRange<Float>, val size: ClosedFloatingPointRange<Float>, val stacked: Float,
-        val materials: List<Pair<ClockFace, Float>>, val depth: Boolean?, val opacity: ClosedFloatingPointRange<Float>,
-        val gradient: ClosedFloatingPointRange<Float>, val outline: ClosedFloatingPointRange<Float>, val followLines: Float,
-        val layered: Boolean = false,
-    )
-
-    private fun recipe(mood: ClockMood): Recipe = when (mood) {
-        // Oversized, heavy numerals that can stand partly behind the ridge.
-        ClockMood.Mountain -> Recipe(720..960, 96f..140f, 700..788, -0.03f..0f, 1.08f..1.32f, 0.55f,
-            listOf(ClockFace.Poster to 3f, ClockFace.Monolith to 2f, ClockFace.Glass to 0.6f), true, 0.92f..1f, 0.4f..0.8f, 0.012f..0.03f, 0.3f, layered = true)
-        // Thin type that can pass behind the head.
-        ClockMood.Portrait -> Recipe(120..340, 80f..112f, 720..788, 0f..0.03f, 1.0f..1.25f, 0.5f,
-            listOf(ClockFace.Poster to 2f, ClockFace.Outline to 2f, ClockFace.Glass to 1f), true, 0.85f..1f, 0.3f..0.7f, 0.012f..0.03f, 0f)
-        // Upright, medium type sheared along the building's receding lines.
-        ClockMood.Architecture -> Recipe(480..720, 78f..108f, 700..788, -0.01f..0.02f, 0.9f..1.15f, 0.25f,
-            listOf(ClockFace.Poster to 2f, ClockFace.Outline to 1f, ClockFace.Lane to 1.5f, ClockFace.Monolith to 1f), null, 0.95f..1f, 0.3f..0.6f, 0.014f..0.03f, 1f)
-        // Translucent, refractive digits.
-        ClockMood.Ocean -> Recipe(560..820, 90f..125f, 700..760, 0f..0.02f, 0.95f..1.2f, 0.3f,
-            listOf(ClockFace.Water to 3f, ClockFace.Glass to 2f), false, 0.8f..0.95f, 0.2f..0.5f, 0.012f..0.025f, 0f)
-        // Tall, condensed figures between depth layers.
-        ClockMood.Forest -> Recipe(480..760, 28f..62f, 740..788, -0.02f..0.01f, 1.05f..1.35f, 0.6f,
-            listOf(ClockFace.Poster to 2f, ClockFace.Glass to 1f, ClockFace.Monolith to 0.6f), true, 0.9f..1f, 0.3f..0.7f, 0.012f..0.03f, 0.2f, layered = true)
-        // Clean geometric type that matches the composition.
-        ClockMood.Minimal -> Recipe(300..520, 100f..125f, 680..740, 0.02f..0.07f, 0.85f..1.05f, 0.2f,
-            listOf(ClockFace.Poster to 2f, ClockFace.Outline to 1.5f), false, 0.95f..1f, 0f..0.3f, 0.01f..0.02f, 0f)
-        // Restrained luminous outlines tinted by the city's own light.
-        ClockMood.Night -> Recipe(180..380, 92f..120f, 700..760, 0.02f..0.06f, 0.85f..1.05f, 0.2f,
-            listOf(ClockFace.Outline to 2f, ClockFace.Neon to 2f), null, 0.85f..0.95f, 0.5f..0.9f, 0.016f..0.035f, 0f)
-        ClockMood.Open -> Recipe(380..900, 70f..130f, 680..788, -0.015f..0.04f, 0.9f..1.2f, 0.35f,
-            listOf(ClockFace.Poster to 2f, ClockFace.Glass to 1.2f, ClockFace.Outline to 0.8f, ClockFace.Cloud to 1.5f, ClockFace.Window to 1f), null,
-            0.92f..1f, 0.3f..0.7f, 0.012f..0.03f, 0.3f)
-    }
-
-    /** Materials with special needs appear only when the photo has what they need. */
-    private fun allowed(face: ClockFace, t: SceneTraits, autoFace: ClockFace): Boolean = when (face) {
-        ClockFace.Water -> autoFace == ClockFace.Water
+    /** Materials with special needs appear when the photo has what they need (or is understood to). */
+    internal fun allowed(face: ClockFace, t: SceneTraits, autoFace: ClockFace, intent: DesignIntent? = null): Boolean = when (face) {
+        ClockFace.Water -> autoFace == ClockFace.Water || (intent?.materials?.get(ClockFace.Water) ?: 0f) > 0.6f ||
+            (t.horizon != null && t.horizon in 0.25f..0.7f && t.skyCalm > 0.3f)
         ClockFace.Lane -> autoFace == ClockFace.Lane
         ClockFace.Board -> autoFace == ClockFace.Board
-        ClockFace.Cloud -> autoFace == ClockFace.Cloud || t.skyCalm > 0.6f && t.subject < 0.15f
-        ClockFace.Window -> autoFace == ClockFace.Window || t.texture > 0.2f && t.colorfulness > 0.05f
-        ClockFace.Neon -> autoFace == ClockFace.Neon || t.brightness < 0.1f
+        ClockFace.Cloud -> autoFace == ClockFace.Cloud || (t.skyCalm > 0.45f && t.subject < 0.25f) || (intent?.materials?.get(ClockFace.Cloud) ?: 0f) > 0.5f
+        ClockFace.Window -> autoFace == ClockFace.Window || t.texture > 0.16f && t.colorfulness > 0.04f || (intent?.materials?.get(ClockFace.Window) ?: 0f) > 0.5f
+        ClockFace.Neon -> autoFace == ClockFace.Neon || t.brightness < 0.16f || (intent?.glow ?: 0f) > 0.55f && t.brightness < 0.3f
         else -> true
     }
 
-    private fun Random.inRange(r: ClosedFloatingPointRange<Float>) = r.start + nextFloat() * (r.endInclusive - r.start)
-    private fun Random.inRange(r: IntRange) = r.first + nextInt(r.last - r.first + 1)
-    private fun <T> Random.weighted(items: List<Pair<T, Float>>): T {
-        val total = items.sumOf { it.second.toDouble() }.toFloat()
-        var x = nextFloat() * total
-        for ((v, w) in items) { x -= w; if (x <= 0f) return v }
-        return items.last().first
+    private fun Random.gauss(): Float {
+        // Sum of uniforms: bell-shaped, bounded, cheap.
+        return (nextFloat() + nextFloat() + nextFloat() + nextFloat() - 2f) * 0.866f
     }
 
-    /** One style from [seed]. Pure: the same inputs and seed always give the same style. */
-    fun sample(seed: Int, t: SceneTraits, moods: Map<ClockMood, Float>, mode: ClockMode, autoFace: ClockFace, fixed: ClockFace?): ClockStyle {
-        val rnd = Random(seed)
-        val mood = rnd.weighted(moods.entries.map { it.key to it.value.coerceAtLeast(0.02f) })
-        val r = recipe(mood)
-        val material = fixed ?: run {
-            val options = (r.materials + (autoFace to 1.2f)).filter { allowed(it.first, t, autoFace) }
-            if (options.isEmpty()) autoFace else rnd.weighted(options)
+    /**
+     * Weighted, evenly spread choices: over [n] picks each option appears in proportion to its weight,
+     * interleaved, instead of whatever a run of dice gives (which let one material take 70% of the pool).
+     */
+    internal fun <T> spread(weights: Map<T, Float>, n: Int, rnd: Random): List<T> {
+        val opts = weights.entries.filter { it.value > 0.01f }.sortedBy { it.key.toString() }
+        if (opts.isEmpty()) return emptyList()
+        val total = opts.sumOf { it.value.toDouble() }.toFloat()
+        val acc = FloatArray(opts.size) { rnd.nextFloat() * opts[it].value }
+        return List(n) {
+            for (k in opts.indices) acc[k] += opts[k].value
+            val pick = acc.indices.maxBy { acc[it] }
+            acc[pick] -= total
+            opts[pick].key
         }
-        val stackedOdds = when (mode) { ClockMode.Subtle -> r.stacked * 0.3f; ClockMode.Balanced -> r.stacked; ClockMode.Expressive -> r.stacked + 0.3f }
-        val stacked = material != ClockFace.Lane && rnd.nextFloat() < stackedOdds
+    }
+
+    /** Which side of the screen is free: away from the subject, else away from the picture's weight. */
+    private fun freeSide(t: SceneTraits, rnd: Random): Float = when {
+        t.subjectCenterX >= 0f && abs(t.subjectCenterX - 0.5f) > 0.1f -> if (t.subjectCenterX > 0.5f) 0f else 1f
+        abs(t.balanceX) > 0.15f -> if (t.balanceX > 0f) 0f else 1f
+        else -> if (rnd.nextBoolean()) 0f else 1f
+    }
+
+    /**
+     * One style from [seed] for a [layout] and [material], sampled around the brief in [intent]. Pure: the
+     * same inputs always give the same style. [reach] widens the spread (later Regenerate rounds).
+     */
+    fun sample(
+        seed: Int, t: SceneTraits, intent: DesignIntent, mode: ClockMode, autoFace: ClockFace, fixed: ClockFace?,
+        layout: ClockComposeLayout, material: ClockFace?, mood: String = "", reach: Float = 1f,
+    ): ClockStyle {
+        val rnd = Random(seed)
+        val mat = fixed ?: material ?: autoFace
+        val adv = (intent.adventure * reach).coerceIn(0f, 1.4f)
+        val arrangement = when {
+            mat == ClockFace.Lane -> ClockArrangement.Line
+            layout.arrangement != null && rnd.nextFloat() > 0.12f * adv -> layout.arrangement
+            else -> if (rnd.nextFloat() < when (mode) { ClockMode.Subtle -> 0.15f; ClockMode.Balanced -> 0.35f; ClockMode.Expressive -> 0.55f })
+                ClockArrangement.Stacked else ClockArrangement.Line
+        }
+        val stacked = arrangement == ClockArrangement.Stacked
+        var weight = 560f + 300f * intent.weight + rnd.gauss() * (110f + 150f * adv)
+        if (mat == ClockFace.Outline || mat == ClockFace.Neon) weight = min(weight, 520f)
+        if (mat == ClockFace.Monolith) weight = max(weight, 620f)
+        val width = (100f + 34f * intent.width + (if (layout == ClockComposeLayout.Column) -24f else if (layout == ClockComposeLayout.Crown) 8f else 0f) +
+            rnd.gauss() * (10f + 16f * adv)).coerceIn(28f, 148f)
+        val tracking = (0.012f + 0.026f * intent.tracking + rnd.gauss() * 0.012f * (0.6f + adv) - (if (stacked) 0.01f else 0f)).coerceIn(-0.035f, 0.075f)
+        val scaleFrom = layout.scale.start + (layout.scale.endInclusive - layout.scale.start) * rnd.nextFloat()
+        val size = (scaleFrom * (1f + 0.14f * intent.scale) * (if (mode == ClockMode.Subtle) 0.9f else 1f)).coerceIn(0.7f, 1.5f)
         // Perspective: shear along the receding lines, roll with a tilted horizon; both capped so the time reads.
-        val skew = (t.lines.lean * 0.14f * r.followLines * t.lines.strength.coerceAtLeast(0.3f) + (rnd.nextFloat() - 0.5f) * 0.02f)
-            .coerceIn(-ClockStyle.MAX_SKEW, ClockStyle.MAX_SKEW)
+        val follow = (0.3f + 0.7f * t.lines.strength).coerceIn(0f, 1f)
+        val skew = (t.lines.lean * 0.14f * follow + rnd.gauss() * 0.012f * adv).coerceIn(-ClockStyle.MAX_SKEW, ClockStyle.MAX_SKEW)
         val tiltLines = if (t.lines.strength > 0.3f && abs(t.lines.angle) < 0.14f) Math.toDegrees(t.lines.angle.toDouble()).toFloat() else 0f
         val horizonRoll = Math.toDegrees(t.roll.toDouble()).toFloat().takeIf { abs(it) in 0.8f..9f } ?: tiltLines
-        val rotation = (horizonRoll * 0.6f * (0.4f + r.followLines)).coerceIn(-ClockStyle.MAX_ROTATION, ClockStyle.MAX_ROTATION)
-        // The shadow falls away from the photo's light.
+        val rotation = (horizonRoll * 0.6f * (0.5f + 0.5f * follow)).coerceIn(-ClockStyle.MAX_ROTATION, ClockStyle.MAX_ROTATION)
+        // The shadow falls away from the photo's light, softer for soft pictures.
         val shadowAngle = atan2(-t.lightY, -t.lightX).takeIf { t.lightConfidence > 0.25f } ?: atan2(1f, -t.lightX * 0.8f)
-        val weight = rnd.inRange(r.weight).let { if (material == ClockFace.Outline || material == ClockFace.Neon) min(it, 520) else it }
-        val layered = r.layered && t.hasDepth && stacked.not() && rnd.nextFloat() < 0.5f
+        val see = mat == ClockFace.Glass || mat == ClockFace.Water || mat == ClockFace.Cloud
+        val opacity = if (see) 1f else (1f - 0.22f * intent.translucency - rnd.nextFloat() * 0.07f * adv).coerceIn(0.72f, 1f)
+        val gradient = (0.28f + 0.32f * intent.softness + 0.22f * max(intent.warmth, 0f) + 0.15f * intent.glow + rnd.gauss() * 0.13f).coerceIn(0f, 1f)
+        val outline = (0.011f + 0.02f * (1f - intent.softness) + 0.012f * intent.glow + rnd.nextFloat() * 0.008f).coerceIn(0.008f, 0.05f)
+        val shadow = (0.22f + 0.38f * (1f - intent.softness) * (1f - 0.5f * intent.glow) + rnd.nextFloat() * 0.18f).coerceIn(0.1f, 0.8f)
+        val depth = when (layout) { ClockComposeLayout.Around -> true; ClockComposeLayout.Low, ClockComposeLayout.Corner -> false; else -> null }
+        val layered = layout == ClockComposeLayout.Around && t.hasDepth && !stacked && rnd.nextFloat() < 0.55f
+        val zoneX = when {
+            layout.sided -> freeSide(t, rnd)
+            layout == ClockComposeLayout.Around -> null
+            layout == ClockComposeLayout.Low || layout == ClockComposeLayout.Crown -> if (rnd.nextFloat() < 0.35f * adv) freeSide(t, rnd) else 0.5f
+            else -> 0.5f
+        }
+        val zoneY = layout.zoneY?.let { (it + rnd.gauss() * 0.03f).coerceIn(0.06f, 0.66f) }
         return ClockStyle(
-            seed = seed, material = material,
-            weight = (weight / 20) * 20,
-            width = ((rnd.inRange(r.width)) / 4f).toInt() * 4f,
-            figureHeight = (rnd.inRange(r.figure) / 20) * 20,
+            seed = seed, material = mat,
+            weight = ((weight.toInt().coerceIn(100, 1000)) / 20) * 20,
+            width = (width / 4f).toInt() * 4f,
+            figureHeight = ((if (stacked || layout == ClockComposeLayout.Column) 740 + rnd.nextInt(49) else 690 + rnd.nextInt(99)) / 20) * 20,
             grade = if (t.brightness < 0.1f) -40 else 0,
-            tracking = (rnd.inRange(r.tracking) * 200f).toInt() / 200f,
-            size = rnd.inRange(r.size) * (if (mode == ClockMode.Subtle) 0.9f else 1f),
-            arrangement = if (stacked) ClockArrangement.Stacked else ClockArrangement.Line,
-            skew = skew, rotation = rotation,
-            // Warm photos carry more of their own colour into the type; cool ones stay cleaner.
-            gradient = (rnd.inRange(r.gradient) + t.warmth * 0.12f).coerceIn(0f, 1f), opacity = rnd.inRange(r.opacity),
-            shadowAngle = shadowAngle, shadow = 0.35f + rnd.nextFloat() * 0.35f,
-            outline = rnd.inRange(r.outline),
-            depth = r.depth,
+            tracking = (tracking * 200f).toInt() / 200f,
+            size = size, arrangement = arrangement, skew = skew, rotation = rotation,
+            gradient = gradient, opacity = opacity, shadowAngle = shadowAngle, shadow = shadow, outline = outline,
+            depth = depth,
             // Two depth layers for a split clock: hours behind the middle distance, minutes behind only the nearest.
             hoursLayer = if (layered) ClockLayer.Middle else null,
             minutesLayer = if (layered) ClockLayer.Near else null,
-            mood = mood.label,
+            mood = mood, layout = layout.name, zoneX = zoneX, zoneY = zoneY, split = layout.split,
         )
     }
 
     // ------------------------------------------------------------------------------------ judging
 
-    /** The planner's verdict plus balance and how well the style fits what it was made for. */
-    fun score(style: ClockStyle, placement: ClockPlacement, t: SceneTraits, moods: Map<ClockMood, Float>): Float {
-        var cost = placement.quality
+    /**
+     * The planner's verdict (legibility, calm ground, occlusion), balanced against how well the result fits
+     * the brief and keeps its layout. Readability is a hard bar ([ClockPlanner.LEGIBLE]); above it,
+     * composition counts as much as a slightly cleaner patch.
+     */
+    fun score(style: ClockStyle, placement: ClockPlacement, t: SceneTraits, intent: DesignIntent): Float {
+        var cost = placement.quality * 0.62f
         // Visual balance: sit opposite the picture's weight rather than piling onto it.
         val cx = (placement.split?.let { (it.hours.x + it.minutes.x) / 2f } ?: placement.x) * 2f - 1f
-        cost += 0.07f * max(0f, cx * t.balanceX)
-        if (style.depth == true) cost += if (placement.hasOcclusion) -0.04f else 0.03f
+        cost += 0.06f * max(0f, cx * t.balanceX)
+        if (style.depth == true) cost += if (placement.hasOcclusion) -0.05f else 0.04f
         // Thin and see-through materials need calmer ground.
-        if (style.material == ClockFace.Outline || style.material == ClockFace.Neon || style.material == ClockFace.Glass) cost += t.texture * 0.3f
-        if (style.weight < 300) cost += t.texture * 0.25f
-        cost -= 0.05f * (moods.entries.firstOrNull { it.key.label == style.mood }?.value ?: 0f).coerceAtMost(1f)
+        if (style.material == ClockFace.Outline || style.material == ClockFace.Neon || style.material == ClockFace.Glass) cost += t.texture * 0.11f
+        if (style.weight < 300) cost += t.texture * 0.2f
+        // Fit to the brief.
+        cost += 0.05f * abs((style.weight - 560f) / 300f - intent.weight).coerceAtMost(2f)
+        cost += 0.035f * abs((style.width - 100f) / 34f - intent.width).coerceAtMost(2f)
+        val topMaterial = intent.materials.values.maxOrNull()?.coerceAtLeast(0.01f) ?: 1f
+        cost -= 0.13f * ((intent.materials[style.material] ?: 0f) / topMaterial)
+        // Reward fitting the actual photograph, not simply appearing often in the sample pool.
+        val layout = ClockComposeLayout.entries.firstOrNull { it.name == style.layout }
+        val preference = intent.layouts[layout] ?: 0f
+        val best = intent.layouts.values.maxOrNull()?.coerceAtLeast(0.01f) ?: 1f
+        cost -= 0.13f * preference / best
+        // A layout the planner had to abandon is not that layout: it should not pose as one.
+        style.zoneY?.let { zone -> cost += max(0f, abs(placement.y + 0.06f - zone) - 0.1f) * 0.35f }
+        if (style.split == true && placement.split == null) cost += 0.08f
         return cost
     }
 
-    /** Distinct enough to be worth a Regenerate: a different material, arrangement, type, split, depth or place. */
-    fun distinct(a: Generated, b: Generated): Boolean {
-        val s = a.style; val o = b.style
-        return s.material != o.material || s.arrangement != o.arrangement || abs(s.weight - o.weight) >= 150 ||
-            abs(s.width - o.width) >= 20f || (a.placement.split == null) != (b.placement.split == null) ||
-            a.placement.hasOcclusion != b.placement.hasOcclusion ||
-            abs(a.placement.x - b.placement.x) >= 0.3f || abs(a.placement.y - b.placement.y) >= 0.1f
-    }
+    /** Distinct enough to be worth a Regenerate: something you can see at a glance, not a few weight units. */
+    fun distinct(a: Generated, b: Generated): Boolean = ClockDistance.total(a, b) >= 0.12f
 
     /**
-     * Samples [count] styles for this photo and keeps the good, distinct ones, best first. [fixed] keeps one
-     * material (the user picked a face) and varies only the type. Call off the main thread.
+     * Composes clocks for this photo: samples layouts and materials evenly in proportion to the brief, plans
+     * each, keeps the legible ones and orders them as a Regenerate plan (see [order]). [avoid] are designs
+     * already shown: a later round explores away from them. Call off the main thread.
      */
     fun generate(
         base: ClockPlanner.Input, autoFace: ClockFace, fixed: ClockFace? = null, geometry: SceneGeometry? = null,
         seed: Int = base.profile.id.hashCode(), count: Int = CANDIDATES, budgetMs: Long = BUDGET_MS,
-        semantics: app.atmos.wallpaper.SceneSemantics? = null,
+        semantics: app.atmos.wallpaper.SceneSemantics? = null, avoid: List<Generated> = emptyList(), round: Int = 0,
     ): List<Generated> {
         val t = traits(base, geometry)
         val moods = blend(tendencies(t, autoFace), semantics)
-        // Judge at least [count]; keep sampling while the budget lasts, so a quick photo gets a wider search.
-        val started = android.os.SystemClock.elapsedRealtime()
+        val mood = moods.maxByOrNull { it.value }?.key?.label.orEmpty()
+        val brief = DesignIntent.of(t, semantics, base.mode, autoFace)
+        val spaces = clockSpaces(base)
+        val intent = brief.copy(layouts = brief.layouts.mapValues { (layout, value) ->
+            val room = spaces[layout]?.room ?: return@mapValues value
+            value * (0.35f + 0.85f * room)
+        })
+        val rnd = Random(seed * 17 + round)
         val limit = max(count, MAX_CANDIDATES)
+        val layouts = spread(intent.layouts.filterKeys { it != ClockComposeLayout.Around || base.splitAuto }, limit, rnd)
+        val materials = if (fixed != null) emptyList() else spread(intent.materials.filterKeys { allowed(it, t, autoFace, intent) }, limit, rnd).shuffled(rnd)
+        val reach = 1f + 0.25f * round
+        val started = android.os.SystemClock.elapsedRealtime()
         val raw = ArrayList<Generated>(limit)
         var i = 0
         while (i < limit && (i < count || android.os.SystemClock.elapsedRealtime() - started < budgetMs)) {
-            val style = sample(seed * 31 + i * 7919, t, moods, base.mode, autoFace, fixed)
+            val layout = layouts.getOrElse(i) { ClockComposeLayout.Crown }
+            val sampled = sample(seed * 31 + i * 7919 + round * 104729, t, intent, base.mode, autoFace, fixed, layout, materials.getOrNull(i), mood, reach)
+            val space = spaces[layout]
+            val style = if (space == null) sampled else sampled.copy(
+                zoneX = if (layout.sided && t.subjectCenterX >= 0f) sampled.zoneX else space.x,
+                zoneY = space.y * 0.82f + (sampled.zoneY ?: space.y) * 0.18f,
+            )
             i++
             val placement = runCatching { ClockPlanner.plan(base.with(style, coarse = true)) }.getOrNull() ?: continue
-            raw += Generated(style, placement, score(style, placement, t, moods))
+            raw += Generated(style, placement, score(style, placement, t, intent))
         }
-        val scored = raw.sortedWith(compareBy({ it.placement.contrast > ClockPlanner.LEGIBLE }, { it.score }))
-        val best = scored.firstOrNull() ?: return emptyList()
-        val kept = ArrayList<Generated>()
-        for (g in scored) {
-            if (g !== best && (g.placement.contrast > ClockPlanner.LEGIBLE || g.score > best.score + SLACK)) continue
-            if (kept.all { distinct(it, g) }) kept += g
+        val legible = raw.filter { it.placement.contrast <= ClockPlanner.LEGIBLE }.ifEmpty { raw.sortedBy { it.placement.contrast }.take(3) }
+        return order(legible, intent, avoid)
+    }
+
+    /**
+     * A Regenerate plan: the best design first, then each step changes what this kind of picture should
+     * explore next (its own order of composition, subject, typography, material, experiment), staying as
+     * good as it can while differing from *every* design already shown, including [avoid].
+     */
+    fun order(pool: List<Generated>, intent: DesignIntent, avoid: List<Generated> = emptyList(), max: Int = 14): List<Generated> {
+        if (pool.isEmpty()) return emptyList()
+        val sorted = pool.sortedBy { it.score }
+        val best = sorted.first().score
+        val chosen = ArrayList<Generated>()
+        val seen = avoid.toMutableList()
+        chosen += sorted.firstOrNull { g -> avoid.all { distinct(g, it) } } ?: return emptyList()
+        var step = 0
+        while (chosen.size < max) {
+            val axis = intent.axes[step % intent.axes.size]
+            step++
+            val slack = if (axis == ExploreAxis.Experimental) 0.65f else 0.42f
+            seen += chosen.last()
+            val distances = sorted.asSequence().filter { it.score <= best + slack && it !in chosen }
+                .associateWith { g -> seen.minOf { ClockDistance.total(g, it) } }
+            val open = distances.keys.filter { distances.getValue(it) >= 0.12f }
+            if (open.isEmpty()) break
+            val along = open.filter { g -> seen.all { ClockDistance.along(axis, g, it) >= 0.35f } }
+            val pick = (along.ifEmpty { open }).minBy { g -> g.score - 0.3f * distances.getValue(g) - (if (axis == ExploreAxis.Experimental) 0.2f * distances.getValue(g) else 0f) }
+            chosen += pick
+            if (step > max * 3) break
         }
-        return kept
+        return chosen
     }
 
     /** The planning input for [style]: its material, its type, and a depth wish of "keep clear" when it has one. */

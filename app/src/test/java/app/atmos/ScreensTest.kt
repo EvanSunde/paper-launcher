@@ -1,5 +1,6 @@
 package app.atmos
 
+import app.atmos.wallpaper.Playlist
 import app.atmos.ui.home.ClockSetup
 import app.atmos.ui.home.ClockPlacement
 import app.atmos.ui.clock.ClockFace
@@ -293,6 +294,40 @@ class ScreensTest {
         compose.mainClock.advanceTimeBy(1500)
         compose.waitForIdle()
         shot("12_frosted_drawer")
+    }
+
+    @Test fun favouritingKeepsTheWallpaperInTheStrip() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        val app = compose.activity.atmos
+        val uris = (0 until 4).map { i ->
+            val f = java.io.File(compose.activity.cacheDir, "fav$i.png")
+            Bitmap.createBitmap(120, 260, Bitmap.Config.ARGB_8888).apply { eraseColor(android.graphics.Color.rgb(50 * i, 90, 150)) }
+                .compress(Bitmap.CompressFormat.PNG, 100, f.outputStream())
+            android.net.Uri.fromFile(f)
+        }
+        app.wallpapers.addImages(uris)
+        repeat(30) { compose.mainClock.advanceTimeBy(100); Thread.sleep(30) }
+        val ids = app.wallpapers.entries.value.keys.toList()
+        app.wallpapers.upsertPlaylist(Playlist("q1", "Mine", images = ids, query = "blue"))
+        app.wallpapers.setActivePlaylist("q1")
+        repeat(20) { compose.mainClock.advanceTimeBy(100); Thread.sleep(30) }
+        compose.runOnUiThread { c.openSheet(Sheet.Wallpaper) }
+        compose.mainClock.advanceTimeBy(1200); compose.waitForIdle()
+        val before = app.wallpapers.playlistEntries().map { it.id }
+        val current = app.wallpapers.scene.value?.entry?.id
+        println("FAVTEST before=$before current=$current wallActive=${c.wallpaperActive}")
+        compose.onNodeWithText("Favorite", substring = false).performClick()
+        repeat(20) { compose.mainClock.advanceTimeBy(100); Thread.sleep(30) }
+        compose.waitForIdle()
+        val after = app.wallpapers.playlistEntries().map { it.id }
+        println("FAVTEST after=$after current=${app.wallpapers.scene.value?.entry?.id} favs=${app.wallpapers.config.value.favorites} banned=${app.wallpapers.config.value.banned}")
+        shot("13b_after_favourite")
+        org.junit.Assert.assertEquals(before.toSet(), after.toSet())
+        // The favourited wallpaper can be found: in the strip (it is on screen) and under Favourites.
+        val fav = app.wallpapers.config.value.favorites.single()
+        compose.onNodeWithText("Favourites 1", substring = false).performClick()
+        compose.waitForIdle()
+        org.junit.Assert.assertTrue(fav in app.wallpapers.favoriteEntries().map { it.id })
     }
 
     @Test fun wallpaperSheet() {

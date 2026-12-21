@@ -50,6 +50,15 @@ data class ClockStyle(
     val minutesLayer: ClockLayer? = null,
     /** The scene tendency that shaped this style, for the editor's label. */
     val mood: String = "",
+    /**
+     * The composition this style was made for: where on screen it wants to sit (fractions; null lets the
+     * planner choose) and whether it parts around the subject (null: the planner decides). The planner
+     * still judges legibility everywhere; the layout only says where to look first.
+     */
+    val layout: String = "",
+    val zoneX: Float? = null,
+    val zoneY: Float? = null,
+    val split: Boolean? = null,
 ) {
     val stacked: Boolean get() = arrangement == ClockArrangement.Stacked
 
@@ -77,6 +86,7 @@ data class ClockStyle(
         .put("gradient", gradient.toDouble()).put("opacity", opacity.toDouble()).put("shadowAngle", shadowAngle.toDouble())
         .put("shadow", shadow.toDouble()).put("outline", outline.toDouble()).put("depth", depth)
         .put("hoursLayer", hoursLayer?.name).put("minutesLayer", minutesLayer?.name).put("mood", mood)
+        .put("layout", layout).put("zoneX", zoneX?.toDouble()).put("zoneY", zoneY?.toDouble()).put("split", split)
 
     companion object {
         const val MAX_SKEW = 0.16f
@@ -96,6 +106,10 @@ data class ClockStyle(
                 hoursLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("hoursLayer") },
                 minutesLayer = ClockLayer.entries.firstOrNull { it.name == o.optString("minutesLayer") },
                 mood = o.optString("mood"),
+                layout = o.optString("layout"),
+                zoneX = if (o.has("zoneX") && !o.isNull("zoneX")) f("zoneX", 0.5f) else null,
+                zoneY = if (o.has("zoneY") && !o.isNull("zoneY")) f("zoneY", 0.1f) else null,
+                split = if (o.has("split") && !o.isNull("split")) o.getBoolean("split") else null,
             )
         }.getOrNull()
     }

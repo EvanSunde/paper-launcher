@@ -219,8 +219,11 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
     val glanceInk = remember(setup.maps, inkY / 16, bias, screenH) {
         setup.maps?.let { ClockPlanner.glanceInk(it, (inkY.toFloat() / screenH).coerceIn(0f, 1f), bias) }
     }
-    val glancePalette = remember(setup.ink, glanceInk) { glanceInk?.let { toneInk(setup.ink, it.light) } ?: setup.ink }
-    val glanceShadow = glanceInk?.halo ?: 0f
+    val glanceMemory = remember(setup.profile?.id) { InkMemory() }
+    val stableGlance = remember(glanceInk, glanceMemory) { glanceInk?.steadied(glanceMemory) }
+    val targetGlance = remember(setup.ink, stableGlance) { stableGlance?.let { toneInk(setup.ink, it) } ?: setup.ink }
+    val glancePalette = animatedInk(targetGlance, strength = 1f)
+    val glanceShadow = animatedSupport(stableGlance?.halo ?: 0f)
     val float = with(density) { 10.dp.toPx() }
 
     BoxWithConstraints(modifier.fillMaxSize()) {
@@ -320,7 +323,7 @@ private fun GlanceLine(now: Long, glance: GlanceState, controller: LauncherContr
             style = TextStyle(
                 fontFamily = family, fontSize = 16.sp,
                 letterSpacing = (clockType?.tracking?.coerceIn(-0.01f, 0.04f) ?: 0f).em,
-                color = if (LocalGlanceShadow.current > 0.3f) palette.onWallpaper else palette.onWallpaperMuted,
+                color = androidx.compose.ui.graphics.lerp(palette.onWallpaperMuted, palette.onWallpaper, (LocalGlanceShadow.current / 0.55f).coerceIn(0f, 1f)),
                 shadow = LocalGlanceShadow.current.takeIf { it > 0.05f }?.let { k ->
                     androidx.compose.ui.graphics.Shadow(if (palette.isLight) androidx.compose.ui.graphics.Color.White.copy(alpha = 0.7f * k) else androidx.compose.ui.graphics.Color.Black.copy(alpha = 0.75f * k), blurRadius = 10f + 14f * k)
                 },

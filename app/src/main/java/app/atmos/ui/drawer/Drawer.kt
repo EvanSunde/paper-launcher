@@ -167,18 +167,26 @@ private fun cellKey(c: Cell): String = when (c) {
  * takes no touches. [progress] comes straight from the finger.
  */
 @Composable
-fun Drawer(controller: LauncherController, apps: List<AppEntry>, modifier: Modifier = Modifier) {
-    val wallpaperPalette = LocalPalette.current
+fun Drawer(
+    controller: LauncherController, apps: List<AppEntry>, modifier: Modifier = Modifier,
+    targetColors: AtmosPalette = LocalPalette.current, activeMap: app.atmos.wallpaper.WallpaperMap? = null,
+) {
+    val wallpaperPalette = targetColors
     val settings = LocalSettings.current
     val backdrop = LocalBackdrop.current
-    val wallpaperMap by app.atmos.wallpaper.WallpaperMapHub.current.collectAsState()
+    val wallpaperMap = activeMap
     val follow = settings.drawerFollowsWallpaper
     // The part of the wallpaper the drawer rises over first: its lower half.
     val under = remember(wallpaperMap, follow) { wallpaperMap?.takeIf { follow }?.band(0.55f, 1f) }
     val contour = remember(wallpaperMap, follow) { wallpaperMap?.takeIf { follow }?.contour(CONTOUR_SAMPLES) }
-    val appearance = remember(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor, under) {
+    val target = remember(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor, under) {
         drawerAppearance(wallpaperPalette, settings.drawerTintMode, settings.drawerTintStrength, settings.drawerTintColor, under)
     }
+    val fade = androidx.compose.animation.core.tween<Color>(if (settings.motionScale <= 0f) 0 else 360)
+    val top by androidx.compose.animation.animateColorAsState(target.top, fade, label = "drawerTop")
+    val middle by androidx.compose.animation.animateColorAsState(target.middle, fade, label = "drawerMiddle")
+    val bottom by androidx.compose.animation.animateColorAsState(target.bottom, fade, label = "drawerBottom")
+    val appearance = DrawerAppearance(app.atmos.ui.animatedPalette(target.palette, settings.motionScale), top, middle, bottom)
     val iconInk = remember(wallpaperPalette, appearance.palette.isLight) {
         val hue = OkLch.from(wallpaperPalette.accent)
         hue.copy(l = if (appearance.palette.isLight) 0.38 else 0.86).toColor()
@@ -591,12 +599,16 @@ internal fun drawerAppearance(
     val surfaceChroma = (tone.c * 0.85).coerceAtMost(0.10) * weight
     val accentChroma = (tone.c * 1.1).coerceAtMost(0.16) * weight
     fun tint(l: Double, c: Double, a: Float = 1f) = OkLch(l, c, tone.h).toColor(a)
-    val ink = tint(if (light) 0.21 else 0.96, surfaceChroma * 0.12)
+    // Preserve theme polarity but respond to illumination and texture inside each range.
+    val exposure = under?.let { kotlin.math.sqrt(it.luma.coerceIn(0f, 1f)).toDouble() } ?: 0.5
+    val lift = (exposure - 0.5) * 0.065
+    val support = (under?.busy ?: 0f).coerceIn(0f, 1f) * 0.08f
+    val ink = tint(if (light) 0.21 + lift else 0.96 + lift, surfaceChroma * 0.12)
     val muted = tint(if (light) 0.34 else 0.89, surfaceChroma * 0.3)
     val accent = tint(if (light) 0.43 else 0.84, accentChroma)
-    val top = tint(if (light) 0.95 else 0.265, surfaceChroma, 0.83f)
-    val middle = tint(if (light) 0.96 else 0.215, surfaceChroma * 0.67, 0.82f)
-    val bottom = tint(if (light) 0.95 else 0.185, surfaceChroma * 0.40, 0.80f)
+    val top = tint(if (light) 0.95 + lift else 0.265 + lift, surfaceChroma, 0.83f + support)
+    val middle = tint(if (light) 0.96 + lift else 0.215 + lift, surfaceChroma * 0.67, 0.82f + support)
+    val bottom = tint(if (light) 0.95 + lift else 0.185 + lift, surfaceChroma * 0.40, 0.80f + support)
     val palette = wallpaper.copy(
         onGlass = ink, onGlassMuted = muted, accent = accent, accentAlt = accent,
         glow = tint(if (light) 0.61 else 0.75, accentChroma),

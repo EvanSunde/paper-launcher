@@ -46,6 +46,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.layout.boundsInRoot
 import androidx.compose.ui.layout.onGloballyPositioned
@@ -166,7 +167,27 @@ fun WallpaperSheet(controller: LauncherController) {
                     modifier = Modifier.padding(vertical = 18.dp),
                 )
             } else {
-                Filmstrip(controller, list.map { it.id }, current, config.favorites)
+                // All, your favourites, or what you said never to show (tap one there to allow it again).
+                // The wallpaper on screen is always in the strip, even when the playlist's filter no longer
+                // includes it (a description playlist, once the photo has been read).
+                var view by remember { mutableIntStateOf(0) }
+                val favs = remember(config, entries) { repo.favoriteEntries(config).map { it.id } }
+                val banned = remember(config, entries) { repo.bannedEntries(config).map { it.id } }
+                val strip = list.map { it.id }.let { ids -> if (current != null && current !in ids && current !in config.banned) listOf(current) + ids else ids }
+                ChipRow(listOf("All ${strip.size}", "Favourites ${favs.size}", "Never shown ${banned.size}"), view) { view = it }
+                Spacer(Modifier.height(8.dp))
+                when (view) {
+                    1 -> if (favs.isEmpty()) Hint("Tap the heart below to keep a wallpaper here.") else {
+                        Filmstrip(controller, favs, current, config.favorites)
+                        Spacer(Modifier.height(8.dp))
+                        ChipRow(listOf("Rotate through all", "Only favourites"), if (config.favoritesOnly) 1 else 0) { repo.setFavoritesOnly(it == 1) }
+                    }
+                    2 -> if (banned.isEmpty()) Hint("Nothing hidden. \u201cNever show\u201d keeps a wallpaper out of rotation; it appears here.") else {
+                        Hint("Tap one to show it again.")
+                        Filmstrip(controller, banned, current, config.favorites, onPick = { id -> repo.unban(id); controller.haptics.confirm() })
+                    }
+                    else -> Filmstrip(controller, strip, current, config.favorites)
+                }
             }
             Spacer(Modifier.height(14.dp))
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
@@ -210,7 +231,15 @@ private fun folderName(uri: String): String = runCatching {
 }.getOrDefault("Folder")
 
 @Composable
-private fun Filmstrip(controller: LauncherController, ids: List<String>, current: String?, favorites: Set<String>) {
+private fun Hint(text: String) {
+    Text(text, style = TextStyle(fontFamily = Flex.ui, fontSize = 13.sp, color = LocalPalette.current.onGlassMuted), modifier = Modifier.padding(vertical = 6.dp))
+}
+
+@Composable
+private fun Filmstrip(
+    controller: LauncherController, ids: List<String>, current: String?, favorites: Set<String>,
+    onPick: ((String) -> Unit)? = null,
+) {
     val ctx = LocalContext.current
     val repo = ctx.atmos.wallpapers
     val palette = LocalPalette.current
@@ -254,7 +283,7 @@ private fun Filmstrip(controller: LauncherController, ids: List<String>, current
                     .clip(RoundedCornerShape(14.dp))
                     .background(palette.glassTint)
                     .then(if (id == current) Modifier.border(2.dp, palette.accent, RoundedCornerShape(14.dp)) else Modifier)
-                    .pressable({ repo.select(id); controller.haptics.confirm() }),
+                    .pressable({ if (onPick != null) onPick(id) else { repo.select(id); controller.haptics.confirm() } }),
             ) {
                 thumb?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
                 if (id in favorites) Image(Glyphs.HeartFilled, null, Modifier.align(Alignment.TopEnd).padding(5.dp).size(14.dp), colorFilter = ColorFilter.tint(palette.accent))

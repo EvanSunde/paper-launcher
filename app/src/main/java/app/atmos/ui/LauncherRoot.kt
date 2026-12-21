@@ -38,6 +38,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import app.atmos.atmos
 import app.atmos.core.color.AtmosPalette
 import app.atmos.core.color.stationSurfaceColors
+import app.atmos.data.SurfaceTone
 import app.atmos.core.motion.LocalMotionScale
 import app.atmos.core.motion.Springs
 import app.atmos.ui.common.GlideMenuOverlay
@@ -108,7 +109,7 @@ private fun rememberFocusedDrawer(request: DrawerFocusRequest?, baseline: Backdr
  * so when the wallpaper changes, the clock, glass, icons and glow all shift together.
  */
 @Composable
-private fun animatedPalette(target: AtmosPalette, motion: Float): AtmosPalette {
+internal fun animatedPalette(target: AtmosPalette, motion: Float): AtmosPalette {
     val spec = Springs.Gentle.spec<androidx.compose.ui.graphics.Color>(motion)
     val onWallpaper by animateColorAsState(target.onWallpaper, spec, label = "p1")
     val onWallpaperMuted by animateColorAsState(target.onWallpaperMuted, spec, label = "p2")
@@ -162,7 +163,10 @@ fun LauncherRoot(controller: LauncherController) {
     val sourcePalette = scene?.takeIf { active }?.let { s -> remember(s.profile.id) { AtmosPalette.from(s.colors) } } ?: targetPalette
     val now = rememberMinute()
     val night = settings.nightDim && isLateNight(now)
-    val palette = animatedPalette(if (night) warmed(sourcePalette) else sourcePalette, settings.motionScale)
+    val targetColors = if (night) warmed(sourcePalette) else sourcePalette
+    val palette = animatedPalette(targetColors, settings.motionScale)
+    val wallpaperMap by WallpaperMapHub.current.collectAsState()
+    val activeMap = wallpaperMap?.takeIf { active && it.wallpaperId == scene?.profile?.id }
     val outdoor by rememberOutdoor(settings.outdoorGlass)
     val homeReturn = remember { Animatable(1f) }
     val returnEpoch = controller.appReturnEpoch
@@ -185,8 +189,7 @@ fun LauncherRoot(controller: LauncherController) {
     }
     val backdrop = scene?.takeIf { active }?.let { s ->
         // One light for every surface: the shading-derived direction when depth found it, else the brightness side.
-        val map by WallpaperMapHub.current.collectAsState()
-        val light = map?.takeIf { it.wallpaperId == s.profile.id }?.lightSide ?: s.profile.lightSide
+        val light = activeMap?.lightSide ?: s.profile.lightSide
         s.blur?.let { b -> remember(s.bitmap, b, light) { Backdrop(b, s.bitmap.width, s.bitmap.height, light, s.bitmap.asImageBitmap()) } }
     }
 
@@ -372,10 +375,17 @@ fun LauncherRoot(controller: LauncherController) {
                 },
             )
             // Resolve the ink and backing together, but only apply the material under cards.
-            val station = remember(sourcePalette, settings.stationSurfaceTone, settings.stationGlassDensity) {
-                stationSurfaceColors(sourcePalette, settings.stationSurfaceTone, settings.stationGlassDensity)
+            val station = remember(targetColors, activeMap, settings.stationSurfaceTone, settings.stationGlassDensity) {
+                val patch = activeMap?.band(0.10f, 0.86f)
+                val support = if (patch == null || settings.stationSurfaceTone != SurfaceTone.Wallpaper) 0f else {
+                    val opposite = if (targetColors.isLight) 1f - patch.luma else patch.luma
+                    (opposite * 0.22f + patch.busy * 0.18f) * (1f - settings.stationGlassDensity)
+                }
+                stationSurfaceColors(targetColors, settings.stationSurfaceTone, settings.stationGlassDensity + support)
             }
-            CompositionLocalProvider(LocalPalette provides station.palette, LocalStationCardBacking provides station.veil) {
+            val stationPalette = animatedPalette(station.palette, settings.motionScale)
+            val stationVeil by animateColorAsState(station.veil, Springs.Gentle.spec(settings.motionScale), label = "stationVeil")
+            CompositionLocalProvider(LocalPalette provides stationPalette, LocalStationCardBacking provides stationVeil) {
                 Box(
                     Modifier
                         .fillMaxSize()
@@ -390,7 +400,7 @@ fun LauncherRoot(controller: LauncherController) {
                     StationScreen(controller)
                 }
             }
-            CompositionLocalProvider(LocalBackdrop provides backdrop) { Drawer(controller, apps) }
+            CompositionLocalProvider(LocalBackdrop provides backdrop) { Drawer(controller, apps, targetColors = targetColors, activeMap = activeMap) }
             if (controller.sheet == Sheet.Wallpaper) WallpaperSheet(controller)
             if (controller.sheet == Sheet.Widgets) WidgetPicker(controller)
             controller.pause?.let { MindfulPause(it, onResolve = controller::resolvePause) }

@@ -149,13 +149,34 @@ private fun Digits(text: String, style: TextStyle) {
  */
 fun regionalInk(p: app.atmos.core.color.AtmosPalette, luma: Float?): app.atmos.core.color.AtmosPalette {
     if (luma == null) return p
-    return toneInk(p, luma < 0.42f)
+    val a = app.atmos.core.color.AdaptiveInk.choose(app.atmos.core.color.AdaptiveInk.Ground(luma, luma, luma), 0f, 0f)
+    return toneInk(p, a.light, lightness = a.lightness)
 }
+
+/**
+ * Remembers which way an ink went, so a near-tie does not flip it from frame to frame or plan to plan:
+ * inside the dead zone the previous polarity stays, with the classic (most contrasting) ink and a
+ * stronger halo making up for the less favourable side.
+ */
+class InkMemory { var light: Boolean? = null }
+
+fun InkPlan.steadied(memory: InkMemory): InkPlan {
+    val prev = memory.light
+    val out = if (prev != null && prev != light && margin < 0.25f) copy(light = prev, lightness = null, halo = maxOf(halo, 0.6f)) else this
+    memory.light = out.light
+    return out
+}
+
+/** The palette for an [InkPlan], continuous lightness included. */
+fun toneInk(p: app.atmos.core.color.AtmosPalette, ink: InkPlan): app.atmos.core.color.AtmosPalette =
+    toneInk(p, ink.light, ink.tintHue, ink.tintChroma, ink.lightness)
 
 /** The palette's own hues, toned to light ink (on dark backgrounds) or dark ink (on light ones). */
 fun toneInk(
     p: app.atmos.core.color.AtmosPalette, wantLight: Boolean,
     tintHue: Float? = null, tintChroma: Float = 0f,
+    /** Continuous ink lightness from [app.atmos.core.color.AdaptiveInk]; null keeps the classic endpoints. */
+    lightness: Float? = null,
 ): app.atmos.core.color.AtmosPalette {
     val baseHue = app.atmos.core.color.OkLch.from(p.accent).h
     val hue = tintHue?.toDouble() ?: baseHue
@@ -163,6 +184,17 @@ fun toneInk(
     val c = if (tintHue != null) (tintChroma * 0.65).coerceIn(0.025, 0.075)
         else app.atmos.core.color.OkLch.from(p.accent).c.coerceIn(0.03, 0.15)
     fun ink(l: Double, h: Double, cc: Double = c) = app.atmos.core.color.OkLch(l, cc, h).toColor()
-    return if (wantLight) p.copy(isLight = false, onWallpaper = ink(0.97, hue, 0.015), onWallpaperMuted = ink(0.97, hue, 0.015).copy(alpha = 0.76f), accent = ink(0.86, hue), accentAlt = ink(0.84, altHue))
-    else p.copy(isLight = true, onWallpaper = ink(0.22, hue, 0.03), onWallpaperMuted = ink(0.22, hue, 0.03).copy(alpha = 0.74f), accent = ink(0.40, hue), accentAlt = ink(0.42, altHue))
+    // The main ink follows the ground continuously; softer ink (farther from the extreme) carries more colour.
+    if (wantLight) {
+        val l = (lightness ?: 0.97f).toDouble().coerceIn(0.84, 0.985)
+        val soft = ((0.985 - l) / 0.12).coerceIn(0.0, 1.0)
+        val main = ink(l, hue, 0.015 + c * 0.55 * soft)
+        return p.copy(isLight = false, onWallpaper = main, onWallpaperMuted = main.copy(alpha = 0.76f),
+            accent = ink((l - 0.11).coerceAtLeast(0.74), hue), accentAlt = ink((l - 0.13).coerceAtLeast(0.72), altHue))
+    }
+    val l = (lightness ?: 0.22f).toDouble().coerceIn(0.18, 0.42)
+    val soft = ((l - 0.18) / 0.22).coerceIn(0.0, 1.0)
+    val main = ink(l, hue, 0.03 + c * 0.6 * soft)
+    return p.copy(isLight = true, onWallpaper = main, onWallpaperMuted = main.copy(alpha = 0.74f),
+        accent = ink((l + 0.18).coerceAtMost(0.52), hue), accentAlt = ink((l + 0.20).coerceAtMost(0.54), altHue))
 }
