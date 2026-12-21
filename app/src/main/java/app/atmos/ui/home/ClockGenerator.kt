@@ -57,8 +57,8 @@ object ClockGenerator {
 
     /** At least this many styles are judged; more while the time budget lasts, up to [MAX_CANDIDATES]. */
     const val CANDIDATES = 24
-    const val MAX_CANDIDATES = 96
-    private const val BUDGET_MS = 700L
+    const val MAX_CANDIDATES = 48
+    private const val BUDGET_MS = 320L
 
     // ------------------------------------------------------------------------------------ reading
 
@@ -265,13 +265,18 @@ object ClockGenerator {
         cost += 0.06f * max(0f, cx * t.balanceX)
         if (style.depth == true) cost += if (placement.hasOcclusion) -0.05f else 0.04f
         // Thin and see-through materials need calmer ground.
-        if (style.material == ClockFace.Outline || style.material == ClockFace.Neon || style.material == ClockFace.Glass) cost += t.texture * 0.25f
+        if (style.material == ClockFace.Outline || style.material == ClockFace.Neon || style.material == ClockFace.Glass) cost += t.texture * 0.11f
         if (style.weight < 300) cost += t.texture * 0.2f
         // Fit to the brief.
         cost += 0.05f * abs((style.weight - 560f) / 300f - intent.weight).coerceAtMost(2f)
         cost += 0.035f * abs((style.width - 100f) / 34f - intent.width).coerceAtMost(2f)
         val topMaterial = intent.materials.values.maxOrNull()?.coerceAtLeast(0.01f) ?: 1f
-        cost -= 0.05f * ((intent.materials[style.material] ?: 0f) / topMaterial)
+        cost -= 0.13f * ((intent.materials[style.material] ?: 0f) / topMaterial)
+        // Reward fitting the actual photograph, not simply appearing often in the sample pool.
+        val layout = ClockComposeLayout.entries.firstOrNull { it.name == style.layout }
+        val preference = intent.layouts[layout] ?: 0f
+        val best = intent.layouts.values.maxOrNull()?.coerceAtLeast(0.01f) ?: 1f
+        cost -= 0.13f * preference / best
         // A layout the planner had to abandon is not that layout: it should not pose as one.
         style.zoneY?.let { zone -> cost += max(0f, abs(placement.y + 0.06f - zone) - 0.1f) * 0.35f }
         if (style.split == true && placement.split == null) cost += 0.08f
@@ -294,7 +299,12 @@ object ClockGenerator {
         val t = traits(base, geometry)
         val moods = blend(tendencies(t, autoFace), semantics)
         val mood = moods.maxByOrNull { it.value }?.key?.label.orEmpty()
-        val intent = DesignIntent.of(t, semantics, base.mode, autoFace)
+        val brief = DesignIntent.of(t, semantics, base.mode, autoFace)
+        val spaces = clockSpaces(base)
+        val intent = brief.copy(layouts = brief.layouts.mapValues { (layout, value) ->
+            val room = spaces[layout]?.room ?: return@mapValues value
+            value * (0.35f + 0.85f * room)
+        })
         val rnd = Random(seed * 17 + round)
         val limit = max(count, MAX_CANDIDATES)
         val layouts = spread(intent.layouts.filterKeys { it != ClockComposeLayout.Around || base.splitAuto }, limit, rnd)
@@ -305,7 +315,12 @@ object ClockGenerator {
         var i = 0
         while (i < limit && (i < count || android.os.SystemClock.elapsedRealtime() - started < budgetMs)) {
             val layout = layouts.getOrElse(i) { ClockComposeLayout.Crown }
-            val style = sample(seed * 31 + i * 7919 + round * 104729, t, intent, base.mode, autoFace, fixed, layout, materials.getOrNull(i), mood, reach)
+            val sampled = sample(seed * 31 + i * 7919 + round * 104729, t, intent, base.mode, autoFace, fixed, layout, materials.getOrNull(i), mood, reach)
+            val space = spaces[layout]
+            val style = if (space == null) sampled else sampled.copy(
+                zoneX = if (layout.sided && t.subjectCenterX >= 0f) sampled.zoneX else space.x,
+                zoneY = space.y * 0.82f + (sampled.zoneY ?: space.y) * 0.18f,
+            )
             i++
             val placement = runCatching { ClockPlanner.plan(base.with(style, coarse = true)) }.getOrNull() ?: continue
             raw += Generated(style, placement, score(style, placement, t, intent))
@@ -324,18 +339,20 @@ object ClockGenerator {
         val sorted = pool.sortedBy { it.score }
         val best = sorted.first().score
         val chosen = ArrayList<Generated>()
-        fun seen() = chosen + avoid
-        fun nearest(g: Generated) = seen().minOfOrNull { ClockDistance.total(g, it) } ?: 1f
-        chosen += sorted.firstOrNull { g -> avoid.all { ClockDistance.total(g, it) > 0.15f } } ?: sorted.first()
+        val seen = avoid.toMutableList()
+        chosen += sorted.firstOrNull { g -> avoid.all { distinct(g, it) } } ?: return emptyList()
         var step = 0
         while (chosen.size < max) {
             val axis = intent.axes[step % intent.axes.size]
             step++
             val slack = if (axis == ExploreAxis.Experimental) 0.65f else 0.42f
-            val open = sorted.filter { g -> g !in chosen && g.score <= best + slack && nearest(g) >= 0.1f }
+            seen += chosen.last()
+            val distances = sorted.asSequence().filter { it.score <= best + slack && it !in chosen }
+                .associateWith { g -> seen.minOf { ClockDistance.total(g, it) } }
+            val open = distances.keys.filter { distances.getValue(it) >= 0.12f }
             if (open.isEmpty()) break
-            val along = open.filter { g -> seen().all { ClockDistance.along(axis, g, it) >= 0.35f } }
-            val pick = (along.ifEmpty { open }).minBy { g -> g.score - 0.3f * nearest(g) - (if (axis == ExploreAxis.Experimental) 0.2f * nearest(g) else 0f) }
+            val along = open.filter { g -> seen.all { ClockDistance.along(axis, g, it) >= 0.35f } }
+            val pick = (along.ifEmpty { open }).minBy { g -> g.score - 0.3f * distances.getValue(g) - (if (axis == ExploreAxis.Experimental) 0.2f * distances.getValue(g) else 0f) }
             chosen += pick
             if (step > max * 3) break
         }

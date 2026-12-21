@@ -102,16 +102,6 @@ fun AppIconView(
     val luminous = mode == IconInkStyle.Luminous
     val duotone = mode == IconInkStyle.Duotone
     val lowPower = LocalLowPower.current
-    // The glow takes the colour of the patch behind the icon when it has one (set once the patch is read).
-    val localGlow = remember { mutableStateOf<Color?>(null) }
-    val glowColor = if (lowPower) null else when {
-        luminous -> if (settings.glowSource == GlowSource.App) icon?.brand ?: palette.glow else palette.glow
-        else -> when (settings.glowSource) {
-            GlowSource.Wallpaper -> localGlow.value ?: palette.glow
-            GlowSource.App -> icon?.brand ?: palette.glow
-            GlowSource.Off -> null
-        }
-    }
     // Luminous icons are the light: their glow never drops below a clear, steady level.
     val glowAlpha = ((if (luminous) maxOf(0.62f, 0.30f * settings.glowIntensity + 0.3f) else 0.30f * settings.glowIntensity) + 0.35f * press).coerceIn(0f, 0.85f)
     // Duotone: two tones from the wallpaper, kept apart enough that the symbol still has shape.
@@ -131,7 +121,9 @@ fun AppIconView(
         else if (drawerInk != null) IconBaseStyle.Lens else IconBaseStyle.Frosted
     val clearLens = drawerInk != null && clearDrawerLens(base, settings.drawerLensDarkBacking)
     val hasBase = base != IconBaseStyle.None && glassAmount > 0f
-    val usePhoto = wallpaper != null && (base == IconBaseStyle.Lens || drawerWallpaper != null)
+    val autoFrost = base == IconBaseStyle.Frosted && !onGlass && settings.iconStyle == IconStyle.Line &&
+        (inkStyle == IconInkStyle.Auto || inkStyle == IconInkStyle.Wallpaper)
+    val usePhoto = wallpaper != null && (base == IconBaseStyle.Lens || drawerWallpaper != null || autoFrost)
     // Icons over the photo itself (a clear lens, or a bare symbol) read the patch right behind them, so
     // ink and bead tone are chosen for *that* patch, not for the wallpaper as a whole.
     val resolvedInk = inkStyle.resolved(base)
@@ -140,9 +132,9 @@ fun AppIconView(
     val coordinates = remember { mutableStateOf(Offset.Zero) }
     val window = LocalWindowInfo.current.containerSize
     val map by WallpaperMapHub.current.collectAsState()
-    val polarity = remember { IconTone.Memory() }
+    val polarity = remember(app.key) { IconTone.Memory() }
     val accentForInk = if (resolvedInk == IconInkStyle.Wallpaper) drawerInk ?: palette.accent else palette.accent
-    val patch by remember(wallpaper, followsPatch, px, accentForInk) {
+    val patch by remember(wallpaper, followsPatch, px, accentForInk, window, polarity) {
         derivedStateOf(androidx.compose.runtime.structuralEqualityPolicy()) {
             if (!followsPatch || wallpaper == null) null else {
                 val p = coordinates.value
@@ -156,23 +148,36 @@ fun AppIconView(
                     fun lin(v: Float) = Math.pow(v.toDouble(), 2.2).toFloat()
                     AdaptiveInk.Ground(lin(lo), lin(mean), lin(hi))
                 }
-                IconTone.of(g, accentForInk, polarity)
+                IconTone.resolve(g, accentForInk, polarity.light)
             }
         }
     }
     val track = if (usePhoto || followsPatch) Modifier.onGloballyPositioned { coordinates.value = it.positionInRoot() } else Modifier
-    androidx.compose.runtime.SideEffect { localGlow.value = patch?.glow() }
+    // Only a committed frame can affect the next polarity decision.
+    val tone = patch
+    androidx.compose.runtime.SideEffect { polarity.light = tone?.inkLight }
+    val localColor = remember(tone, palette.glow) { tone?.glow() ?: palette.glow }
+    val glowTarget = when (settings.glowSource) {
+        GlowSource.App -> icon?.brand ?: palette.glow
+        GlowSource.Wallpaper -> localColor
+        GlowSource.Off -> if (luminous) palette.glow else null
+    }
+    val fadeMs = if (lowPower) 0 else 240
+    val glowColor = if (lowPower || glowTarget == null) null else
+        androidx.compose.animation.animateColorAsState(glowTarget, androidx.compose.animation.core.tween(fadeMs), label = "iconGlow").value
     // A light bead (white glass) carries dark ink, and the other way round.
-    val beadLight = patch?.let { !it.inkLight } ?: palette.isLight
+    val beadLight = tone?.let { !it.inkLight } ?: palette.isLight
+    val beadTint = if (usePhoto && hasBase) androidx.compose.animation.animateColorAsState(
+        if (beadLight) Color.White else Color(0xFF0E1118), androidx.compose.animation.core.tween(fadeMs), label = "beadTint",
+    ).value else Color.Transparent
     val frost = when {
         !hasBase -> track
         usePhoto && wallpaper != null -> {
-            track.wallpaperIconBase(wallpaper, window, { coordinates.value }, beadLight, palette.accent, glassAmount, base, clearLens, settings, LocalLiquid.current)
+            track.wallpaperIconBase(wallpaper, window, { coordinates.value }, beadTint, glowColor ?: localColor, glassAmount, base, clearLens, settings, LocalLiquid.current)
         }
         clearLens -> Modifier.clearLensRim(glassAmount)
         else -> Modifier.glass(CircleShape, emphasis = glassAmount * if (onGlass) 0.8f else 1f)
     }
-    val tone = patch
     val inkTarget = when (resolvedInk) {
         IconInkStyle.White -> Color.White
         IconInkStyle.Black -> Color.Black
@@ -182,7 +187,7 @@ fun AppIconView(
         IconInkStyle.Luminous -> androidx.compose.ui.graphics.lerp(Color.White, glowColor ?: palette.glow, 0.18f)
     }
     // Ink eases between the patches it passes over (scrolling, a new wallpaper) instead of snapping.
-    val ink by androidx.compose.animation.animateColorAsState(inkTarget, androidx.compose.animation.core.tween(240), label = "iconInk")
+    val ink by androidx.compose.animation.animateColorAsState(inkTarget, androidx.compose.animation.core.tween(fadeMs), label = "iconInk")
     val duo = if (duotone) Modifier
         .graphicsLayer { compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.Offscreen }
         .drawWithContent {
@@ -198,9 +203,12 @@ fun AppIconView(
     }
     // A narrow, cached contrast halo follows only the symbol, not the lens disc. This
     // keeps clear optics legible over bright and dark patches without hiding the photo.
-    val contrastHalo = (inkStyle.isFixed || (tone?.halo ?: 0f) >= 0.1f) &&
+    val support = if (tone != null) androidx.compose.animation.core.animateFloatAsState(
+        tone.halo, androidx.compose.animation.core.tween(fadeMs), label = "iconSupport",
+    ).value else 0f
+    val contrastHalo = (inkStyle.isFixed || support > 0.01f) &&
         settings.iconStyle == IconStyle.Line && icon?.line != null
-    val contrastColor = tone?.let { if (it.inkLight) Color.Black else Color.White } ?: if (ink.luminance() >= 0.42f) Color.Black else Color.White
+    val contrastColor = if (ink.luminance() >= 0.22f) Color.Black else Color.White
     val fullHasBase = hasBase && baseStyle != null
     val glow = Modifier.drawWithCache {
         val r = this.size.minDimension / 2f
@@ -211,7 +219,7 @@ fun AppIconView(
         ) else null
         val halo = icon?.halo
         val haloFilter = if (contrastHalo) ColorFilter.tint(contrastColor) else glowColor?.let { ColorFilter.tint(it) }
-        val haloOpacity = if (contrastHalo) (if (inkStyle.isFixed) 0.60f else 0.85f * (tone?.halo ?: 1f)) else (glowAlpha * 2.2f).coerceAtMost(1f)
+        val haloOpacity = if (contrastHalo) (if (inkStyle.isFixed) 0.60f else 0.85f * support) else (glowAlpha * 2.2f).coerceAtMost(1f)
         val haloSize = if (contrastHalo) (if (icon?.lineIsNative == true) 0.96f else 0.84f) else if (luminous) 1.0f else 0.90f
         onDrawBehind {
             if (light != null) drawCircle(light, radius = r * 0.98f, center = c)
@@ -280,7 +288,7 @@ private fun Modifier.clearLensRim(amount: Float): Modifier = drawWithCache {
 
 /** Two texture samples of the actual patch behind this icon. Scroll updates coordinates, not composition. */
 private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, position: () -> Offset,
-    light: Boolean, accent: Color, amount: Float, base: IconBaseStyle, clearLens: Boolean,
+    tint: Color, accent: Color, amount: Float, base: IconBaseStyle, clearLens: Boolean,
     settings: AtmosSettings = AtmosSettings(), liquid: app.atmos.ui.glass.LiquidField? = null): Modifier = clip(CircleShape).drawWithCache {
     val isLens = base == IconBaseStyle.Lens
     val wallpaper = if (isLens) backdrop.lens else backdrop.blur
@@ -294,7 +302,6 @@ private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, posi
     val inset = IntOffset(((size.width - innerD) / 2).toInt(), ((size.height - innerD) / 2).toInt())
     val circle = Path().apply { addOval(Rect(center = Offset(size.width / 2, size.height / 2), radius = innerD / 2f)) }
     val rimStroke = Stroke(width = (radius * 0.105f).coerceAtLeast(1f))
-    val tint = if (light) Color.White else Color(0xFF0E1118)
     val rimLight = Brush.linearGradient(
         listOf(Color.White.copy(alpha = 0.66f * strength), accent.copy(alpha = 0.22f * strength),
             Color.Black.copy(alpha = 0.35f * strength)),
@@ -317,7 +324,7 @@ private fun Modifier.wallpaperIconBase(backdrop: Backdrop, screen: IntSize, posi
                 // Auto contrast: each bead is tinted just enough that its symbol reads over what is behind it.
                 val (lo, mean, hi) = FrostProgram.behind(backdrop, pos.x, pos.y, size.width, size.height)
                 val tl = 0.2126f * tint.red + 0.7152f * tint.green + 0.0722f * tint.blue
-                val need = if (!light) { val bg = hi * 0.5f + mean * 0.5f; (bg - 0.34f) / (bg - tl).coerceAtLeast(0.05f) }
+                val need = if (tl < 0.5f) { val bg = hi * 0.5f + mean * 0.5f; (bg - 0.34f) / (bg - tl).coerceAtLeast(0.05f) }
                     else { val bg = lo * 0.5f + mean * 0.5f; (0.74f - bg) / (tl - bg).coerceAtLeast(0.05f) }
                 val tintAmount = maxOf(settings.lensTint * (if (clearLens) 0.45f else 1f) * (0.7f + 0.3f * strength), need.coerceIn(0f, 0.82f))
                 drawBead(backdrop, pos.x, pos.y, screen.width, screen.height, settings.lensRefraction * (0.5f + 0.5f * strength),
@@ -410,12 +417,14 @@ internal data class IconTone(
     class Memory { var light: Boolean? = null }
 
     companion object {
-        fun of(g: AdaptiveInk.Ground, accent: Color, memory: Memory): IconTone {
+        fun of(g: AdaptiveInk.Ground, accent: Color, memory: Memory): IconTone =
+            resolve(g, accent, memory.light).also { memory.light = it.inkLight }
+
+        fun resolve(g: AdaptiveInk.Ground, accent: Color, previous: Boolean?): IconTone {
             val a = OkLch.from(accent)
-            val ink = AdaptiveInk.choose(g, a.h.toFloat(), a.c.toFloat(), previous = memory.light)
-            memory.light = ink.light
+            val ink = AdaptiveInk.choose(g, a.h.toFloat(), a.c.toFloat(), previous = previous)
             fun q(v: Float, step: Float) = (v / step).let { kotlin.math.round(it) } * step
-            val glowHue = if (g.chroma > 0.03f) g.hue else a.h.toFloat()
+            val glowHue = ink.hue
             return IconTone(ink.light, q(ink.lightness, 0.02f), q(ink.hue, 6f), q(ink.chroma, 0.01f), q(ink.halo, 0.1f),
                 q(glowHue, 8f), q(maxOf(g.chroma, a.c.toFloat()) * 1.3f, 0.02f).coerceAtMost(0.16f))
         }

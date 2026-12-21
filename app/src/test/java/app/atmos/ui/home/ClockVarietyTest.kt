@@ -128,4 +128,44 @@ class ClockVarietyTest {
         assertTrue(read.axes.first() == ExploreAxis.Subject)
         assertTrue(abs(read.adventure - plain.adventure) > 0.1f)
     }
+
+    @Test fun fallbackReadsTheImageWithoutLabelsOrADownload() {
+        val photos = scenes()
+        val choices = photos.map { scene ->
+            val base = ClockPlanner.Input(RuntimeEnvironment.getApplication(), SceneMaps.of(scene.bitmap), scene.profile.copy(
+                labels = emptyList(), subjectBox = null, subject = FloatArray(0), subjectFine = FloatArray(0),
+            ), null, ClockMode.Balanced, ClockFace.Poster, ClockTweak(), depthAllowed = false,
+                screenW = w.toFloat(), screenH = h.toFloat(), spPx = 2f, dp = 2f, safeTopPx = 60f)
+            val best = ClockGenerator.generate(base, ClockFace.Poster, count = 24, budgetMs = 0).first()
+            val final = ClockPlanner.plan(with(ClockGenerator) { base.with(best.style) })
+            best.style.material to final.y
+        }
+        assertTrue("Only one kind of clock: $choices", choices.map { it.first }.distinct().size >= 3)
+        assertTrue("All clocks at the top: $choices", choices.count { it.second > 0.15f } >= 2)
+    }
+
+    @Test fun anAutomaticFaceRetainsItsSceneEvidence() {
+        val scene = scenes().first()
+        val t = ClockGenerator.traits(input(scene))
+        fun brief(concept: String) = DesignIntent.of(t, SceneSemantics(scene.profile.id, mapOf(concept to 1f)),
+            ClockMode.Balanced, ClockFace.Glass)
+        val rain = brief("rain")
+        val plain = brief("photo")
+        assertTrue(rain.materials.getValue(ClockFace.Glass) > plain.materials.getValue(ClockFace.Glass))
+        assertTrue(brief("flowers").softness > plain.softness)
+        assertTrue(brief("animal").weight < plain.weight)
+        assertTrue(brief("car").tracking < plain.tracking)
+        assertTrue(brief("monochrome").materials != plain.materials)
+    }
+
+    @Test fun exhaustedPoolDoesNotReturnARejectedStyle() {
+        val base = input(scenes().first())
+        val t = ClockGenerator.traits(base)
+        val intent = DesignIntent.of(t, null, base.mode, ClockFace.Poster)
+        val list = ClockGenerator.generate(base, ClockFace.Poster, count = 16, budgetMs = 0)
+        assertTrue(list.isNotEmpty())
+        assertTrue(ClockGenerator.order(list, intent, avoid = list).isEmpty())
+        val next = ClockGenerator.generate(base, ClockFace.Poster, count = 16, budgetMs = 0, round = 1, avoid = list)
+        assertTrue(next.isNotEmpty() && next.all { n -> list.all { ClockGenerator.distinct(it, n) } })
+    }
 }

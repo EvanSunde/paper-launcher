@@ -411,9 +411,13 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
             }.getOrNull()
         }.orEmpty()
         if (generated?.first == genKey) generated = genKey to (list + more)
-        rounds = round
+        rounds = if (more.isEmpty()) 6 else round
     }
-    val pick = styles?.takeIf { it.isNotEmpty() }?.let { it[stepped.mod(it.size)] }
+    // Hold the last choice during a refill. Only wrap once exploration is exhausted.
+    val shownIndex = styles?.takeIf { it.isNotEmpty() }?.let {
+        if (rounds >= 6) stepped.mod(it.size) else stepped.coerceIn(0, it.lastIndex)
+    } ?: 0
+    val pick = styles?.getOrNull(shownIndex)
     val style = if (lockedComposition != null && (edit == null || edit.useLock)) lockedComposition.style
         else pick?.style ?: generated?.second?.firstOrNull()?.style?.takeIf { generative }
     androidx.compose.runtime.SideEffect { if (edit == null) ClockTypeEcho.style = style }
@@ -463,8 +467,10 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     val splitPlanes = splitPlaneResult?.takeIf { it.first === bitmap }?.second.orEmpty()
     val palette = LocalPalette.current
     val inkMemory = remember(sourceProfile?.id) { InkMemory() }
-    val ink = remember(palette, placement.ink, placement.backdropLuma) {
-        placement.ink?.let { toneInk(palette, it.steadied(inkMemory)) } ?: regionalInk(palette, placement.backdropLuma)
+    val stableInk = remember(inkMemory, placement.ink) { placement.ink?.steadied(inkMemory) }
+    val shownPlacement = remember(placement, stableInk) { if (stableInk == placement.ink) placement else placement.copy(ink = stableInk) }
+    val ink = remember(palette, stableInk, placement.backdropLuma) {
+        stableInk?.let { toneInk(palette, it) } ?: regionalInk(palette, placement.backdropLuma)
     }
     val subjectCoverage = profile?.subjectCoverage ?: 0f
     val stage = scene?.let { s ->
@@ -507,13 +513,13 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
         selectedLayer == ClockLayer.Far -> "More of the scenery covers the clock; digits remain readable."
         else -> "The subject covers the clock; digits remain readable."
     }
-    return ClockSetup(scene, sourceProfile, face, autoFace, mode, placement, ink, stage, status, mapsNow,
+    return ClockSetup(scene, sourceProfile, face, autoFace, mode, shownPlacement, ink, stage, status, mapsNow,
         settled = !reading, modelOnlyClock = chosenUsesModel, spatialForeground = displayedForeground, glassLook = glass,
         chosenLayer = selectedLayer, layerMessage = layerMessage, spatialReady = depthMap != null,
         splitHoursLayer = hoursLayer, splitMinutesLayer = minutesLayer, splitPlanes = splitPlanes,
         splitModelSubject = foreground, splitUsesModelSubject = onlyModel,
         style = style, locked = lockedComposition != null, lockShown = lockApplies,
-        styleCount = styles?.size ?: 0, styleIndex = styles?.takeIf { it.isNotEmpty() }?.let { stepped.mod(it.size) } ?: 0)
+        styleCount = styles?.size ?: 0, styleIndex = shownIndex)
 }
 
 // ------------------------------------------------------------------------------------------------- the stage
@@ -768,8 +774,11 @@ fun rememberShownSetup(setup: ClockSetup): Pair<ClockSetup, State<Float>> {
 
 /** The ink's main colours glide to new values instead of switching. */
 @Composable
-private fun animatedInk(ink: AtmosPalette): AtmosPalette {
-    val strength = LocalSettings.current.clockInkTint
+internal fun animatedSupport(target: Float): Float =
+    androidx.compose.animation.core.animateFloatAsState(target, androidx.compose.animation.core.tween(320), label = "inkSupport").value
+
+@Composable
+internal fun animatedInk(ink: AtmosPalette, strength: Float = LocalSettings.current.clockInkTint): AtmosPalette {
     val toned = remember(ink, strength) {
         fun tint(color: Color): Color {
             if (strength >= 0.999f) return color
@@ -871,7 +880,7 @@ private fun HomeClockBody(
     val ax = pose.x.value
     val asc = pose.scale.value
     val ink = animatedInk(setup.ink)
-    val halo = p.ink?.halo ?: 0f
+    val halo = animatedSupport(p.ink?.halo ?: 0f)
     BoxWithConstraints(clockMotion(modifier.fillMaxSize(), motion, visible, clockPx, sink)) {
         val height = constraints.maxHeight
         val width = constraints.maxWidth
@@ -993,8 +1002,10 @@ private fun SplitHomeClock(
                     if (independent || (pass == 0) == at.behind) {
                         val x = (at.x * width).toInt()
                         val y = y(at)
-                        val partMemory = remember(index) { InkMemory() }
-                        val partInk = animatedInk(at.ink?.let { toneInk(palette, it.steadied(partMemory)) } ?: setup.ink)
+                        val partMemory = remember(setup.profile?.id, index) { InkMemory() }
+                        val part = remember(partMemory, at.ink) { at.ink?.steadied(partMemory) }
+                        val partInk = animatedInk(part?.let { toneInk(palette, it) } ?: setup.ink)
+                        val partHalo = animatedSupport(part?.halo ?: 0f)
                         val drawLayer = if (occlude) {
                             Modifier.onGloballyPositioned { viewOrigins[index].value = it.positionInWindow() }
                                 .splitMaskLayer({ drawRects[index].value }, { viewOrigins[index].value })
@@ -1006,7 +1017,7 @@ private fun SplitHomeClock(
                                 stage = setup.stage, tilt = { motion.tilt.value }, reveal = { motion.reveal.floatValue },
                                 revealKey = motion.revealKey.value, lowPower = controller.lowPower, glassFinish = LocalSettings.current.clockGlassFrost, waterFlow = LocalSettings.current.waterFlow, waterReacts = LocalSettings.current.waterMotion, active = { controller.drawerProgress < 0.05f && controller.stationProgress < 0.05f },
                                 part = if (index == 0) ClockPart.Hours else ClockPart.Minutes,
-                                halo = at.ink?.halo ?: 0f, maxWidth = maxWidth, glassLook = setup.glassLook,
+                                halo = partHalo, maxWidth = maxWidth, glassLook = setup.glassLook,
                                 perspectiveStrength = LocalSettings.current.clockPerspectiveStrength, perspectiveSurface = setup.placement.surface,
                                 style = setup.style, digitMotion = LocalSettings.current.clockDigitMotion,
                                 modifier = Modifier.offset { IntOffset(x, y) }

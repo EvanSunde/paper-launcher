@@ -41,4 +41,14 @@ class DrawerTintTest {
             }
         }
     }
+
+    @Test fun localLightChangesTintWithinATheme() {
+        val bands = (0..10).map {
+            val y = it / 10f
+            val patch = app.atmos.wallpaper.WallpaperMap.Region(y, 0.2f, 0.1f, 260f, 0f, null, y, y)
+            drawerAppearance(AtmosPalette.Default, DrawerTintMode.Wallpaper, 0.8f, "", patch)
+        }
+        assertTrue(bands.map { it.middle }.distinct().size > 7)
+        assertTrue(bands.all { Contrast.ratio(it.palette.onGlass, it.middle.copy(alpha = 1f)) >= 4.5 })
+    }
 }

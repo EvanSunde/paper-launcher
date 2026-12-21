@@ -51,32 +51,41 @@ data class DesignIntent(
             fun s(id: String) = sem?.score(id) ?: 0f
             fun any(vararg k: String) = t.labels.any { l -> k.any { l.contains(it) } }
             // Measurements stand in for concepts when the image model hasn't read the photo.
+            val photographic = s(SceneConcepts.PHOTO)
+            val pet = s(SceneConcepts.ANIMAL)
+            val floral = s(SceneConcepts.FLOWERS)
+            val vehicle = s(SceneConcepts.CAR)
+            val mono = s(SceneConcepts.MONOCHROME)
+            val upright = ((t.lines.vertical - 0.10f) * 4f).coerceIn(0f, 1f)
+            val horizontal = ((t.lines.level - 0.18f) * 2.5f).coerceIn(0f, 1f)
+            val detail = ((t.texture - 0.08f) * 5f).coerceIn(0f, 1f)
+            val vivid = ((t.colorfulness - 0.025f) * 12f).coerceIn(0f, 1f)
             val dark = max(s(SceneConcepts.DARK), ((0.12f - t.brightness) / 0.12f).coerceIn(0f, 1f))
             val bright = max(s(SceneConcepts.BRIGHT), ((t.brightness - 0.35f) / 0.3f).coerceIn(0f, 1f))
             val calm = max(s(SceneConcepts.CALM), ((0.14f - t.texture) / 0.14f).coerceIn(0f, 1f) * t.empty)
             val mountain = max(s(SceneConcepts.MOUNTAIN), if (any("mountain", "cliff", "hill", "glacier", "volcano")) 0.8f else 0f)
-            val portrait = max(s(SceneConcepts.PORTRAIT), if (any("person", "face", "selfie", "woman", "man", "girl", "boy")) 0.8f else 0f)
+            val portrait = max(max(s(SceneConcepts.PORTRAIT), pet * 0.85f), if (any("person", "face", "selfie", "woman", "man", "girl", "boy")) 0.8f else 0f)
             val city = max(max(s(SceneConcepts.CITY), s(SceneConcepts.ARCHITECTURE)), if (any("building", "city", "skyscraper", "tower")) 0.8f else 0f)
             val water = max(max(s(SceneConcepts.OCEAN), s(SceneConcepts.WATER)), max(s(SceneConcepts.BEACH), if (any("sea", "ocean", "lake", "beach", "water")) 0.7f else 0f))
             val forest = max(s(SceneConcepts.FOREST), if (any("forest", "tree", "jungle", "woods")) 0.8f else 0f)
             val sky = max(s(SceneConcepts.SKY), t.skyCalm)
             val art = max(max(s(SceneConcepts.ILLUSTRATION), s(SceneConcepts.ANIME)), max(s(SceneConcepts.WATERCOLOR), s(SceneConcepts.PIXEL)))
             val graphic = max(max(s(SceneConcepts.GRAPHIC), s(SceneConcepts.ABSTRACT)), s(SceneConcepts.MINIMAL))
-            val soft = avg(s(SceneConcepts.DREAMLIKE), s(SceneConcepts.FOG), s(SceneConcepts.WATERCOLOR), s(SceneConcepts.PASTEL), s(SceneConcepts.ANIME), s(SceneConcepts.COZY))
+            val soft = 0.35f * floral + avg(s(SceneConcepts.DREAMLIKE), s(SceneConcepts.FOG), s(SceneConcepts.WATERCOLOR), s(SceneConcepts.PASTEL), s(SceneConcepts.ANIME), s(SceneConcepts.COZY))
             val neon = max(max(s(SceneConcepts.NEON), s(SceneConcepts.CYBERPUNK)), if (t.brightness < 0.08f && t.colorfulness > 0.06f) 0.6f else 0f)
             val night = max(s(SceneConcepts.NIGHT), s(SceneConcepts.SPACE))
             val warm = avg(s(SceneConcepts.GOLDEN), s(SceneConcepts.SUNSET), s(SceneConcepts.COZY), s(SceneConcepts.DESERT)) + t.warmth * 0.5f
             val cool = avg(s(SceneConcepts.SNOW), s(SceneConcepts.RAIN), s(SceneConcepts.NIGHT), s(SceneConcepts.OCEAN))
             val cinematic = max(s(SceneConcepts.CINEMATIC), s(SceneConcepts.FILM))
             val moody = avg(s(SceneConcepts.MOODY), s(SceneConcepts.DARK_FANTASY), s(SceneConcepts.RAIN), dark)
-            val energetic = s(SceneConcepts.ENERGETIC)
-            val wide = avg(s(SceneConcepts.LANDSCAPE), water, s(SceneConcepts.DESERT), sky)
+            val energetic = max(s(SceneConcepts.ENERGETIC), vehicle * 0.8f)
+            val wide = 0.42f * horizontal + avg(s(SceneConcepts.LANDSCAPE), water, s(SceneConcepts.DESERT), sky)
             val subjectSide = t.subjectCenterX >= 0f && abs(t.subjectCenterX - 0.5f) > 0.12f
             val subjectTall = t.subjectHeight > 0.35f
 
-            val weight = (0.9f * mountain + 0.6f * city + 0.5f * energetic + 0.5f * cinematic + 0.4f * moody + 0.3f * graphic -
+            val weight = (0.32f * detail + 0.22f * mono + 0.9f * mountain + 0.6f * city + 0.5f * energetic + 0.5f * cinematic + 0.4f * moody + 0.3f * graphic -
                 0.9f * portrait - 0.7f * soft - 0.5f * art * (1f - graphic) - 0.4f * calm - 0.4f * neon).coerceIn(-1f, 1f)
-            val width = (0.8f * wide + 0.4f * graphic + 0.3f * calm - 0.9f * forest - 0.7f * city - 0.5f * (if (subjectTall) portrait else 0f) -
+            val width = (-0.48f * upright + 0.8f * wide + 0.4f * graphic + 0.3f * calm - 0.9f * forest - 0.7f * city - 0.5f * (if (subjectTall) portrait else 0f) -
                 0.3f * neon).coerceIn(-1f, 1f)
             val scale = (0.8f * mountain + 0.6f * graphic + 0.5f * cinematic + 0.4f * sky + 0.3f * calm - 0.6f * portrait -
                 0.5f * s(SceneConcepts.INTERIOR) - 0.4f * s(SceneConcepts.COZY) + when (mode) { ClockMode.Subtle -> -0.5f; ClockMode.Balanced -> 0f; ClockMode.Expressive -> 0.45f })
@@ -85,31 +94,32 @@ data class DesignIntent(
             val glow = (neon * 1.1f + 0.6f * night + 0.4f * s(SceneConcepts.GOLDEN) + 0.4f * s(SceneConcepts.SUNSET) + 0.3f * s(SceneConcepts.DREAMLIKE)).coerceIn(0f, 1f)
             val translucency = (0.8f * water + 0.5f * s(SceneConcepts.FOG) + 0.4f * s(SceneConcepts.RAIN) + 0.4f * s(SceneConcepts.DREAMLIKE) +
                 0.3f * soft - 0.4f * t.texture * 2f).coerceIn(0f, 1f)
-            val tracking = (0.6f * cinematic + 0.5f * calm + 0.4f * graphic + 0.3f * wide - 0.5f * energetic - 0.3f * city).coerceIn(-1f, 1f)
+            val tracking = (0.22f * photographic + 0.6f * cinematic + 0.5f * calm + 0.4f * graphic + 0.3f * wide - 0.5f * energetic - 0.3f * city).coerceIn(-1f, 1f)
             val adventure = (0.35f + 0.4f * art + 0.3f * graphic + 0.2f * energetic + when (mode) {
                 ClockMode.Subtle -> -0.25f; ClockMode.Balanced -> 0f; ClockMode.Expressive -> 0.3f }).coerceIn(0f, 1f)
 
             val hasSubject = t.subject > 0.04f
             val layouts = mapOf(
-                ClockComposeLayout.Crown to 0.6f + 1.2f * sky + 0.5f * mountain + 0.3f * wide,
+                ClockComposeLayout.Crown to 0.46f + 0.56f * sky + 0.5f * mountain + 0.3f * wide,
                 ClockComposeLayout.Corner to 0.5f + 0.5f * calm + 0.4f * portrait + 0.3f * s(SceneConcepts.INTERIOR) + (if (mode == ClockMode.Subtle) 0.6f else 0f),
-                ClockComposeLayout.Column to 0.3f + (if (subjectSide || subjectTall) 0.7f else 0f) + 0.6f * city + 0.6f * forest + 0.4f * portrait + 0.3f * art,
-                ClockComposeLayout.Middle to 0.35f + 0.8f * wide + 0.5f * graphic + 0.3f * cinematic + (if (t.horizon != null) 0.4f else 0f),
-                ClockComposeLayout.Low to 0.25f + 0.6f * sky * (1f - t.subject) + 0.4f * graphic + 0.3f * calm - 0.3f * (if (t.balanceY > 0.2f) 1f else 0f),
-                ClockComposeLayout.Around to if (hasSubject && t.hasDepth) 0.5f + 0.7f * portrait + 0.5f * mountain + 0.4f * forest else if (hasSubject) 0.3f else 0f,
+                ClockComposeLayout.Column to 0.32f + 1.5f * upright + (if (subjectSide || subjectTall) 0.7f else 0f) + 0.6f * city + 0.6f * forest + 0.4f * portrait + 0.3f * art,
+                ClockComposeLayout.Middle to 0.42f + 0.85f * horizontal + 0.6f * wide + 0.5f * graphic + 0.3f * cinematic + (if (t.horizon != null) 0.4f else 0f),
+                ClockComposeLayout.Low to 0.35f + 0.8f * dark + 0.7f * vehicle + 0.45f * vivid + 0.6f * sky * (1f - t.subject) + 0.4f * graphic + 0.3f * calm - 0.3f * (if (t.balanceY > 0.2f) 1f else 0f),
+                ClockComposeLayout.Around to if (hasSubject && t.hasDepth) 0.9f + 0.7f * portrait + 0.6f * min(t.near, t.far) + 0.5f * mountain + 0.4f * forest else if (hasSubject) 0.3f else 0f,
             ).mapValues { it.value.coerceAtLeast(0f) }
 
             val materials = mapOf(
-                ClockFace.Poster to 1.0f + 0.4f * graphic + 0.3f * mountain,
-                ClockFace.Monolith to 0.25f + 0.8f * mountain + 0.5f * city + 0.4f * cinematic + 0.3f * moody,
-                ClockFace.Outline to 0.3f + 0.6f * calm + 0.5f * night + 0.4f * graphic + 0.3f * portrait,
-                ClockFace.Glass to 0.3f + 0.8f * translucency + 0.4f * soft + 0.3f * s(SceneConcepts.SNOW),
-                ClockFace.Neon to 1.4f * neon + 0.5f * night * dark,
-                ClockFace.Water to 1.3f * water,
-                ClockFace.Cloud to 0.9f * sky * (1f - t.texture * 2f).coerceIn(0f, 1f) + 0.5f * s(SceneConcepts.FOG) + 0.3f * s(SceneConcepts.DREAMLIKE),
-                ClockFace.Window to 0.6f * graphic + 0.5f * art + 0.3f * t.colorfulness * 4f,
-                autoFace to 0.8f,
-            ).mapValues { it.value.coerceAtLeast(0f) }
+                ClockFace.Poster to 0.32f + 0.46f * graphic + 0.22f * photographic + 0.25f * detail,
+                ClockFace.Monolith to 0.22f + 0.8f * mountain + 0.5f * city + 0.4f * cinematic + 0.3f * moody + 0.65f * detail + 0.32f * mono,
+                ClockFace.Outline to 0.22f + 0.6f * calm + 0.5f * night + 0.4f * graphic + 0.3f * portrait + 0.4f * mono,
+                ClockFace.Glass to 0.25f + 0.8f * translucency + 0.4f * soft + 0.3f * s(SceneConcepts.SNOW) + 0.52f * abs(t.warmth) + 0.28f * bright,
+                ClockFace.Neon to 1.4f * neon + 0.5f * night * dark + 0.65f * dark,
+                ClockFace.Water to 1.3f * water + (if (t.horizon != null) 0.56f * horizontal else 0f),
+                ClockFace.Cloud to 0.76f * sky * (1f - t.texture * 2f).coerceIn(0f, 1f) + 0.5f * s(SceneConcepts.FOG) + 0.3f * s(SceneConcepts.DREAMLIKE),
+                ClockFace.Window to 0.6f * graphic + 0.5f * art + 0.9f * vivid + 0.3f * floral,
+            ).toMutableMap()
+            // Keep the evidence for this material even when the legacy auto picker agrees.
+            materials[autoFace] = (materials[autoFace] ?: 0.32f) + 0.12f
 
             // What to explore first: a portrait's relationship with its subject, a landscape's composition.
             val axes = when {

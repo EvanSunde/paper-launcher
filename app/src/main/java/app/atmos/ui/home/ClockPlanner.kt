@@ -353,7 +353,9 @@ object ClockPlanner {
         var darkWorst = 0f
         var sumBusy = 0f
         // Every visible sample of every numeral: the ground the ink is chosen for, continuously.
-        val ground = FloatArray(cols * rows * glyphs.sumOf { it.size / 2 })
+        // Bound the scratch space per pose. Thousands of glyph samples share the same map cells.
+        val hist = IntArray(256)
+        var sumLuma = 0f
         var grounds = 0
         var sumHidden = 0f
         var seen = 0
@@ -378,7 +380,11 @@ object ClockPlanner {
                     light += (1f - (0.93f / (l + 0.05f)) / 4.5f).coerceIn(0f, 1f) * weight
                     dark += (1f - ((l + 0.05f) / 0.075f) / 4.5f).coerceIn(0f, 1f) * weight
                     visible += weight
-                    if (weight > 0.5f && grounds < ground.size) ground[grounds++] = l
+                    if (weight > 0.5f) {
+                        hist[(l * 255f + 0.5f).toInt().coerceIn(0, 255)]++
+                        grounds++
+                        sumLuma += l
+                    }
                     sumBusy += inp.maps.busy[at] * weight
                     count++
                 }
@@ -399,7 +405,17 @@ object ClockPlanner {
         val contrastCost = min(lightWorst, darkWorst)
         val reward = if (behind) 0.11f + min(hidden, 0.18f) * 0.48f else 0f
         val light = lightWorst <= darkWorst
-        val adaptive = AdaptiveInk.choose(AdaptiveInk.ground(ground, grounds, busy = sumBusy / seen), 0f, 0f, force = light)
+        fun percentile(q: Float): Float {
+            var k = (grounds * q).toInt()
+            for (i in hist.indices) {
+                k -= hist[i]
+                if (k < 0) return i / 255f
+            }
+            return 0.5f
+        }
+        val mean = if (grounds == 0) 0.5f else sumLuma / grounds
+        val ground = AdaptiveInk.Ground(min(mean, percentile(0.12f)), mean, max(mean, percentile(0.88f)), busy = sumBusy / seen)
+        val adaptive = AdaptiveInk.choose(ground, 0f, 0f, force = light)
         val ink = InkPlan(light, max((contrastCost * 1.25f).coerceIn(0f, 1f), adaptive.halo * 0.85f),
             lightness = adaptive.lightness, margin = (abs(lightWorst - darkWorst) * 3f).coerceIn(0f, 1f))
         return GlyphRead(contrastCost * 0.72f + sumBusy / seen * 0.22f - reward, ink, contrastCost)

@@ -10,7 +10,7 @@ import kotlin.math.sin
 
 /**
  * One continuous answer to "what ink reads on this patch", shared by the clock, the date and glance line
- * and every icon. Nothing here is a switch:
+ * and every icon. The two readable ranges overlap through halo support.
  *
  * - **lightness** follows the ground: on deep shadow a light ink can stay soft and tinted; as the ground
  *   brightens it climbs toward white and gives up colour. Dark ink does the mirror image.
@@ -71,7 +71,9 @@ object AdaptiveInk {
         // Achieved contrast with this ink, against the worst side; the halo makes up what is missing.
         val inkY = lightness * lightness * lightness
         val achieved = if (light) (inkY + 0.05f) / (bright + 0.05f) else (dark + 0.05f) / (inkY + 0.05f)
-        val halo = (smooth(7f, 2.6f, achieved) + g.busy * 0.55f).coerceIn(0f, 1f)
+        // Give both polarities the same support near a crossover, including the entire dead zone.
+        val support = (smooth(7f, 2.6f, achieved) + g.busy * 0.55f).coerceIn(0f, 1f)
+        val halo = max(support, smooth(0.95f, DEAD_ZONE, abs(pref)))
         return Ink(light, lightness, hue, chroma, halo, margin, achieved)
     }
 

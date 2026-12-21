@@ -51,4 +51,15 @@ class AdaptiveInkTest {
         assertTrue("hue ${ink.hue}", d < 60f)
         assertTrue(ink.chroma > 0.03f)
     }
+
+    @Test fun haloStaysContinuousAcrossBothPolarityChanges() {
+        for (range in listOf(0..255, 255 downTo 0)) {
+            var prev: AdaptiveInk.Ink? = null
+            for (v in range) {
+                val ink = AdaptiveInk.choose(flat(v), 285f, 0.08f, previous = prev?.light)
+                prev?.let { assertTrue("Halo jump at $v", abs(ink.halo - it.halo) < 0.08f) }
+                prev = ink
+            }
+        }
+    }
 }
