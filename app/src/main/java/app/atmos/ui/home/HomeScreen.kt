@@ -219,7 +219,8 @@ fun HomeContent(controller: LauncherController, glance: GlanceState, setup: Cloc
     val glanceInk = remember(setup.maps, inkY / 16, bias, screenH) {
         setup.maps?.let { ClockPlanner.glanceInk(it, (inkY.toFloat() / screenH).coerceIn(0f, 1f), bias) }
     }
-    val glancePalette = remember(setup.ink, glanceInk) { glanceInk?.let { toneInk(setup.ink, it.light) } ?: setup.ink }
+    val glanceMemory = remember { InkMemory() }
+    val glancePalette = remember(setup.ink, glanceInk) { glanceInk?.let { toneInk(setup.ink, it.steadied(glanceMemory)) } ?: setup.ink }
     val glanceShadow = glanceInk?.halo ?: 0f
     val float = with(density) { 10.dp.toPx() }
 

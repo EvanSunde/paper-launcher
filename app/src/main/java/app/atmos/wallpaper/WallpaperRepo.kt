@@ -69,6 +69,8 @@ data class WallConfig(
     val nightDarker: Boolean = true,
     /** Let what you keep and skip steer which wallpaper comes next (rotation only; never the design). */
     val tasteRotation: Boolean = true,
+    /** Rotate only through favourites (when there are any). */
+    val favoritesOnly: Boolean = false,
     val favorites: Set<String> = emptySet(),
     val banned: Set<String> = emptySet(),
 )
@@ -194,6 +196,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         val all = _entries.value.values
         val inList = all.filter { e -> e.source in p.folders || e.id in p.images || (p.folders.isEmpty() && p.images.isEmpty()) }
             .filter { it.id !in cfg.banned }
+            .let { l -> if (cfg.favoritesOnly) l.filter { it.id in cfg.favorites }.ifEmpty { l } else l }
         val q = p.query.trim()
         return if (q.isEmpty()) inList.sortedBy { it.uri } else inList.filter { e -> analyzer.cached(e.id)?.let { SmartQuery.matches(it, q) } ?: true }.sortedBy { it.uri }
     }
@@ -254,6 +257,11 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
     fun setOrder(o: Order) = scope.launch(io) { update { it.copy(order = o) }; bag.clear() }
     fun setNightDarker(v: Boolean) = scope.launch(io) { update { it.copy(nightDarker = v) } }
     fun setTasteRotation(v: Boolean) = scope.launch(io) { update { it.copy(tasteRotation = v) } }
+    fun setFavoritesOnly(v: Boolean) = scope.launch(io) { update { it.copy(favoritesOnly = v) }; bag.clear() }
+    /** Favourites that still exist, in library order. */
+    fun favoriteEntries(cfg: WallConfig = _config.value): List<WallEntry> = _entries.value.values.filter { it.id in cfg.favorites }.sortedBy { it.uri }
+    /** Wallpapers marked "Never show" that still exist. */
+    fun bannedEntries(cfg: WallConfig = _config.value): List<WallEntry> = _entries.value.values.filter { it.id in cfg.banned }.sortedBy { it.uri }
     fun setActivePlaylist(id: String) = scope.launch(io) { update { it.copy(active = id) }; bag.clear(); advance(manual = false) }
 
     fun upsertPlaylist(p: Playlist) = scope.launch(io) {
@@ -590,7 +598,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
         val o = JSONObject().apply {
             put("v", 1)
             put("active", c.active); put("rotation", c.rotation.name); put("colorPolicy", c.colorPolicy.name)
-            put("order", c.order.name); put("nightDarker", c.nightDarker); put("tasteRotation", c.tasteRotation)
+            put("order", c.order.name); put("nightDarker", c.nightDarker); put("tasteRotation", c.tasteRotation); put("favoritesOnly", c.favoritesOnly)
             put("favorites", JSONArray(c.favorites.toList())); put("banned", JSONArray(c.banned.toList()))
             put("playlists", JSONArray(c.playlists.map { p ->
                 JSONObject().put("id", p.id).put("name", p.name).put("query", p.query).put("when", JSONArray(p.whenContexts.toList()))
@@ -618,6 +626,7 @@ class WallpaperRepo(private val context: Context, private val scope: CoroutineSc
                 order = runCatching { Order.valueOf(o.getString("order")) }.getOrDefault(Order.Shuffle),
                 nightDarker = o.optBoolean("nightDarker", true),
                 tasteRotation = o.optBoolean("tasteRotation", true),
+                favoritesOnly = o.optBoolean("favoritesOnly", false),
                 favorites = strs(o.optJSONArray("favorites")).toSet(), banned = strs(o.optJSONArray("banned")).toSet(),
             )
             val ea = o.optJSONArray("entries")

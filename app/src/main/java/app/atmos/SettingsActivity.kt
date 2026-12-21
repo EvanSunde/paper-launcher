@@ -279,6 +279,7 @@ class SettingsActivity : ComponentActivity() {
         SettingMatch("Wallpaper location", Page.Wallpaper, "Show Paper wallpapers on", "Home only lock screen wallpaper"),
         SettingMatch("At a glance", Page.Home, "At a glance", "glance relevance situation meeting timer navigation delivery missed call reply suggestions actions shortcuts private hide details sensitive"),
         SettingMatch("Icons and glow", Page.Look, "Icons", "icon style color pack ring luminous duotone two tone glowing"),
+        SettingMatch("Favourite wallpapers", Page.Wallpaper, "Favourites", "favorite favourite heart liked wallpapers only favourites never shown hidden banned not interested"),
         SettingMatch("Find wallpapers", Page.Wallpaper, "Find wallpapers", "search describe similar like this wallpaper understanding clip"),
         SettingMatch("Learn how I choose", Page.Privacy, "How you choose", "prediction learned ranking model suggestions dock"),
         SettingMatch("Icon look", Page.Look, "Icon look", "icon preset original wallpaper glass brand adaptive"),
@@ -827,8 +828,15 @@ class SettingsActivity : ComponentActivity() {
                 }
             }
         }
-        if (wall.banned.isNotEmpty()) SettingsSection("Never shown wallpapers") {
-            wall.banned.forEach { k -> ItemRow(k.substringBefore('/'), null, "Allow") { atmos.wallpapers.unban(k) } }
+        val wallEntries by atmos.wallpapers.entries.collectAsStateWithLifecycle()
+        val favs = remember(wall, wallEntries) { atmos.wallpapers.favoriteEntries(wall).map { it.id } }
+        SettingsSection("Favourites", if (favs.isEmpty()) "Tap the heart in the wallpaper sheet to keep one here." else "Tap one to show it now.") {
+            if (favs.isNotEmpty()) app.atmos.settings.Thumbs(favs) { atmos.wallpapers.select(it) }
+            ToggleRow("Rotate only through favourites", wall.favoritesOnly, enabled = favs.isNotEmpty()) { atmos.wallpapers.setFavoritesOnly(it) }
+        }
+        val hidden = remember(wall, wallEntries) { atmos.wallpapers.bannedEntries(wall).map { it.id } }
+        if (hidden.isNotEmpty()) SettingsSection("Never shown", "Tap one to show it again.") {
+            app.atmos.settings.Thumbs(hidden) { atmos.wallpapers.unban(it) }
         }
     }
 

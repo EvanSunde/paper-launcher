@@ -396,6 +396,23 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     }
     val styles = generated?.takeIf { it.first == genKey }?.second?.takeIf { generative }
     val stepped = if (edit != null) edit.styleIndex else controller.clockStyleIndex?.takeIf { it.first == sourceProfile?.id }?.second ?: 0
+    // Regenerate is a real search: near the end of what was composed, a new round runs with a new seed,
+    // told to stay away from every design already in the list (the ones you've seen and passed over).
+    var rounds by remember(genKey) { mutableIntStateOf(0) }
+    LaunchedEffect(genKey, stepped >= (styles?.size ?: Int.MAX_VALUE) - 2, rounds) {
+        val list = styles ?: return@LaunchedEffect
+        if (!generative || list.isEmpty() || stepped < list.size - 2 || rounds >= 6) return@LaunchedEffect
+        val base = baseInput(selectedFace ?: autoFace, genTweak)
+        val round = rounds + 1
+        val more = withContext(Dispatchers.Default) {
+            runCatching {
+                ClockGenerator.generate(base, autoFace, selectedFace, sceneGeometry, seed = base.profile.id.hashCode() + round * 7907,
+                    semantics = semantics, avoid = list, round = round)
+            }.getOrNull()
+        }.orEmpty()
+        if (generated?.first == genKey) generated = genKey to (list + more)
+        rounds = round
+    }
     val pick = styles?.takeIf { it.isNotEmpty() }?.let { it[stepped.mod(it.size)] }
     val style = if (lockedComposition != null && (edit == null || edit.useLock)) lockedComposition.style
         else pick?.style ?: generated?.second?.firstOrNull()?.style?.takeIf { generative }
@@ -445,8 +462,9 @@ fun rememberClockSetup(controller: LauncherController, settings: AtmosSettings):
     }
     val splitPlanes = splitPlaneResult?.takeIf { it.first === bitmap }?.second.orEmpty()
     val palette = LocalPalette.current
+    val inkMemory = remember(sourceProfile?.id) { InkMemory() }
     val ink = remember(palette, placement.ink, placement.backdropLuma) {
-        placement.ink?.let { toneInk(palette, it.light, it.tintHue, it.tintChroma) } ?: regionalInk(palette, placement.backdropLuma)
+        placement.ink?.let { toneInk(palette, it.steadied(inkMemory)) } ?: regionalInk(palette, placement.backdropLuma)
     }
     val subjectCoverage = profile?.subjectCoverage ?: 0f
     val stage = scene?.let { s ->
@@ -975,7 +993,8 @@ private fun SplitHomeClock(
                     if (independent || (pass == 0) == at.behind) {
                         val x = (at.x * width).toInt()
                         val y = y(at)
-                        val partInk = animatedInk(at.ink?.let { toneInk(palette, it.light, it.tintHue, it.tintChroma) } ?: setup.ink)
+                        val partMemory = remember(index) { InkMemory() }
+                        val partInk = animatedInk(at.ink?.let { toneInk(palette, it.steadied(partMemory)) } ?: setup.ink)
                         val drawLayer = if (occlude) {
                             Modifier.onGloballyPositioned { viewOrigins[index].value = it.positionInWindow() }
                                 .splitMaskLayer({ drawRects[index].value }, { viewOrigins[index].value })

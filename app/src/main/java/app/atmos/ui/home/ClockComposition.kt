@@ -38,6 +38,7 @@ data class ClockComposition(val face: ClockFace, val style: ClockStyle?, val mod
 
         private fun InkPlan.json(): JSONObject = JSONObject().put("light", light).put("halo", halo.toDouble())
             .put("tintHue", tintHue?.toDouble()).put("tintChroma", tintChroma.toDouble())
+            .put("lightness", lightness?.toDouble()).put("margin", margin.toDouble())
 
         private fun PartAt.json(): JSONObject = JSONObject().put("x", x.toDouble()).put("y", y.toDouble())
             .put("scale", scale.toDouble()).put("behind", behind).put("ink", ink?.json())
@@ -45,7 +46,8 @@ data class ClockComposition(val face: ClockFace, val style: ClockStyle?, val mod
         private fun JSONObject.f(k: String) = getDouble(k).toFloat()
         private fun JSONObject.fOrNull(k: String) = if (has(k) && !isNull(k)) getDouble(k).toFloat() else null
 
-        private fun ink(o: JSONObject?): InkPlan? = o?.let { InkPlan(it.getBoolean("light"), it.f("halo"), it.fOrNull("tintHue"), it.optDouble("tintChroma", 0.0).toFloat()) }
+        private fun ink(o: JSONObject?): InkPlan? = o?.let { InkPlan(it.getBoolean("light"), it.f("halo"), it.fOrNull("tintHue"), it.optDouble("tintChroma", 0.0).toFloat(),
+            it.fOrNull("lightness"), it.optDouble("margin", 1.0).toFloat()) }
 
         private fun part(o: JSONObject) = PartAt(o.f("x"), o.f("y"), o.f("scale"), o.optBoolean("behind"), ink(o.optJSONObject("ink")))
 
