@@ -241,6 +241,7 @@ internal data class IconLook(
     val tint: Float = 0.35f,
     val backing: Boolean = false,
     val size: Dp = 50.dp,
+    val autoContrast: Boolean = true,
 )
 
 private val sampleHues = listOf(Color(0xFF5BD38A), Color(0xFF5AA7FF), Color(0xFFFFB45A), Color(0xFFFF6FA8), Color(0xFFFF6A5A))
@@ -253,10 +254,12 @@ internal fun IconPreview(rows: List<Pair<String?, IconLook>>, description: Strin
         Canvas(Modifier.matchParentSize()) { drawCover(image) }
         Box(Modifier.matchParentSize().background(Color.Black.copy(alpha = 0.12f)))
         Column(Modifier.fillMaxWidth().padding(vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            rows.forEach { (caption, look) ->
+            rows.forEachIndexed { row, (caption, look) ->
                 caption?.let { Text(it, Modifier.padding(start = 16.dp), color = Color.White.copy(alpha = 0.82f), style = MaterialTheme.typography.labelSmall) }
                 Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly, verticalAlignment = Alignment.CenterVertically) {
-                    SettingsIcons.samples.forEachIndexed { i, icon -> SampleIcon(icon, i, look) }
+                    SettingsIcons.samples.forEachIndexed { i, icon ->
+                        SampleIcon(icon, i, look, image, (i + 0.5f) / SettingsIcons.samples.size, (row + 0.5f) / rows.size)
+                    }
                 }
             }
         }
@@ -264,15 +267,24 @@ internal fun IconPreview(rows: List<Pair<String?, IconLook>>, description: Strin
 }
 
 @Composable
-internal fun SampleIcon(icon: ImageVector, index: Int, look: IconLook) {
+private fun SampleIcon(icon: ImageVector, index: Int, look: IconLook, image: ImageBitmap, x: Float, y: Float = 0.5f) {
     val palette = LocalPreviewPalette.current
     val hue = sampleHues[index % sampleHues.size]
-    val glowColor = when (look.glow) { GlowSource.Wallpaper -> palette.glow.copy(alpha = 1f); GlowSource.App -> hue; GlowSource.Off -> Color.Transparent }
+    val adaptive = look.autoContrast && look.style == IconStyle.Line &&
+        (look.ink == IconInkStyle.Auto || look.ink == IconInkStyle.Wallpaper)
+    val tone = remember(image, x, y, adaptive, palette) {
+        if (!adaptive) null else {
+            val backdrop = app.atmos.ui.glass.Backdrop(image, image.width, image.height, 0f)
+            app.atmos.ui.glass.FrostProgram.iconField(backdrop)?.let { field ->
+                app.atmos.core.color.IconContrast(palette.accent, palette.isLight).resolve(field.sample(x, y, 0.16f, 0.25f))
+            }
+        }
+    }
+    val glowColor = when (look.glow) { GlowSource.Wallpaper -> tone?.glow ?: palette.glow.copy(alpha = 1f); GlowSource.App -> hue; GlowSource.Off -> Color.Transparent }
     val ink = when (look.ink) {
         IconInkStyle.White -> Color.White
         IconInkStyle.Black -> Color(0xFF121318)
-        IconInkStyle.Wallpaper -> lerp(palette.accent, Color.White, 0.35f)
-        IconInkStyle.Auto -> if (look.base == IconBaseStyle.None) lerp(palette.accent, Color.White, 0.35f) else Color.White
+        IconInkStyle.Wallpaper, IconInkStyle.Auto -> tone?.ink ?: palette.accent
         // Preview approximations: Duotone leans to the wallpaper's second tone, Luminous to near-white light.
         IconInkStyle.Duotone -> lerp(palette.accent, palette.glow.copy(alpha = 1f), if (index % 2 == 0) 0.2f else 0.7f)
         IconInkStyle.Luminous -> lerp(Color.White, palette.glow.copy(alpha = 1f), 0.15f)
@@ -286,6 +298,9 @@ internal fun SampleIcon(icon: ImageVector, index: Int, look: IconLook) {
             if (look.glow != GlowSource.Off && look.glowIntensity > 0f) {
                 val spread = r * (0.75f + look.glowDiffusion * 0.75f)
                 drawCircle(Brush.radialGradient(listOf(glowColor.copy(alpha = (0.75f - 0.3f * look.glowDiffusion) * look.glowIntensity), Color.Transparent), c, spread), spread, c)
+            }
+            if (tone != null && look.base != IconBaseStyle.None) {
+                drawCircle((if (palette.isLight) Color.White else Color.Black).copy(alpha = tone.tint), r, c)
             }
             when (look.base) {
                 IconBaseStyle.None -> Unit
@@ -328,7 +343,7 @@ internal fun DockPreview(iconDp: Float, count: Int, rightAligned: Boolean, panel
             .then(if (panel) Modifier.clip(RoundedCornerShape(28.dp)).background(Color.White.copy(alpha = 0.14f))
                 .border(1.dp, Color.White.copy(alpha = 0.2f), RoundedCornerShape(28.dp)) else Modifier).padding(horizontal = 6.dp, vertical = 4.dp)) {
             Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                SettingsIcons.samples.take(count.coerceIn(1, 5)).forEachIndexed { i, icon -> SampleIcon(icon, i, look.copy(size = (iconDp * 0.86f).dp)) }
+                SettingsIcons.samples.take(count.coerceIn(1, 5)).forEachIndexed { i, icon -> SampleIcon(icon, i, look.copy(size = (iconDp * 0.86f).dp), image, (i + 0.5f) / count.coerceIn(1, 5)) }
             }
         }
     }
@@ -348,7 +363,7 @@ internal fun DrawerPreview(tint: Color?, tintStrength: Float, frost: Boolean, ic
             Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                 listOf("Phone", "Messages", "Camera", "Music", "Maps").take(n).forEachIndexed { i, name ->
                     Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.padding(horizontal = tilePadding.dp / 2)) {
-                        SampleIcon(SettingsIcons.samples[i], i, look.copy(size = iconDp.dp * 0.9f))
+                        SampleIcon(SettingsIcons.samples[i], i, look.copy(size = iconDp.dp * 0.9f), image, (i + 0.5f) / n)
                         if (labels) Text(name, color = Color.White.copy(alpha = 0.86f), fontSize = 11.sp, maxLines = 1)
                     }
                 }

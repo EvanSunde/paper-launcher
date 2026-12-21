@@ -31,6 +31,7 @@ const val MAX_PREDICTED_DOCK_APPS = 5
 
 @Immutable
 data class AtmosSettings(
+    val iconAutoContrast: Boolean = true,
     val iconStyle: IconStyle = IconStyle.Line,
     val glowSource: GlowSource = GlowSource.Wallpaper,
     val glowIntensity: Float = 0.6f,
@@ -226,6 +227,7 @@ class SettingsStore(context: Context) {
     }
 
     private fun read() = AtmosSettings(
+        iconAutoContrast = prefs.getBoolean("iconAutoContrast", true),
         iconStyle = enumOr(prefs.getString("iconStyle", null), IconStyle.Line),
         glowSource = enumOr(prefs.getString("glowSource", null), GlowSource.Wallpaper),
         drawerBounce = prefs.getBoolean("drawerBounce", true),
@@ -346,6 +348,7 @@ class SettingsStore(context: Context) {
 
     private fun write(s: AtmosSettings) {
         prefs.edit()
+            .putBoolean("iconAutoContrast", s.iconAutoContrast)
             .putString("iconStyle", s.iconStyle.name)
             .putString("glowSource", s.glowSource.name)
             .putFloat("glowIntensity", s.glowIntensity)

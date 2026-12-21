@@ -75,6 +75,12 @@ internal object FrostProgram {
         }.getOrNull()?.also { luma[b] = it }
     }
 
+    /** Fallback while a new photo is being analysed. Share the same cached brightness samples. */
+    fun iconField(backdrop: Backdrop): app.atmos.core.color.IconField? {
+        val bitmap = runCatching { backdrop.blur.asAndroidBitmap() }.getOrNull() ?: return null
+        return grid(bitmap)?.let { app.atmos.core.color.IconField(6, 12, it) }
+    }
+
     /** Darkest, mean and brightest brightness behind a screen rectangle. */
     fun behind(backdrop: Backdrop, x: Float, y: Float, w: Float, h: Float): Triple<Float, Float, Float> {
         val b = runCatching { backdrop.blur.asAndroidBitmap() }.getOrNull() ?: return Triple(0.5f, 0.5f, 0.5f)

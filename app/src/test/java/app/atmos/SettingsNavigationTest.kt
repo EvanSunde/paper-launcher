@@ -35,6 +35,21 @@ class SettingsNavigationTest {
         assertNull(settings.dockIconBaseStyle)
     }
 
+    @Test fun iconAutoContrastIsGlobalSearchableAndPersistent() {
+        val store = compose.activity.atmos.settings
+        val before = store.settings.value
+        assertEquals(true, before.iconAutoContrast)
+        compose.onNodeWithText("Find a setting").performTextInput("flicker")
+        compose.onNodeWithText("Icon auto contrast").performClick()
+        compose.onNodeWithText("Icon auto contrast").performScrollTo().performClick()
+        compose.waitForIdle()
+        assertEquals(before.copy(iconAutoContrast = false), store.settings.value)
+        assertEquals(false, app.atmos.data.SettingsStore(compose.activity).settings.value.iconAutoContrast)
+        compose.onNodeWithText("Icon auto contrast").performClick()
+        compose.waitForIdle()
+        assertEquals(before, store.settings.value)
+    }
+
     @Test fun liquidGlassSearchOpensTheStudioEntry() {
         compose.onNodeWithText("Find a setting").performTextInput("lit edge")
         compose.onNodeWithText("Liquid Glass clock").performClick()
