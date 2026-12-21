@@ -4,10 +4,8 @@ import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.geometry.Offset
@@ -15,7 +13,8 @@ import androidx.compose.ui.geometry.Rect
 import androidx.compose.ui.input.pointer.PointerEventTimeoutCancellationException
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.boundsInRoot
-import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.LayoutCoordinates
+import androidx.compose.ui.layout.onPlaced
 import androidx.compose.ui.graphics.graphicsLayer
 import kotlinx.coroutines.launch
 import androidx.compose.animation.core.Animatable
@@ -34,12 +33,14 @@ fun Modifier.glideTarget(
     onTap: (bounds: Rect) -> Unit,
     onLongPress: (bounds: Rect) -> Unit,
 ): Modifier = composed {
-    var bounds by remember { mutableStateOf(Rect.Zero) }
+    // Resolve the current transform only for the tapped icon, never for every row on scroll.
+    val placed = remember { arrayOfNulls<LayoutCoordinates>(1) }
+    fun bounds() = placed[0]?.takeIf { it.isAttached }?.boundsInRoot()
     val tap by rememberUpdatedState(onTap)
     val long by rememberUpdatedState(onLongPress)
     val press by rememberUpdatedState(onPress)
     this
-        .onGloballyPositioned { bounds = it.boundsInRoot() }
+        .onPlaced { placed[0] = it }
         .pointerInput(key) {
             awaitEachGesture {
                 val down = awaitFirstDown()
@@ -48,13 +49,14 @@ fun Modifier.glideTarget(
                     withTimeout(viewConfiguration.longPressTimeoutMillis) {
                         val up = waitForUpOrCancellation()
                         press(false)
-                        if (up != null) { up.consume(); tap(bounds) }
+                        if (up != null) { up.consume(); bounds()?.let(tap) }
                         false
                     }
                 } catch (_: PointerEventTimeoutCancellationException) {
                     true
                 }
                 if (!longPressed) return@awaitEachGesture
+                val bounds = bounds() ?: return@awaitEachGesture
                 long(bounds)
                 // The icon springs back out as the menu appears, instead of staying pressed while you glide.
                 press(false)

@@ -57,6 +57,7 @@ import app.atmos.ui.common.LocalIconCache
 import app.atmos.ui.common.LocalSettings
 import app.atmos.ui.drawer.Drawer
 import app.atmos.ui.glass.Backdrop
+import app.atmos.ui.glass.prefilterFrost
 import app.atmos.ui.glass.LocalBackdrop
 import app.atmos.ui.glass.LocalGlassSpec
 import app.atmos.ui.glass.LocalLiquid
@@ -190,7 +191,20 @@ fun LauncherRoot(controller: LauncherController) {
     val backdrop = scene?.takeIf { active }?.let { s ->
         // One light for every surface: the shading-derived direction when depth found it, else the brightness side.
         val light = activeMap?.lightSide ?: s.profile.lightSide
-        s.blur?.let { b -> remember(s.bitmap, b, light) { Backdrop(b, s.bitmap.width, s.bitmap.height, light, s.bitmap.asImageBitmap()) } }
+        s.blur?.let { b ->
+            val spread = androidx.compose.ui.platform.LocalDensity.current.density * (3f + 14f * settings.glassBlur)
+            // Reset immediately on a photo change so a late result cannot flash the old wallpaper.
+            val frost by androidx.compose.runtime.key(b, s.bitmap, spread) {
+                produceState(b) {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) value = withContext(Dispatchers.Default) {
+                        runCatching { prefilterFrost(b, s.bitmap.width, s.bitmap.height, spread) }.getOrDefault(b)
+                    }
+                }
+            }
+            remember(s.bitmap, b, light, frost) {
+                Backdrop(b, s.bitmap.width, s.bitmap.height, light, s.bitmap.asImageBitmap(), frost)
+            }
+        }
     }
 
     // First load, and whenever the app list changes (install, uninstall), refill the dock.
@@ -389,10 +403,12 @@ fun LauncherRoot(controller: LauncherController) {
                 Box(
                     Modifier
                         .fillMaxSize()
-                        .offset { if (controller.stationProgress == 0f) IntOffset(100_000, 0) else IntOffset.Zero }
+                        .offset { if (controller.stationOnScreen) IntOffset.Zero else IntOffset(100_000, 0) }
                         .graphicsLayer {
                             val q = controller.stationProgress
                             translationX = (1f - q) * size.width * 0.45f
+                            // The tiles already composite their own fades. Avoid another screen-sized buffer.
+                            compositingStrategy = androidx.compose.ui.graphics.CompositingStrategy.ModulateAlpha
                             alpha = (q * 1.3f).coerceIn(0f, 1f)
                         }
                         .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } },

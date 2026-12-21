@@ -35,7 +35,12 @@ val LocalPalette = compositionLocalOf { AtmosPalette.Default }
  * Atmos live wallpaper is the system wallpaper; otherwise glass falls back to tint only.
  */
 @Immutable
-class Backdrop(val blur: ImageBitmap, val screenWidth: Int, val screenHeight: Int, val lightSide: Float, val lens: ImageBitmap = blur)
+class Backdrop(
+    val blur: ImageBitmap, val screenWidth: Int, val screenHeight: Int, val lightSide: Float,
+    val lens: ImageBitmap = blur,
+    /** Extra glass softness, prefiltered at blur resolution. Lenses and contrast still use the original. */
+    val frost: ImageBitmap = blur,
+)
 
 val LocalBackdrop = compositionLocalOf<Backdrop?> { null }
 

@@ -204,24 +204,35 @@ fun AppIconView(
     // keeps clear optics legible over bright and dark patches without hiding the photo.
     val contrastHalo = (inkStyle.isFixed || field != null) && settings.iconStyle == IconStyle.Line && icon?.line != null
     val contrastColor = if (beadLight) Color.White else Color(0xFF090B12)
-    fun glowAtIcon() = if (baseGlow != null && settings.glowSource == GlowSource.Wallpaper)
-        tone.value?.glow ?: baseGlow else baseGlow
+    // Cache the two alpha gradients across scroll frames. Only the shared tint and halo
+    // strength depend on the current wallpaper patch.
+    val glowTint = remember(baseGlow, settings.glowSource, tone) {
+        derivedStateOf {
+            baseGlow?.let { base ->
+                val color = if (settings.glowSource == GlowSource.Wallpaper) tone.value?.glow ?: base else base
+                ColorFilter.tint(color.copy(alpha = 1f))
+            }
+        }
+    }
     val fullHasBase = hasBase && baseStyle != null
     val glow = Modifier.drawWithCache {
-        val glowColor = glowAtIcon()
-        val support = tone.value?.support ?: 0f
         val r = this.size.minDimension / 2f
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
-        val light = if (icon != null && glowColor != null && glowAlpha > 0.01f) Brush.radialGradient(
-            0f to glowColor.copy(alpha = glowAlpha * 0.55f), 0.55f to glowColor.copy(alpha = glowAlpha * 0.18f), 1f to Color.Transparent,
+        val light = if (icon != null && baseGlow != null && glowAlpha > 0.01f) Brush.radialGradient(
+            0f to Color.White.copy(alpha = glowAlpha * 0.55f), 0.55f to Color.White.copy(alpha = glowAlpha * 0.18f), 1f to Color.Transparent,
             center = c + Offset(0f, r * 0.12f), radius = r * 0.98f,
         ) else null
         val halo = icon?.halo
-        val haloFilter = if (contrastHalo) ColorFilter.tint(contrastColor) else glowColor?.let { ColorFilter.tint(it) }
-        val haloOpacity = if (contrastHalo) (if (inkStyle.isFixed) 0.60f else 0.85f * support) else (glowAlpha * 2.2f).coerceAtMost(1f)
+        val contrastFilter = if (contrastHalo) ColorFilter.tint(contrastColor) else null
         val haloSize = if (contrastHalo) (if (icon?.lineIsNative == true) 0.96f else 0.84f) else if (luminous) 1.0f else 0.90f
         onDrawBehind {
-            if (light != null) drawCircle(light, radius = r * 0.98f, center = c)
+            if (light != null) drawCircle(light, radius = r * 0.98f, center = c, colorFilter = glowTint.value)
+            val haloFilter = contrastFilter ?: glowTint.value
+            val haloOpacity = when {
+                !contrastHalo -> (glowAlpha * 2.2f).coerceAtMost(1f)
+                inkStyle.isFixed -> 0.60f
+                else -> 0.85f * (tone.value?.support ?: 0f)
+            }
             if (halo != null && haloFilter != null && haloOpacity > 0.01f) {
                 val s = (r * 2f * haloSize).toInt()
                 drawImage(
@@ -237,15 +248,14 @@ fun AppIconView(
     // outer box, outside the disc's clip.
     val spread = if (luminous) maxOf(settings.glowDiffusion, 0.7f).coerceIn(0f, 1f) else settings.glowDiffusion.coerceIn(0f, 1f)
     val bloom = Modifier.drawWithCache {
-        val glowColor = glowAtIcon()
         val r = this.size.minDimension / 2f
         val c = Offset(this.size.width / 2f, this.size.height / 2f)
         val outer = r * (1.05f + 0.45f * spread)
-        val brush = if (spread > 0.02f && icon != null && glowColor != null && glowAlpha > 0.01f) Brush.radialGradient(
-            0f to glowColor.copy(alpha = glowAlpha * 0.32f * spread), 0.62f to glowColor.copy(alpha = glowAlpha * 0.10f * spread),
+        val brush = if (spread > 0.02f && icon != null && baseGlow != null && glowAlpha > 0.01f) Brush.radialGradient(
+            0f to Color.White.copy(alpha = glowAlpha * 0.32f * spread), 0.62f to Color.White.copy(alpha = glowAlpha * 0.10f * spread),
             1f to Color.Transparent, center = c, radius = outer,
         ) else null
-        onDrawBehind { if (brush != null) drawCircle(brush, radius = outer, center = c) }
+        onDrawBehind { if (brush != null) drawCircle(brush, radius = outer, center = c, colorFilter = glowTint.value) }
     }
     Box(modifier = modifier.size(size).then(track).then(bloom), contentAlignment = Alignment.Center) {
         val i = icon ?: return@Box

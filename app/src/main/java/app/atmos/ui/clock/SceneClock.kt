@@ -236,6 +236,7 @@ fun SceneClock(
     }
 
     val geo = remember(atlas, shown, face, align, style?.tracking) { geometry(atlas, shown, face, align, style?.tracking) }
+    val change = remember(geo, previous, shown) { DigitChange(geo, previous, shown) }
     val look = remember(style) { style?.let(::lookOf) ?: Look.NONE }
     val k = kSize * (maxWidth / (geo.width * kSize).coerceAtLeast(1f)).coerceAtMost(1f)
     val pos = remember { WindowPos() }
@@ -298,23 +299,20 @@ fun SceneClock(
         }
         if (opacity < 0.99f) native.saveLayerAlpha(-size.width * 0.5f, -size.height * 0.6f, size.width * 1.5f, size.height * 1.6f,
             (opacity * 255).roundToInt())
-        val rollNow = roll.value
+        val d = DrawCtx(this, atlas, geo, change, roll.value, stacked, look)
         if (halo > 0.02f && face != ClockFace.Window && face != ClockFace.Lane) {
             // Readability: a soft glow in the opposite tone, as wide as the background needs.
             val hc = if (ink.isLight) Color.White else Color.Black
-            val dd = DrawCtx(this, atlas, geo, previous, shown, rollNow, stacked, look)
             if (k != 1f) drawContext.transform.scale(k, k, Offset.Zero)
             val spread = atlas.size * 0.025f
             val haloK = if (face == ClockFace.Glass) 0.6f else 1f
-            dd.all(atlas.soft, hc, alpha = 0.42f * halo * haloK)
+            d.all(atlas.soft, hc, alpha = 0.42f * halo * haloK)
             // A fine opposing keyline preserves the stroke on a split light/dark scene without a plate.
-            dd.all(atlas.line, hc, alpha = 0.44f * halo)
-            dd.all(atlas.soft, hc, alpha = 0.28f * halo, dx = spread, dy = spread)
-            dd.all(atlas.soft, hc, alpha = 0.28f * halo, dx = -spread, dy = -spread)
+            d.all(atlas.line, hc, alpha = 0.44f * halo)
+            d.all(atlas.soft, hc, alpha = 0.28f * halo, dx = spread, dy = spread)
+            d.all(atlas.soft, hc, alpha = 0.28f * halo, dx = -spread, dy = -spread)
             if (k != 1f) drawContext.transform.scale(1f / k, 1f / k, Offset.Zero)
         }
-        val prev = previous
-        val d = DrawCtx(this, atlas, geo, prev, shown, rollNow, stacked, look)
         // What is behind the clock: its tone sets how much vibrancy lifts and the glow's colour.
         val behind = if (glowFace) tone.at(stage, pos, geo.width * k, geo.height * k) else null
         val luma = behind?.luma ?: if (ink.isLight) 0.68f else 0.30f
@@ -409,17 +407,12 @@ private fun geometry(a: DigitAtlas, text: String, face: ClockFace, align: Float,
 
 // ---------------------------------------------------------------------------------------------- drawing kit
 
-private class DrawCtx(
-    val s: DrawScope, val a: DigitAtlas, val g: Geometry, val prev: String, text: String, val roll: Float, val stacked: Boolean,
-    val look: Look = Look.NONE,
-) {
+/** Slot matching and stagger depend on the time text, never on the animation frame. */
+private class DigitChange(private val g: Geometry, prev: String, text: String) {
     /** The character each slot showed before, lined up from the right of its line (9:59 → 10:00 keeps the minutes aligned). */
     private val old = arrayOfNulls<Char>(g.slots.size)
-    private val start = FloatArray(g.slots.size)
-    private val span: Float
-
-    /** While drawing a digit in motion: 0 = sharp, 1 = fully softened. Read by [glyph]. */
-    var fading = 0f
+    val start = FloatArray(g.slots.size)
+    val span: Float
 
     init {
         val before = prev.split('\n')
@@ -441,11 +434,21 @@ private class DrawCtx(
 
     /** The digit in slot [k] before the change, or null when it did not change. */
     fun before(k: Int): Char? = old[k]?.takeIf { it != g.slots[k].ch }
+}
+
+private class DrawCtx(
+    val s: DrawScope, val a: DigitAtlas, val g: Geometry, private val change: DigitChange, val roll: Float, val stacked: Boolean,
+    val look: Look = Look.NONE,
+) {
+    /** While drawing a digit in motion: 0 = sharp, 1 = fully softened. Read by [glyph]. */
+    var fading = 0f
+
+    fun before(k: Int) = change.before(k)
 
     /** Eased progress of slot [k]'s change, 0..1. */
     fun progress(k: Int): Float {
         if (roll >= 1f) return 1f
-        val t = ((roll - start[k]) / span).coerceIn(0f, 1f)
+        val t = ((roll - change.start[k]) / change.span).coerceIn(0f, 1f)
         val u = 1f - t
         return 1f - u * u * u
     }

@@ -9,7 +9,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import java.util.WeakHashMap
@@ -41,6 +43,37 @@ data class GlassSpec(
 val LocalGlassSpec = compositionLocalOf { GlassSpec() }
 
 
+/**
+ * Apply the five glass samples once on the small wallpaper texture instead of at every screen
+ * pixel on every frame. The bitmap shader clamps at the edges and interpolates fractional offsets.
+ */
+internal fun prefilterFrost(blur: ImageBitmap, width: Int, height: Int, spreadPx: Float): ImageBitmap {
+    val source = blur.asAndroidBitmap()
+    val dx = spreadPx * source.width / width.coerceAtLeast(1)
+    val dy = spreadPx * source.height / height.coerceAtLeast(1)
+    val result = Bitmap.createBitmap(source.width, source.height, Bitmap.Config.ARGB_8888)
+    val canvas = android.graphics.Canvas(result)
+    val texture = BitmapShader(source, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
+    val paint = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG).apply {
+        shader = texture
+        blendMode = android.graphics.BlendMode.PLUS
+    }
+    val matrix = android.graphics.Matrix()
+    fun sample(x: Float, y: Float, weight: Int) {
+        matrix.setTranslate(x, y)
+        texture.setLocalMatrix(matrix)
+        paint.alpha = weight
+        canvas.drawPaint(paint)
+    }
+    // 36% center, 16% per neighbour, keeping the sum exactly opaque.
+    sample(0f, 0f, 91)
+    sample(dx, 0f, 41)
+    sample(-dx, 0f, 41)
+    sample(0f, dy, 41)
+    sample(0f, -dy, 41)
+    return result.asImageBitmap()
+}
+
 /** Shared material programs, compiled once per frost image. */
 internal object FrostProgram {
     private var image: Bitmap? = null
@@ -49,8 +82,8 @@ internal object FrostProgram {
 
     fun get(backdrop: Backdrop): RuntimeShader? {
         if (Build.VERSION.SDK_INT < 33) return null
-        val frost = runCatching { backdrop.blur.asAndroidBitmap() }.getOrNull() ?: return null
-        if (frost !== image || shader == null) {
+        val frost = runCatching { backdrop.frost.asAndroidBitmap() }.getOrNull() ?: return null
+        if (frost !== image) {
             image = frost
             shader = runCatching {
                 RuntimeShader(FROST_AGSL).apply {
@@ -134,7 +167,6 @@ internal fun DrawScope.drawFrost(
         sh.setFloatUniform("rBottom", rBottom.coerceAtMost(min(area.width, area.height) / 2f))
         sh.setFloatUniform("tint", tint.red, tint.green, tint.blue, tintAmount.coerceIn(0f, 1f))
         sh.setFloatUniform("vibrancy", 1f + 1.2f * spec.vibrancy.coerceIn(0f, 1f))
-        sh.setFloatUniform("spread", density * (3f + 14f * spec.blur.coerceIn(0f, 1f)))
         sh.setFloatUniform("lip", density * (2f + 14f * spec.thickness.coerceIn(0f, 1f)))
         sh.setFloatUniform("edgeLight", spec.edgeLight.coerceIn(0f, 1f) * (if (lightGlass) 0.8f else 1f))
         sh.setFloatUniform("grain", 0.05f * spec.grain.coerceIn(0f, 1f))
@@ -162,7 +194,6 @@ uniform float rTop;
 uniform float rBottom;
 uniform half4 tint;
 uniform float vibrancy;
-uniform float spread;
 uniform float lip;
 uniform float edgeLight;
 uniform float grain;
@@ -173,54 +204,56 @@ uniform float3 ripple;
 uniform float4 touch;
 uniform float stir;
 
-float sdBox(float2 p) {
-    float r = p.y < 0.0 ? rTop : rBottom;
-    float2 q = abs(p) - size * 0.5 + r;
-    return length(max(q, 0.0)) + min(max(q.x, q.y), 0.0) - r;
-}
 float hash(float2 p) { return fract(sin(dot(p, float2(12.9898, 78.233))) * 43758.5453); }
-half3 soft(float2 s) {
-    half3 c = frost.eval(s * frostScale).rgb * 0.36;
-    c += frost.eval((s + float2(spread, 0.0)) * frostScale).rgb * 0.16;
-    c += frost.eval((s - float2(spread, 0.0)) * frostScale).rgb * 0.16;
-    c += frost.eval((s + float2(0.0, spread)) * frostScale).rgb * 0.16;
-    c += frost.eval((s - float2(0.0, spread)) * frostScale).rgb * 0.16;
-    return c;
-}
 half4 main(float2 p) {
     float2 c = p - size * 0.5;
-    float d = -sdBox(c);
-    float2 n = float2(sdBox(c + float2(1.0, 0.0)) - sdBox(c - float2(1.0, 0.0)), sdBox(c + float2(0.0, 1.0)) - sdBox(c - float2(0.0, 1.0)));
-    n = n / max(length(n), 1e-4);
+    // Rounded box distance and analytic outward normal, including the flat sides.
+    float r = c.y < 0.0 ? rTop : rBottom;
+    float2 q = abs(c) - size * 0.5 + r;
+    float2 corner = max(q, 0.0);
+    float len = length(corner);
+    float d = r - len - min(max(q.x, q.y), 0.0);
+    float2 side = q.x > q.y ? float2(1.0, 0.0) : float2(0.0, 1.0);
+    float2 n = sign(c) * (len > 0.0 ? corner / max(len, 1e-4) : side);
     float rim = 1.0 - smoothstep(0.0, lip, d);
     // A tap sends one ring through the glass: it bends what is behind and catches a little light.
-    float2 rp = origin + p - ripple.xy;
-    float rr = length(rp);
+    float2 bend = float2(0.0);
     float wave = 0.0;
     if (ripple.z >= 0.0) {
+        float2 rp = origin + p - ripple.xy;
+        float rr = length(rp);
         float front = ripple.z * 620.0 * density;
-        float ring = exp(-pow((rr - front) / (46.0 * density), 2.0));
+        float delta = (rr - front) / (46.0 * density);
+        float ring = exp(-delta * delta);
         wave = ring * exp(-ripple.z * 2.6) * sin(rr / (8.0 * density) - ripple.z * 16.0);
+        if (rr > 0.5) bend = rp / rr * wave * 5.0 * density;
     }
-    float2 bend = rr > 0.5 ? rp / rr * wave * 5.0 * density : float2(0.0);
     // Under a finger the glass gathers light and swells into a lens: what is behind is magnified.
-    float2 tp = origin + p - touch.xy;
-    float lit = touch.z * exp(-dot(tp, tp) / pow(touch.w * density, 2.0));
-    bend -= tp * lit * 0.18;
-    half3 col = soft(origin + p + n * rim * rim * lip * (0.85 + 0.5 * lit) + bend);
+    float lit = 0.0;
+    if (touch.z > 0.0) {
+        float2 tp = origin + p - touch.xy;
+        float radius = touch.w * density;
+        lit = touch.z * exp(-dot(tp, tp) / (radius * radius));
+        bend -= tp * lit * 0.18;
+    }
+    float2 uv = origin + p + n * rim * rim * lip * (0.85 + 0.5 * lit) + bend;
+    half3 col = frost.eval(uv * frostScale).rgb;
     float lum = dot(col, half3(0.2126, 0.7152, 0.0722));
     col = clamp(mix(half3(lum), col, vibrancy), 0.0, 1.0);
     half3 g = mix(col, tint.rgb + (col - lum) * 0.35, tint.a);
-    float2 L = normalize(float2(lightX, -1.0));
-    float facing = clamp(dot(n, L) * 0.5 + 0.5, 0.0, 1.0);
-    float dd = max(d, 0.0);
-    g += half3(edgeLight * (exp(-dd / (0.9 * density)) * (0.15 + 0.55 * facing) + exp(-dd / (10.0 * density)) * 0.07 * facing));
-    g *= 1.0 - edgeLight * 0.12 * exp(-dd / (5.0 * density)) * (1.0 - facing);
     g += lifted * 0.035;
-    // Lit glass: a soft bloom under the finger, a brighter rim near it, and edges that wake up while stirred.
-    g = g + (1.0 - g) * half3(lit * 0.26);
-    g += half3(lit * 0.7 * exp(-dd / (1.6 * density)) + lit * 0.12 * exp(-dd / (9.0 * density)));
-    g += half3(stir * edgeLight * 0.10 * exp(-dd / (1.2 * density)) * facing);
+    g += (1.0 - g) * half3(lit * 0.26);
+    // Beyond this band even the widest edge highlight is below one color step.
+    if (d < 48.0 * density) {
+        float2 L = normalize(float2(lightX, -1.0));
+        float facing = clamp(dot(n, L) * 0.5 + 0.5, 0.0, 1.0);
+        float dd = max(d, 0.0);
+        g += half3(edgeLight * (exp(-dd / (0.9 * density)) * (0.15 + 0.55 * facing) + exp(-dd / (10.0 * density)) * 0.07 * facing));
+        g *= 1.0 - edgeLight * 0.12 * exp(-dd / (5.0 * density)) * (1.0 - facing);
+        // Lit glass: a soft bloom under the finger, a brighter rim near it, and edges that wake up while stirred.
+        g += half3(lit * 0.7 * exp(-dd / (1.6 * density)) + lit * 0.12 * exp(-dd / (9.0 * density)));
+        g += half3(stir * edgeLight * 0.10 * exp(-dd / (1.2 * density)) * facing);
+    }
     g += half3(max(wave, 0.0) * 0.05);
     g += (hash(floor(p / density)) - 0.5) * grain;
     float a = clamp(d + 0.5, 0.0, 1.0);

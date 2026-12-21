@@ -40,7 +40,9 @@ class SpatialWarpTest {
         }, 0, w, 0, 0, w, h)
         val map = SpatialMap(2, 3, byteArrayOf(0, 0, -1, -1, -1, -1))
         var progress = 0f
-        val mesh = SpatialWarp(SpatialScene(image, map, null), 22f, drawerProgress = { progress }).mesh()
+        val clock = android.graphics.RectF()
+        val mesh = SpatialWarp(SpatialScene(image, map, null), 22f, drawerProgress = { progress },
+            protectedClock = { clock }).mesh()
         fun drawAt(p: Float): IntArray {
             progress = p
             val target = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
@@ -52,6 +54,12 @@ class SpatialWarpTest {
         val closed = drawAt(0f)
         val open = drawAt(1f)
         assertFalse(closed.contentEquals(open))
+        assertArrayEquals(open, drawAt(1f))
+        // The real clock rect mutates in place. Identical motion must still pick up its new bounds.
+        clock.set(20f, 80f, 220f, 270f)
+        assertFalse(open.contentEquals(drawAt(1f)))
+        clock.setEmpty()
+        assertArrayEquals(open, drawAt(1f))
         // Fixed edge geometry can still vary by one or two color values due to native
         // bilinear rounding at a triangle boundary. Check coverage and tolerate only that.
         assertTrue((0 until w).all { x ->

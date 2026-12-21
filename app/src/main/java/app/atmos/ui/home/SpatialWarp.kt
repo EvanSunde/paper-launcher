@@ -45,6 +45,7 @@ class SpatialWarp(
         private val horizontal = (region.width().toFloat() / worldW * 23f).roundToInt().coerceIn(4, 23)
         private val vertical = (region.height().toFloat() / worldH * 34f).roundToInt().coerceIn(4, 34)
         private val n = (horizontal + 1) * (vertical + 1)
+        private val destination = RectF(region)
         private val original = FloatArray(n * 2)
         private val vertices = FloatArray(n * 2)
         private val near = FloatArray(n)
@@ -73,15 +74,49 @@ class SpatialWarp(
             }
         }
 
+        // The sharp and blurred photos share one projection. Liquid drift changes only
+        // the enclosing canvas transform, so those frames can also reuse the vertices.
+        private var lastTilt = Offset.Unspecified
+        private var lastDrawer = Float.NaN
+        private var lastLift = Float.NaN
+        private var lastX = 0
+        private var lastY = 0
+        private val lastClock = RectF()
+
         fun draw(scope: DrawScope, bitmap: Bitmap, origin: IntArray, tiltIn: Offset, reveal: Float, alpha: Float = 1f) {
             if (alpha <= 0f || bitmap.isRecycled) return
             val tilt = level(tiltIn)
             val drawer = drawerProgress().coerceIn(0f, 1f)
             val lift = (1f - reveal).coerceIn(0f, 1f)
+            val canvas = scope.drawContext.canvas.nativeCanvas
+            paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
+            if ((tilt == Offset.Zero && drawer == 0f && lift == 0f) || (strength == 0f && motionFactor == 0f)) {
+                canvas.save()
+                canvas.translate(-origin[0].toFloat(), -origin[1].toFloat())
+                canvas.drawBitmap(bitmap, null, destination, paint)
+                canvas.restore()
+                return
+            }
+            val protect = protectedClock()?.takeUnless { it.isEmpty }
+            val clockMoved = if (protect == null) !lastClock.isEmpty else protect != lastClock
+            if (tilt != lastTilt || drawer != lastDrawer || lift != lastLift ||
+                origin[0] != lastX || origin[1] != lastY || clockMoved
+            ) {
+                project(tilt, drawer, lift, origin, protect)
+                lastTilt = tilt
+                lastDrawer = drawer
+                lastLift = lift
+                lastX = origin[0]
+                lastY = origin[1]
+                if (protect == null) lastClock.setEmpty() else lastClock.set(protect)
+            }
+            canvas.drawBitmapMesh(bitmap, horizontal, vertical, vertices, 0, null, 0, paint)
+        }
+
+        private fun project(tilt: Offset, drawer: Float, lift: Float, origin: IntArray, protect: RectF?) {
             val sx = tilt.x * strength
             val sy = (tilt.y - drawer * 0.65f + lift * 0.23f) * strength
             val dolly = (lift * 0.014f - drawer * 0.021f) * motionFactor
-            val protect = protectedClock()
             val feather = (worldW * 0.072f).coerceAtLeast(1f)
             val midX = worldW * 0.5f
             val midY = worldH * (geometry?.horizon?.coerceIn(0.2f, 0.7f) ?: 0.46f)
@@ -91,7 +126,7 @@ class SpatialWarp(
                 val y = original[j + 1]
                 // Glass, water and cutout faces sample the photo directly. Keep their immediate
                 // backdrop aligned instead of dragging the wallpaper out from under the glyph.
-                val alignment = if (protect == null || protect.isEmpty) 1f else {
+                val alignment = if (protect == null) 1f else {
                     val px = x - origin[0]; val py = y - origin[1]
                     val dx = maxOf(protect.left - px, px - protect.right, 0f)
                     val dy = maxOf(protect.top - py, py - protect.bottom, 0f)
@@ -113,8 +148,6 @@ class SpatialWarp(
                     vertices[j + 1] = y - origin[1] + (sy + (y - midY) * dolly) * weight
                 }
             }
-            paint.alpha = (alpha.coerceIn(0f, 1f) * 255f).roundToInt()
-            scope.drawContext.canvas.nativeCanvas.drawBitmapMesh(bitmap, horizontal, vertical, vertices, 0, null, 0, paint)
         }
     }
 }
