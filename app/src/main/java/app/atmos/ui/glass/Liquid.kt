@@ -183,7 +183,11 @@ fun Modifier.liquidPress(swell: Float = 1f, drift: Float = 0f, stretch: Float = 
             val sx = 1f + abs(p.x) / w * 0.9f - abs(p.y) / h * 0.25f
             val sy = 1f + abs(p.y) / h * 0.9f - abs(p.x) / w * 0.25f
             scaleX = s * sx; scaleY = s * sy
-            translationX = p.x * 0.6f + field.sloshX.floatValue * drift
-            translationY = p.y * 0.6f + field.sloshY.floatValue * drift
+            translationX = p.x * 0.6f
+            translationY = p.y * 0.6f
+            if (drift != 0f) {
+                translationX += field.sloshX.floatValue * drift
+                translationY += field.sloshY.floatValue * drift
+            }
         }
 }

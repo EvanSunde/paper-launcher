@@ -17,6 +17,7 @@ import androidx.activity.ComponentActivity
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.core.animate
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -111,7 +112,10 @@ class LauncherController(private val activity: ComponentActivity) {
     /** The Station, the page to the right of Home: 0 = Home, 1 = Station. Driven by the finger like the drawer. */
     var stationProgress by mutableFloatStateOf(0f)
         private set
-    val stationVisible: Boolean get() = stationProgress > 0.5f
+    // Only the moving layers need each fraction. Layout and Station data work need thresholds.
+    val stationVisible by derivedStateOf { stationProgress > 0.5f }
+    val stationOnScreen by derivedStateOf { stationProgress > 0f }
+    val drawerOnScreen by derivedStateOf { drawerProgress > 0f }
     var widthPx = 1080f
     /** Upcoming calendar events, refreshed when Home or the Station comes into view. */
     var events by mutableStateOf<List<Event>>(emptyList())

@@ -1,7 +1,8 @@
 package app.atmos.ui.drawer
 
 import app.atmos.ui.glass.liquidPress
-import app.atmos.ui.glass.liquidDrift
+import app.atmos.ui.glass.LiquidField
+import app.atmos.ui.glass.LocalLiquid
 import app.atmos.ui.common.pressable
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -268,6 +269,7 @@ fun Drawer(
     LaunchedEffect(isOpen) { if (isOpen) withContext(Dispatchers.IO) { runCatching { appGraph.apps.shortcutIndex() } } }
 
     val shape = remember { RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp) }
+    val liquid = LocalLiquid.current
     val drawerProgress = remember(controller) { { controller.drawerProgress } }
     BoxWithConstraints(
         modifier.fillMaxSize().clipToBounds().drawBehind {
@@ -284,7 +286,7 @@ fun Drawer(
                     .fillMaxSize()
                     // Keep the familiar floating entrance. Modulated alpha avoids the old
                     // full-surface offscreen pass, and no row runs its own entrance animation.
-                    .offset { if (drawerProgress() > 0f) IntOffset.Zero else IntOffset(0, 100_000) }
+                    .offset { if (controller.drawerOnScreen) IntOffset.Zero else IntOffset(0, 100_000) }
                     .graphicsLayer {
                         val p = drawerProgress()
                         val stretch = controller.drawerStretch
@@ -309,7 +311,7 @@ fun Drawer(
                     }
                     .clip(shape)
                     .contourEdge(contour, appearance.palette.glow, drawerProgress)
-                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec, app.atmos.ui.glass.LocalLiquid.current) { controller.drawerTravelPx }
+                    .drawerVeil(appearance, backdrop.takeIf { settings.drawerFrost }, shape, settings.drawerReactiveGlass && settings.drawerFrost, drawerProgress, settings.glassSpec, liquid) { controller.drawerTravelPx }
                     .then(if (openForAccessibility) Modifier else Modifier.semantics { hideFromAccessibility() })
                     .testTag("paper-drawer")
                     .pointerInput(Unit) { awaitEachGesture { awaitFirstDown(requireUnconsumed = false) } }
@@ -389,6 +391,7 @@ fun Drawer(
                         // The apps trail the pane slightly and arrive last: one fluid motion, not a slab.
                         val p = drawerProgress()
                         translationY = (1f - p) * (1f - p) * 64.dp.toPx()
+                        compositingStrategy = CompositingStrategy.ModulateAlpha
                         alpha = ((p - 0.12f) / 0.45f).coerceIn(0f, 1f)
                     }) {
                         val cascadeOn = settings.motionScale > 0f
@@ -400,7 +403,7 @@ fun Drawer(
                                 contentPadding = PaddingValues(start = 12.dp, end = 6.dp, bottom = 32.dp),
                             ) {
                                 itemsIndexed(entries, key = { _, c -> cellKey(c) }, contentType = { _, c -> c::class }) { i, c ->
-                                    Box(Modifier.cascade(cascadeOn, drawerProgress) { i - listState.firstVisibleItemIndex }.liquidDrift(0.2f)) {
+                                    Box(Modifier.drawerItemMotion(cascadeOn, drawerProgress, liquid, 0.2f) { i - listState.firstVisibleItemIndex }) {
                                     when (c) {
                                         is Cell.Header -> SectionHeader(c.letter)
                                         is Cell.Group -> GroupHeader(c.label, c.count)
@@ -420,7 +423,7 @@ fun Drawer(
                                 itemsIndexed(entries, key = { _, c -> cellKey(c) },
                                     span = { _, c -> if (c is Cell.App) GridItemSpan(1) else GridItemSpan(maxLineSpan) }, contentType = { _, c -> c::class }) { i, c ->
                                     // Columns float at slightly different depths, so a fling makes the grid sway like water.
-                                    Box(Modifier.cascade(cascadeOn, drawerProgress) { (i - gridState.firstVisibleItemIndex) / cols }.liquidDrift(0.18f + 0.07f * (i % cols))) {
+                                    Box(Modifier.drawerItemMotion(cascadeOn, drawerProgress, liquid, 0.18f + 0.07f * (i % cols)) { (i - gridState.firstVisibleItemIndex) / cols }) {
                                     when (c) {
                                         is Cell.Header -> SectionHeader(c.letter)
                                         is Cell.Group -> GroupHeader(c.label, c.count)
@@ -1118,12 +1121,20 @@ private fun AlphabetScrubber(letters: List<Char>, modifier: Modifier, onLetter: 
  * Rows arrive one after another as the drawer opens: each visible row trails the one above by a beat,
  * so the grid pours in like a liquid instead of landing as a slab. Read in the draw phase only.
  */
-private fun Modifier.cascade(on: Boolean, progress: () -> Float, row: () -> Int): Modifier = if (!on) this else graphicsLayer {
+private fun Modifier.drawerItemMotion(
+    cascade: Boolean, progress: () -> Float, liquid: LiquidField?, depth: Float, row: () -> Int,
+): Modifier = if (!cascade && liquid == null) this else graphicsLayer {
+    // Reuse the entrance layer for drift. Hidden rows never subscribe to touch or tilt.
     val p = progress()
-    if (p >= 0.999f) return@graphicsLayer
+    if (p <= 0f) return@graphicsLayer
+    if (liquid != null) {
+        translationX = liquid.sloshX.floatValue * depth
+        translationY = liquid.sloshY.floatValue * depth
+    }
+    if (!cascade || p >= 0.999f) return@graphicsLayer
     val r = row().coerceIn(0, 8)
     val t = ((p - 0.15f - 0.055f * r) / 0.5f).coerceIn(0f, 1f)
     val e = 1f - (1f - t) * (1f - t) * (1f - t)
-    translationY = (1f - e) * (14f + 9f * r) * density
+    translationY += (1f - e) * (14f + 9f * r) * density
     alpha = 0.35f + 0.65f * e
 }

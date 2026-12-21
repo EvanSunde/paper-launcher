@@ -19,6 +19,7 @@ import app.atmos.ui.glass.Backdrop
  */
 internal object IconLens {
     private var key: Bitmap? = null
+    private var frostKey: Bitmap? = null
     private var shader: RuntimeShader? = null
 
     private fun sampled(b: Bitmap) = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
@@ -28,12 +29,15 @@ internal object IconLens {
     fun program(backdrop: Backdrop): RuntimeShader? {
         if (Build.VERSION.SDK_INT < 33) return null
         val sharp = runCatching { backdrop.lens.asAndroidBitmap() }.getOrNull() ?: return null
-        if (sharp !== key || shader == null) {
+        val frost = runCatching { backdrop.blur.asAndroidBitmap() }.getOrNull() ?: return null
+        // A failed compilation on an OEM driver should fall back once, not retry for each icon.
+        if (sharp !== key || frost !== frostKey) {
             key = sharp
+            frostKey = frost
             shader = runCatching {
                 RuntimeShader(BEAD).apply {
                     setInputShader("wall", sampled(sharp))
-                    setInputShader("frost", sampled(backdrop.blur.asAndroidBitmap()))
+                    setInputShader("frost", sampled(frost))
                 }
             }.getOrNull()
         }
