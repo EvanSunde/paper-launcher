@@ -2,17 +2,16 @@ package app.atmos.ui.home
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import app.atmos.ui.glass.ShaderProgram
 import app.atmos.wallpaper.SceneGeometry
 import app.atmos.wallpaper.SpatialAirStyle
 import app.atmos.wallpaper.SpatialLightStyle
 import app.atmos.wallpaper.SpatialMap
-import java.util.Calendar
+import java.time.LocalTime
 import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
@@ -51,7 +50,7 @@ object DepthLight {
         return Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888)
     }
 
-    private var program: RuntimeShader? = null
+    private var program: ShaderProgram? = null
     private var bound: Bitmap? = null
 
     /**
@@ -66,7 +65,7 @@ object DepthLight {
         point: Offset = Offset.Zero, pointStrength: Float = 0f,
     ): Boolean {
         if (Build.VERSION.SDK_INT < 33 || (amount <= 0.01f && atmosphere <= 0.01f) || normals.isRecycled) return false
-        val sh = program ?: runCatching { RuntimeShader(AGSL) }.getOrNull()?.also { program = it } ?: return false
+        val sh = program ?: runCatching { ShaderProgram(AGSL) }.getOrNull()?.also { program = it } ?: return false
         return runCatching {
             if (bound !== normals) {
                 sh.setInputBuffer("normals", BitmapShader(normals, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
@@ -74,15 +73,16 @@ object DepthLight {
                 })
                 bound = normals
             }
-            val (hourSun, hourWarm, hourStrength) = sun()
+            val hour = sunlight()
             // The photo's light side, when it can be read, decides which side a styled light comes from.
-            val side = geometry?.takeIf { it.lightConfidence > 0.2f }?.lightX?.let { if (it < 0f) -1f else 1f } ?: (if (hourSun < 0f) -1f else 1f)
-            val (sun, warm, strength) = when (style) {
-                SpatialLightStyle.Natural -> Triple(hourSun, hourWarm, hourStrength)
-                SpatialLightStyle.Golden -> Triple(0.95f * side, floatArrayOf(1f, 0.78f, 0.5f), 1.15f)
-                SpatialLightStyle.Moon -> Triple(0.25f * side, floatArrayOf(0.62f, 0.74f, 1f), 0.8f)
-                SpatialLightStyle.Rim -> Triple(0.6f * side, floatArrayOf(1f, 0.93f, 0.84f), 0.9f)
+            val side = geometry?.takeIf { it.lightConfidence > 0.2f }?.lightX?.let { if (it < 0f) -1f else 1f } ?: (if (hour.x < 0f) -1f else 1f)
+            val light = when (style) {
+                SpatialLightStyle.Natural -> hour
+                SpatialLightStyle.Golden -> golden
+                SpatialLightStyle.Moon -> moon
+                SpatialLightStyle.Rim -> rim
             }
+            val sun = if (style == SpatialLightStyle.Natural) light.x else light.x * side
             val lowY = when (style) { SpatialLightStyle.Golden -> -0.22f; SpatialLightStyle.Moon -> -0.85f; else -> -0.55f }
             sh.setFloatUniform("scale", normals.width.toFloat() / photoW.coerceAtLeast(1))
             sh.setFloatUniform("origin", origin.x, origin.y)
@@ -92,8 +92,8 @@ object DepthLight {
             val baseX = sun + (geometry?.lightX ?: 0f) * 0.9f * k - sun * k
             val baseY = lowY + ((geometry?.lightY ?: -0.6f) * 0.9f - lowY) * k
             sh.setFloatUniform("light", (baseX + tilt.x * 0.9f).coerceIn(-1.2f, 1.2f), (baseY + tilt.y * 0.9f).coerceIn(-1.2f, 1.2f), 0.8f)
-            sh.setFloatUniform("amount", (amount * strength).coerceIn(0f, 1.2f))
-            sh.setFloatUniform("warm", warm[0], warm[1], warm[2])
+            sh.setFloatUniform("amount", (amount * light.strength).coerceIn(0f, 1.2f))
+            sh.setFloatUniform("warm", light.red, light.green, light.blue)
             val hz = geometry?.haze ?: 0xC8D2DC
             sh.setFloatUniform("haze", (hz shr 16 and 255) / 255f, (hz shr 8 and 255) / 255f, (hz and 255) / 255f, atmosphere.coerceIn(0f, 1f))
             sh.setFloatUniform("horizon", origin.y + (geometry?.horizon ?: 0.3f) * photoH, photoH.toFloat())
@@ -101,20 +101,30 @@ object DepthLight {
             sh.setFloatUniform("deep", if (style == SpatialLightStyle.Moon) 1.35f else 1f)
             sh.setFloatUniform("air", air.ordinal.toFloat())
             sh.setFloatUniform("point", point.x, point.y, pointStrength.coerceIn(0f, 1f), 200f * density)
-            drawRect(ShaderBrush(sh))
+            drawRect(sh.brush)
             true
         }.getOrDefault(false)
     }
 
-    /** The sun's side (-1 east … 1 west), its colour, and how strong it is at this hour. */
-    internal fun sun(cal: Calendar = Calendar.getInstance()): Triple<Float, FloatArray, Float> {
-        val h = cal.get(Calendar.HOUR_OF_DAY) + cal.get(Calendar.MINUTE) / 60f
+    internal class Light(val x: Float, val red: Float, val green: Float, val blue: Float, val strength: Float)
+
+    private val golden = Light(0.95f, 1f, 0.78f, 0.5f, 1.15f)
+    private val moon = Light(0.25f, 0.62f, 0.74f, 1f, 0.8f)
+    private val rim = Light(0.6f, 1f, 0.93f, 0.84f, 0.9f)
+    private var lastMinute = -1
+    private var cachedSun: Light? = null
+
+    /** Lighting varies by local minute. Still check local time every draw for clock and zone changes. */
+    internal fun sunlight(time: LocalTime = LocalTime.now()): Light {
+        val minute = time.hour * 60 + time.minute
+        cachedSun?.let { if (lastMinute == minute) return it }
+        val h = time.hour + time.minute / 60f
         return when {
-            h < 5.5f || h >= 20f -> Triple(0f, floatArrayOf(0.74f, 0.82f, 1f), 0.55f)       // night: soft, cool, from above
-            h < 8.5f -> Triple(-0.75f, floatArrayOf(1f, 0.84f, 0.66f), 1f)                  // morning, golden
-            h >= 17f -> Triple(0.75f, floatArrayOf(1f, 0.8f, 0.6f), 1f)                     // evening, golden
-            else -> Triple(((h - 12.5f) / 5f).coerceIn(-0.6f, 0.6f), floatArrayOf(1f, 0.97f, 0.92f), 0.85f)
-        }
+            h < 5.5f || h >= 20f -> Light(0f, 0.74f, 0.82f, 1f, 0.55f)       // night: soft, cool, from above
+            h < 8.5f -> Light(-0.75f, 1f, 0.84f, 0.66f, 1f)                  // morning, golden
+            h >= 17f -> Light(0.75f, 1f, 0.8f, 0.6f, 1f)                     // evening, golden
+            else -> Light(((h - 12.5f) / 5f).coerceIn(-0.6f, 0.6f), 1f, 0.97f, 0.92f, 0.85f)
+        }.also { lastMinute = minute; cachedSun = it }
     }
 
     private const val AGSL = """

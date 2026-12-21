@@ -3,10 +3,10 @@ package app.atmos.ui.clock
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import app.atmos.ui.MotionBudget
+import app.atmos.ui.glass.ShaderProgram
 import kotlinx.coroutines.flow.first
 
 import android.graphics.BitmapShader
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import android.text.format.DateFormat
@@ -40,7 +40,6 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.graphics.Paint
 import androidx.compose.ui.graphics.Path
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -267,7 +266,7 @@ fun SceneClock(
         glowMasks = built
     }
     val caustics = remember(face, glowAmount > 0f) {
-        if (face == ClockFace.Water && glowAmount > 0f && Build.VERSION.SDK_INT >= 33) runCatching { RuntimeShader(CAUSTIC_AGSL) }.getOrNull() else null
+        if (face == ClockFace.Water && glowAmount > 0f && Build.VERSION.SDK_INT >= 33) runCatching { ShaderProgram(CAUSTIC_AGSL) }.getOrNull() else null
     }
     val tone = remember { ToneMemo() }
     val filters = remember { FilterMemo() }
@@ -299,7 +298,7 @@ fun SceneClock(
         }
         if (opacity < 0.99f) native.saveLayerAlpha(-size.width * 0.5f, -size.height * 0.6f, size.width * 1.5f, size.height * 1.6f,
             (opacity * 255).roundToInt())
-        val d = DrawCtx(this, atlas, geo, change, roll.value, stacked, look)
+        val d = DrawCtx(this, atlas, geo, change, roll.value, stacked, look, filters)
         if (halo > 0.02f && face != ClockFace.Window && face != ClockFace.Lane) {
             // Readability: a soft glow in the opposite tone, as wide as the background needs.
             val hc = if (ink.isLight) Color.White else Color.Black
@@ -438,7 +437,7 @@ private class DigitChange(private val g: Geometry, prev: String, text: String) {
 
 private class DrawCtx(
     val s: DrawScope, val a: DigitAtlas, val g: Geometry, private val change: DigitChange, val roll: Float, val stacked: Boolean,
-    val look: Look = Look.NONE,
+    val look: Look, private val filters: FilterMemo,
 ) {
     /** While drawing a digit in motion: 0 = sharp, 1 = fully softened. Read by [glyph]. */
     var fading = 0f
@@ -475,17 +474,18 @@ private class DrawCtx(
         if (alpha <= 0.003f) return
         // A digit in motion trades its sharp mask for the soft one: a cheap blur-fade.
         val soften = if (softens) fading else 0f
+        val tint = filters.tint(color)
         if (soften < 0.98f) s.drawImage(
             gl.image, IntOffset.Zero, IntSize(gl.image.width, gl.image.height),
             IntOffset((x + gl.dx + dx).roundToInt(), (base + gl.dy + dy).roundToInt()), IntSize(gl.w, gl.h),
-            alpha = (alpha * (1f - 0.85f * soften)).coerceIn(0f, 1f), colorFilter = ColorFilter.tint(color), blendMode = blend, filterQuality = FilterQuality.Low,
+            alpha = (alpha * (1f - 0.85f * soften)).coerceIn(0f, 1f), colorFilter = tint, blendMode = blend, filterQuality = FilterQuality.Low,
         )
         if (soften > 0.02f) {
             val sg = a.soft[ch] ?: return
             s.drawImage(
                 sg.image, IntOffset.Zero, IntSize(sg.image.width, sg.image.height),
                 IntOffset((x + sg.dx + dx).roundToInt(), (base + sg.dy + dy).roundToInt()), IntSize(sg.w, sg.h),
-                alpha = (alpha * 0.9f * soften).coerceIn(0f, 1f), colorFilter = ColorFilter.tint(color), blendMode = blend, filterQuality = FilterQuality.Low,
+                alpha = (alpha * 0.9f * soften).coerceIn(0f, 1f), colorFilter = tint, blendMode = blend, filterQuality = FilterQuality.Low,
             )
         }
     }
@@ -558,7 +558,7 @@ private fun drawMonolith(d: DrawCtx, ink: AtmosPalette, tilt: Offset, r: Float, 
 }
 
 /** The body is the photo itself. Use a shaped edge, not contrasting ink, for legibility. */
-private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: RuntimeShader?, refraction: Float, photoFilter: ColorFilter?, contrast: Float, finish: Float = 0.25f,
+private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, light: Float, k: Float, glass: GlassMaterial, lens: ShaderProgram?, refraction: Float, photoFilter: ColorFilter?, contrast: Float, finish: Float = 0.25f,
     vib: ClockVibrancy = ClockVibrancy.IDENTITY, glow: GlowPass = GlowPass.OFF) = with(d) {
     val darkInk = ink.isLight
     val edgeInk = if (darkInk) Color.Black else Color.White
@@ -598,7 +598,7 @@ private fun drawGlass(d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: Wi
                     lens.setInputShader("glyphMask", glyph.maskShader)
                     lens.setFloatUniform("glyphOrigin", gx, gy)
                     lens.setFloatUniform("glyphSize", glyph.w.toFloat(), glyph.h.toFloat())
-                    s.drawRect(ShaderBrush(lens), Offset(gx, gy), Size(glyph.w.toFloat(), glyph.h.toFloat()),
+                    s.drawRect(lens.brush, Offset(gx, gy), Size(glyph.w.toFloat(), glyph.h.toFloat()),
                         alpha = alpha * (0.22f + glass.colorDetail * 0.33f + max(refraction, glass.reflection * 0.82f) * 0.64f).coerceIn(0f, 0.94f),
                         blendMode = BlendMode.SrcAtop)
                 }
@@ -684,7 +684,7 @@ private fun DrawCtx.glowWithin(glow: GlowPass, specular: Boolean) {
 
 /** Moving caustics just around the submerged digits, masked by each digit's bloom. */
 @androidx.annotation.RequiresApi(33)
-private fun DrawCtx.drawCaustics(glow: GlowPass, shader: RuntimeShader, amount: Float, phase: Float, level: Float, tint: Color) {
+private fun DrawCtx.drawCaustics(glow: GlowPass, shader: ShaderProgram, amount: Float, phase: Float, level: Float, tint: Color) {
     val masks = glow.masks ?: return
     // Offset past the pattern's symmetric start, where its filaments line up in a grid.
     shader.setFloatUniform("phase", phase * 0.42f + 11f)
@@ -706,7 +706,7 @@ private fun DrawCtx.drawCaustics(glow: GlowPass, shader: RuntimeShader, amount: 
         shader.setInputShader("mask", mask)
         shader.setFloatUniform("maskOrigin", ox, oy)
         shader.setFloatUniform("maskScale", m.w.toFloat() / m.image.width.coerceAtLeast(1))
-        s.drawRect(ShaderBrush(shader), Offset(ox, from), Size(m.w.toFloat(), oy + m.h - from), alpha = alpha, blendMode = BlendMode.Screen)
+        s.drawRect(shader.brush, Offset(ox, from), Size(m.w.toFloat(), oy + m.h - from), alpha = alpha, blendMode = BlendMode.Screen)
     }
 }
 
@@ -746,6 +746,16 @@ private class ToneMemo {
 
 /** The vibrancy colour filter for the paths without a runtime shader, rebuilt only when it changes. */
 private class FilterMemo {
+    // A whole pass of digits usually shares one tint. Bound animated colours as well.
+    private val tints = android.util.LongSparseArray<ColorFilter>(16)
+
+    fun tint(color: Color): ColorFilter {
+        val key = color.value.toLong()
+        tints[key]?.let { return it }
+        if (tints.size() >= 16) tints.clear()
+        return ColorFilter.tint(color).also { tints.put(key, it) }
+    }
+
     private var vib: ClockVibrancy? = null
     private var extra = Float.NaN
     private var filter: ColorFilter? = null
@@ -757,7 +767,7 @@ private class FilterMemo {
 }
 
 @androidx.annotation.RequiresApi(33)
-private fun RuntimeShader.setVibrancy(v: ClockVibrancy) {
+private fun ShaderProgram.setVibrancy(v: ClockVibrancy) {
     setFloatUniform("vibSaturation", v.saturation)
     setFloatUniform("vibContrast", v.contrast)
     setFloatUniform("vibPivot", v.pivot)
@@ -796,10 +806,10 @@ private fun drawCloud(d: DrawCtx, ink: AtmosPalette, r: Float, time: Float) = wi
 
 /** Photo-derived transmission and glancing reflections, drawn only inside the glyph masks. */
 private fun drawWater(
-    d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, shader: RuntimeShader?,
+    d: DrawCtx, ink: AtmosPalette, stage: ClockStage?, pos: WindowPos, shader: ShaderProgram?,
     k: Float, dens: Float, look: GlassLook, ripple: Float, phase: Float,
     vib: ClockVibrancy = ClockVibrancy.IDENTITY, vibFilter: ColorFilter? = null, glow: GlowPass = GlowPass.OFF,
-    caustics: RuntimeShader? = null, causticAmount: Float = 0f,
+    caustics: ShaderProgram? = null, causticAmount: Float = 0f,
 ) = with(d) {
     val read = stage?.read
     val water = waterColor(look, stage, ink)
@@ -844,7 +854,7 @@ private fun drawWater(
             shader.setFloatUniform("waterColor", water.red, water.green, water.blue)
             shader.setVibrancy(vib)
             s.clipRect(bounds.left, if (fraction != null) level - swell - 2f else bounds.top, bounds.right, bounds.bottom) {
-                s.drawRect(ShaderBrush(shader), bounds.topLeft, bounds.size,
+                s.drawRect(shader.brush, bounds.topLeft, bounds.size,
                     alpha = 0.89f, blendMode = BlendMode.SrcAtop)
             }
         } else {
@@ -1179,7 +1189,7 @@ half4 main(float2 p) {
 """
 
 @androidx.annotation.RequiresApi(33)
-private fun RuntimeShader.alignScene(stage: ClockStage, pos: WindowPos, k: Float) {
+private fun ShaderProgram.alignScene(stage: ClockStage, pos: WindowPos, k: Float) {
     val scene = stage.scene ?: return
     setFloatUniform("origin", pos.x, pos.y)
     setFloatUniform("textureScale", scene.width.toFloat() / stage.screenWidth.coerceAtLeast(1),
@@ -1187,11 +1197,11 @@ private fun RuntimeShader.alignScene(stage: ClockStage, pos: WindowPos, k: Float
     setFloatUniform("pixelScale", k)
 }
 
-private fun lensShader(scene: android.graphics.Bitmap?, program: String): RuntimeShader? {
+private fun lensShader(scene: android.graphics.Bitmap?, program: String): ShaderProgram? {
     if (scene == null || Build.VERSION.SDK_INT < 33) return null
     return runCatching {
         val wall = BitmapShader(scene, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
         wall.setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
-        RuntimeShader(program).apply { setInputShader("wall", wall) }
+        ShaderProgram(program).apply { setInputShader("wall", wall) }
     }.getOrNull()
 }

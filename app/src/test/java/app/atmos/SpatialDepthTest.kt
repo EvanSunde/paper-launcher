@@ -1,14 +1,28 @@
 package app.atmos
 
+import app.atmos.ui.home.DepthLight
 import app.atmos.wallpaper.SpatialDepth
 import app.atmos.wallpaper.SpatialMap
 import app.atmos.wallpaper.reliableNearIsland
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import java.time.LocalTime
 
 class SpatialDepthTest {
+    @Test fun lightingFollowsLocalMinutesIncludingBackwardClockChanges() {
+        val morning = DepthLight.sunlight(LocalTime.of(8, 29))
+        assertSame(morning, DepthLight.sunlight(LocalTime.of(8, 29, 59)))
+        assertEquals(-0.75f, morning.x, 0f)
+        assertEquals(-0.6f, DepthLight.sunlight(LocalTime.of(8, 30)).x, 0f)
+        assertEquals(0f, DepthLight.sunlight(LocalTime.of(12, 30)).x, 0f)
+        assertEquals(0.75f, DepthLight.sunlight(LocalTime.of(17, 0)).x, 0f)
+        assertEquals(0.55f, DepthLight.sunlight(LocalTime.of(20, 0)).strength, 0f)
+        assertEquals(morning.x, DepthLight.sunlight(LocalTime.of(8, 29)).x, 0f)
+    }
+
     @Test fun mapInterpolatesTheContinuousPlaneAndClampsImageEdges() {
         val m = SpatialMap(2, 2, byteArrayOf(0, 255.toByte(), 255.toByte(), 0))
         assertEquals(0.5f, m.near(0.5f, 0.5f), 0.001f)
