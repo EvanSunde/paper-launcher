@@ -7,6 +7,8 @@
     <!-- Uninstall from the long-press menu. -->
     <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES" />
     <uses-permission android:name="android.permission.VIBRATE" />
+    <!-- Adjust media volume from Station. -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <!-- "No internet" status chip. -->
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
     <!-- "timer 5m" and "alarm 6:30" search commands. -->

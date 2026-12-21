@@ -27,6 +27,13 @@ object Glyphs {
 
     val Bolt = line("bolt", "M13 3 L5 13.5 H11 L10 21 L18.5 10 H12.5 Z")
     val Battery = line("battery", "M4 8 H18 V16 H4 Z", "M20 10.5 V13.5", "M6.5 10.5 V13.5")
+    val Sliders = line("sliders", "M4 7 H9 M13 7 H20 M4 17 H13 M17 17 H20", "M13 7 A2 2 0 1 1 9 7 A2 2 0 1 1 13 7 M17 17 A2 2 0 1 1 13 17 A2 2 0 1 1 17 17")
+    val Wifi = line("wifi", "M2 8 Q12 0 22 8 M5.5 12 Q12 6.5 18.5 12 M9 16 Q12 13.3 15 16 M12 19 V19.3")
+    val Bluetooth = line("bluetooth", "M6 6 L17 16 L11 21 V3 L17 8 L6 18")
+    val Camera = line("camera", "M3 7 H7 L9 4 H15 L17 7 H21 V20 H3 Z", "M16 13 A4 4 0 1 1 8 13 A4 4 0 1 1 16 13")
+    val Cast = line("cast", "M3 7 V4 H21 V19 H15 M3 11 A8 8 0 0 1 11 19 M3 15 A4 4 0 0 1 7 19 M3 19 H3.2")
+    val Mute = line("mute", "M4 9.5 H8 L13 5 V19 L8 14.5 H4 Z M17 10 L21 14 M21 10 L17 14")
+    val Hotspot = line("hotspot", "M9 21 L12 12 L15 21 M8.5 14 A5 5 0 1 1 15.5 14 M5.5 17 A9 9 0 1 1 18.5 17")
     val NoNet = line("nonet", "M2.5 9 C8 3.8 16 3.8 21.5 9", "M5.5 12.3 C9.4 8.8 14.6 8.8 18.5 12.3", "M9 15.6 C10.8 14.2 13.2 14.2 15 15.6", "M3 3 L21 21")
     val Plane = line("plane", "M12 2.8 C13 2.8 13.4 4 13.4 5 V9.5 L21 14 V16 L13.4 13.6 V18 L15.6 19.8 V21.2 L12 20.2 L8.4 21.2 V19.8 L10.6 18 V13.6 L3 16 V14 L10.6 9.5 V5 C10.6 4 11 2.8 12 2.8 Z")
     val Moon = line("moon", "M20 14.5 A8 8 0 1 1 9.5 4 A6.5 6.5 0 0 0 20 14.5 Z")

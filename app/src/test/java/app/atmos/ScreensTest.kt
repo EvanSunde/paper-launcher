@@ -34,6 +34,7 @@ import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.performTouchInput
+import androidx.compose.ui.test.swipe
 import androidx.compose.ui.test.swipeDown
 import androidx.compose.ui.test.swipeLeft
 import androidx.compose.ui.test.swipeRight
@@ -360,6 +361,44 @@ class ScreensTest {
             app.reminders.add("Buy milk", null)
         }
         if (app.notes.items.value.isEmpty()) app.notes.add("Trip list\n[x] Tickets\n[ ] Charger\n[ ] Passport")
+    }
+
+    @Test fun stationControls() {
+        val c = setUp(lighthouseDusk(), ClockMode.Balanced, subject = ::lighthouse)
+        compose.runOnUiThread { c.openStation() }
+        compose.mainClock.advanceTimeBy(1600)
+        compose.waitForIdle()
+        shot("station_controls")
+        compose.onNodeWithTag("control-expand").performClick()
+        compose.mainClock.advanceTimeBy(900)
+        compose.onNodeWithTag("quick-Display").assertExists()
+        shot("station_expanded")
+        compose.onNodeWithTag("quick-Timer").performTouchInput { longClick() }
+        compose.onNodeWithTag("quick-Display").performClick()
+        compose.mainClock.advanceTimeBy(900)
+        val saved = app.atmos.station.StationStore(compose.activity).layout.value
+        org.junit.Assert.assertEquals(app.atmos.station.QuickControl.Display, saved.controls[1])
+        compose.onNodeWithTag("quick-Calculator").performClick()
+        compose.mainClock.advanceTimeBy(900)
+        for (key in listOf("7", "×", "6")) compose.onNodeWithText(key).performClick()
+        compose.onNodeWithText("42").assertExists()
+        shot("station_calculator")
+        compose.onNodeWithTag("quick-Calculator").performClick()
+        compose.mainClock.advanceTimeBy(900)
+        val audio = compose.activity.getSystemService(android.media.AudioManager::class.java)
+        val stream = android.media.AudioManager.STREAM_MUSIC
+        compose.onNodeWithTag("media-volume").performTouchInput { swipeRight() }
+        compose.mainClock.advanceTimeBy(900)
+        org.junit.Assert.assertEquals(1f, c.stationProgress, 0f)
+        org.junit.Assert.assertTrue(audio.getStreamVolume(stream) > 0)
+        compose.onNodeWithTag("control-expand").performTouchInput { swipeDown() }
+        compose.mainClock.advanceTimeBy(900)
+        compose.onNodeWithTag("quick-Cast").assertExists()
+        compose.onNodeWithTag("control-expand").performClick()
+        compose.mainClock.advanceTimeBy(900)
+        compose.onNodeWithTag("controls").performTouchInput { swipe(Offset(width * 0.10f, height * 0.13f), Offset(width * 0.95f, height * 0.13f), 270L) }
+        compose.mainClock.advanceTimeBy(1100)
+        org.junit.Assert.assertEquals(0f, c.stationProgress, 0f)
     }
 
     @Test fun station() {
@@ -790,7 +829,7 @@ class ScreensTest {
         compose.runOnUiThread { c.openStation() }
         compose.mainClock.advanceTimeBy(1500)
         compose.waitForIdle()
-        // Edit now lives at the end of the Station (no title bar).
+        // Keep the bottom edit shortcut accessible on a long Station.
         compose.onNodeWithTag("station").performScrollToNode(androidx.compose.ui.test.hasText("Edit Station"))
         compose.onNodeWithText("Edit Station").performClick()
         compose.mainClock.advanceTimeBy(1000)

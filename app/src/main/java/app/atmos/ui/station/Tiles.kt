@@ -191,16 +191,20 @@ fun Modifier.stationItem(progress: () -> Float, index: Int): Modifier = composed
     var y by remember { androidx.compose.runtime.mutableFloatStateOf(Float.MAX_VALUE) }
     val density = androidx.compose.ui.platform.LocalDensity.current
     val edge = with(density) { 96.dp.toPx() }
-    val travel = with(density) { 44.dp.toPx() }
+    val motion = LocalMotionScale.current > 0f
+    val travel = with(density) { 32.dp.toPx() }
     this
         .onGloballyPositioned { y = it.positionInRoot().y }
         .graphicsLayer {
-            val t = ((progress() - 0.3f - index.coerceAtMost(8) * 0.06f) / 0.45f).coerceIn(0f, 1f)
+            if (!motion) return@graphicsLayer
+            // Every row reaches full opacity before the spring settles, even deep in a long list.
+            val start = 0.12f + index.coerceAtMost(6) * 0.045f
+            val t = ((progress() - start) / 0.58f).coerceIn(0f, 1f)
             val e = 1f - (1f - t) * (1f - t) * (1f - t)
             val under = ((edge - y) / (edge * 2f)).coerceIn(0f, 1f)
-            val s = 1f - 0.06f * under
+            val s = 1f - 0.035f * under - 0.04f * (1f - e)
             scaleX = s; scaleY = s
-            alpha = e * (1f - 0.55f * under)
+            alpha = e * (1f - 0.35f * under)
             translationX = (1f - e) * travel
             transformOrigin = androidx.compose.ui.graphics.TransformOrigin(0.5f, 1f)
         }

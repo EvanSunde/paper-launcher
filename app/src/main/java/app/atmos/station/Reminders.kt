@@ -55,6 +55,17 @@ class Reminders(private val context: Context) {
         save()
     }
 
+    fun reschedule(id: Long, time: Long) {
+        val old = _items.value.firstOrNull { it.id == id && !it.done } ?: return
+        val updated = old.copy(time = time)
+        cancel(old)
+        context.getSystemService(NotificationManager::class.java).cancel(old.id.toInt())
+        _items.value = _items.value.map { if (it.id == id) updated else it }
+            .sortedWith(compareBy<Reminder> { it.done }.thenBy { it.time ?: Long.MAX_VALUE })
+        schedule(updated)
+        save()
+    }
+
     fun delete(id: Long) {
         _items.value.firstOrNull { it.id == id }?.let { cancel(it) }
         _items.value = _items.value.filter { it.id != id }; save()
