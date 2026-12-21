@@ -3,6 +3,7 @@ package app.atmos
 import android.content.ComponentName
 import android.os.Process
 import androidx.activity.ComponentActivity
+import androidx.compose.runtime.SideEffect
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.assertIsNotDisplayed
 import androidx.compose.ui.test.junit4.createAndroidComposeRule
@@ -32,6 +33,22 @@ import org.robolectric.annotation.GraphicsMode
 @Config(sdk = [34], qualifiers = "w411dp-h914dp-xxhdpi")
 class DrawerUiTest {
     @get:Rule val compose = createAndroidComposeRule<ComponentActivity>()
+
+    @Test fun panelVisibilityOnlyRecomposesAtThresholds() {
+        val controller = LauncherController(compose.activity).apply { widthPx = 1000f }
+        val visits = mutableListOf<Pair<Boolean, Boolean>>()
+        compose.setContent {
+            val state = controller.stationOnScreen to controller.stationVisible
+            SideEffect { visits.add(state) }
+        }
+        // Deliver each sample as a separate frame, including several on each side of halfway.
+        for (delta in listOf(-100f, -200f, -200f, -100f, -200f, -200f, 100f, 400f, 300f, 300f)) {
+            compose.runOnIdle { controller.onHDrag(delta) }
+        }
+        compose.runOnIdle {
+            assertEquals(listOf(false to false, true to false, true to true, true to false, false to false), visits)
+        }
+    }
 
     @Test fun drawerKeepsOneSearchAndShowsNameMatchesBeforeWeb() {
         val context = compose.activity
