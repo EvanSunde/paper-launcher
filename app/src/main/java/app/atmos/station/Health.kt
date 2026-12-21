@@ -38,7 +38,7 @@ object HealthSource {
         }.getOrNull() else null
         val sleep = if (HealthPermission.getReadPermission(SleepSessionRecord::class) in granted) runCatching {
             client.readRecords(ReadRecordsRequest(SleepSessionRecord::class, TimeRangeFilter.between(start.minus(Duration.ofHours(8)), now)))
-                .records.sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
+                .records.takeIf { it.isNotEmpty() }?.sumOf { Duration.between(it.startTime, it.endTime).toMinutes() }
         }.getOrNull() else null
         return HealthToday(steps, sleep)
     }

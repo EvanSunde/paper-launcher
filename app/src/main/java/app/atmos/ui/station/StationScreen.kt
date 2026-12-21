@@ -10,10 +10,13 @@ import android.widget.FrameLayout
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -42,6 +45,9 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.Lifecycle
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.AbsoluteAlignment
 import androidx.compose.ui.Modifier
@@ -135,14 +141,18 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
     var editing by remember { mutableStateOf(false) }
     val now = rememberMinute()
 
-    LaunchedEffect(visible, layout.weatherCity) {
-        while (visible) {
+    val lifecycle by LocalLifecycleOwner.current.lifecycle.currentStateFlow.collectAsStateWithLifecycle()
+    val active = visible && lifecycle == Lifecycle.State.RESUMED
+    val list = rememberLazyListState()
+    LaunchedEffect(editing) { if (editing) list.scrollToItem(0) }
+    LaunchedEffect(active, layout.weatherCity, layout.hidden) {
+        while (active) {
             controller.refreshEvents()
             data.device = runCatching { app.device.read() }.getOrNull()
             data.screenTime = runCatching { ScreenTimeSource.today(ctx) }.getOrNull()
-            if (Module.Weather !in layout.hidden) data.weather = app.weather.get(layout.weatherCity)
             if (Module.Health !in layout.hidden) data.health = runCatching { HealthSource.today(ctx) }.getOrNull()
             if (Module.Captures !in layout.hidden) data.capture = CaptureSource.latest(ctx)
+            if (Module.Weather !in layout.hidden) data.weather = app.weather.get(layout.weatherCity)
             delay(60_000)
         }
     }
@@ -222,7 +232,7 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
                 Module.Device -> data.device?.let { d -> add(Card("device", true) { m -> DeviceTile(controller, d, m) }) }
                 Module.ScreenTime -> data.screenTime?.let { st -> add(Card("screen", true) { m -> ScreenTimeTile(controller, st, hub.receivedToday, m) }) }
                 Module.Weather -> data.weather?.let { w -> add(Card("weather", true) { m -> WeatherTile(w, m) }) }
-                Module.Health -> data.health?.let { h -> add(Card("health", true) { m -> HealthTile(h, m) }) }
+                Module.Health -> add(Card("health", data.health?.let { it.steps != null || it.sleepMinutes != null } == true) { m -> HealthTile(controller, data.health, m) })
                 Module.Captures -> data.capture?.let { c -> add(Card("capture", false) { m -> CaptureTile(controller, c, m) }) }
                 Module.Digest -> if (digest.isNotEmpty()) add(Card("digest", false) { m -> DigestTile(controller, digest, m) })
                 Module.Widgets -> {
@@ -244,13 +254,19 @@ fun StationScreen(controller: LauncherController, modifier: Modifier = Modifier)
     }
     val progress = { controller.stationProgress }
 
+    val date = remember(now) {
+        SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault()).format(Date(now))
+    }
     LazyColumn(
-        modifier.fillMaxSize().statusBarsPadding().imePadding().testTag("station"),
+        modifier.fillMaxSize().statusBarsPadding().imePadding().testTag("station"), state = list,
         contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 48.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
-        // No title bar: the Station opens straight onto what matters. Editing lives at the end (and Done
-        // stays at the top while editing).
+        if (!editing) item("control-center") {
+            ControlCenter(controller, data.device, layout.controls, active, date,
+                onEdit = { editing = true; controller.haptics.tick() },
+                modifier = Modifier.animateItem().stationItem(progress, 0))
+        }
         if (editing) item("edit-done") {
             Box(Modifier.fillMaxWidth().animateItem()) {
                 Box(Modifier.align(AbsoluteAlignment.CenterRight)) { ActionChip("Done", Glyphs.Check, strong = true) { editing = false } }
@@ -338,36 +354,6 @@ private fun NowTile(action: StationAction, modifier: Modifier = Modifier, onAct:
             Spacer(Modifier.height(9.dp))
             Box(Modifier.fillMaxWidth()) {
                 Box(Modifier.align(AbsoluteAlignment.CenterRight)) { ActionChip(action.label, action.icon, strong = true, onTap = onAct) }
-            }
-        }
-    }
-}
-
-@Composable
-private fun Header(now: Long, d: DeviceState?, w: Weather?, editing: Boolean, modifier: Modifier = Modifier, onEdit: () -> Unit) {
-    val ctx = LocalContext.current
-    val p = LocalPalette.current
-    val time = DateFormat.getTimeFormat(ctx).format(Date(now))
-    val date = SimpleDateFormat(DateFormat.getBestDateTimePattern(Locale.getDefault(), "EEEEMMMMd"), Locale.getDefault()).format(Date(now))
-    val shape = RoundedCornerShape(30.dp)
-    Box(modifier.fillMaxWidth().stationSurface(shape)) {
-        Box(Modifier.matchParentSize().background(Brush.horizontalGradient(
-            listOf(p.accent.copy(alpha = 0.12f), Color.Transparent),
-        )))
-        Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp, vertical = 15.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Station", fontFamily = Flex.family(560, 94f, 28f), fontSize = 29.sp, color = p.onGlass)
-                    Body(date + " · " + time, muted = true)
-                }
-                ActionChip(if (editing) "Done" else "Edit", if (editing) Glyphs.Check else Glyphs.Edit, strong = editing, onTap = onEdit)
-            }
-            if (d != null || w != null) {
-                Spacer(Modifier.height(9.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    d?.let { Body("${it.battery}%" + if (it.charging) " · charging" else "", muted = true, size = 12.sp) }
-                    w?.let { Body("%.0f° · %s".format(it.tempC, it.summary), muted = true, size = 12.sp) }
-                }
             }
         }
     }
@@ -551,34 +537,72 @@ private fun TodayTile(controller: LauncherController, events: List<app.atmos.sta
 private fun RemindersTile(controller: LauncherController, items: List<app.atmos.station.Reminder>, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val app = ctx.atmos
-    var input by remember { mutableStateOf("") }
+    var input by rememberSaveable { mutableStateOf("") }
+    var selected by rememberSaveable { mutableStateOf<Long?>(null) }
+    var all by rememberSaveable { mutableStateOf(false) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    fun schedule(at: Long? = null) {
+        if (input.isBlank()) return
+        val r = if (at == null) app.reminders.addNatural(input) else app.reminders.add(input, at)
+        input = ""
+        focus.clearFocus()
+        controller.haptics.confirm()
+        if (r.time != null && !app.reminders.canNotify()) controller.requestPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+    }
     Tile("Reminders", Glyphs.Bell2, modifier, trailing = { if (items.any { it.done }) ActionChip("Clear done") { app.reminders.clearDone() } }) {
-        InputLine(input, "Add a reminder, e.g. \"call dad 7pm\"", onChange = { input = it }) {
-            if (input.isNotBlank()) {
-                val r = app.reminders.addNatural(input); input = ""; controller.haptics.confirm()
-                if (r.time != null && !app.reminders.canExact()) controller.startIntent(app.reminders.exactIntent())
-                if (!app.reminders.canNotify()) controller.requestPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+        InputLine(input, "Add a reminder, e.g. call Dad 7pm", onChange = { input = it }) { schedule() }
+        if (input.isNotBlank()) {
+            Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                ActionChip("15 min") { schedule(System.currentTimeMillis() + 900_000L) }
+                ActionChip("1 hour") { schedule(System.currentTimeMillis() + 3_600_000L) }
+                ActionChip("Add", Glyphs.Plus, strong = true) { schedule() }
             }
         }
-        items.take(6).forEach { r ->
-            Row(Modifier.padding(top = 9.dp), verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    Modifier.size(22.dp).clip(CircleShape).background(if (r.done) LocalPalette.current.accent else LocalPalette.current.glassTint)
-                        .border(1.4.dp, LocalPalette.current.accent, CircleShape)
-                        .pointerInput(r.id) { detectTapGestures {
-                            val completing = app.reminders.items.value.any { it.id == r.id && !it.done }
-                            app.reminders.toggle(r.id)
-                            if (completing) app.station.used(Module.Reminders)
-                            controller.haptics.tick()
-                        } },
-                    contentAlignment = Alignment.Center,
-                ) { if (r.done) Image(Glyphs.Check, null, Modifier.size(14.dp), colorFilter = ColorFilter.tint(LocalPalette.current.onGlass)) }
-                Spacer(Modifier.width(10.dp))
-                Column(Modifier.weight(1f).pointerInput(r.id) { detectTapGestures(onLongPress = { app.reminders.delete(r.id) }) }) {
-                    Body(r.text, muted = r.done)
-                    r.time?.let { Body(timeLabel(ctx, it), muted = true, size = 12.sp) }
+        (if (all) items else items.take(4)).forEach { r ->
+            Row(Modifier.fillMaxWidth().padding(top = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                Box(Modifier.size(44.dp).clickable {
+                    app.reminders.toggle(r.id)
+                    if (!r.done) app.station.used(Module.Reminders)
+                    selected = null
+                    controller.haptics.tick()
+                }, contentAlignment = Alignment.Center) {
+                    Box(Modifier.size(22.dp).clip(CircleShape).background(if (r.done) LocalPalette.current.accent else LocalPalette.current.glassTint)
+                        .border(1.4.dp, LocalPalette.current.accent, CircleShape), contentAlignment = Alignment.Center) {
+                        if (r.done) Image(Glyphs.Check, "Completed", Modifier.size(14.dp), colorFilter = ColorFilter.tint(LocalPalette.current.glassTint.copy(alpha = 1f)))
+                    }
+                }
+                Row(Modifier.weight(1f).clickable { selected = if (selected == r.id) null else r.id }.padding(vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Body(r.text, muted = r.done, lines = 3)
+                        r.time?.let { Body(timeLabel(ctx, it), muted = true, size = 12.sp) }
+                    }
+                    Image(if (selected == r.id) Glyphs.Up else Glyphs.Down, "Reminder actions", Modifier.size(18.dp),
+                        colorFilter = ColorFilter.tint(LocalPalette.current.onGlassMuted))
                 }
             }
+            if (selected == r.id) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    if (!r.done) {
+                        ActionChip("In 15 min", Glyphs.Timer) {
+                            app.reminders.reschedule(r.id, System.currentTimeMillis() + 900_000L)
+                            selected = null
+                            if (!app.reminders.canNotify()) controller.requestPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                        ActionChip("Tomorrow") {
+                            app.reminders.reschedule(r.id, tomorrowMorning())
+                            selected = null
+                            if (!app.reminders.canNotify()) controller.requestPermission(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }
+                    }
+                    ActionChip("Delete", Glyphs.Trash) { app.reminders.delete(r.id); selected = null }
+                }
+            }
+        }
+        if (items.size > 4) ActionChip(if (all) "Show less" else "All reminders (${items.size})") { all = !all }
+        if (items.any { !it.done && it.time != null } && !app.reminders.canExact()) {
+            Spacer(Modifier.height(6.dp))
+            ActionChip("Allow precise alerts", Glyphs.Alarm) { controller.startIntent(app.reminders.exactIntent()) }
         }
     }
 }
@@ -586,19 +610,35 @@ private fun RemindersTile(controller: LauncherController, items: List<app.atmos.
 @Composable
 private fun NotesTile(controller: LauncherController, notes: List<app.atmos.station.Note>, modifier: Modifier = Modifier) {
     val app = LocalContext.current.atmos
-    var input by remember { mutableStateOf("") }
-    var editingId by remember { mutableStateOf<Long?>(null) }
-    var editText by remember { mutableStateOf("") }
-    Tile("Notes", Glyphs.Note, modifier) {
-        InputLine(input, "Quick note (start lines with [ ] for a checklist)", onChange = { input = it }) { app.notes.add(input); input = "" }
-        notes.take(5).forEach { n ->
+    var input by rememberSaveable { mutableStateOf("") }
+    var editingId by rememberSaveable { mutableStateOf<Long?>(null) }
+    var editText by rememberSaveable { mutableStateOf("") }
+    var checklist by rememberSaveable { mutableStateOf(false) }
+    var all by rememberSaveable { mutableStateOf(false) }
+    val focus = androidx.compose.ui.platform.LocalFocusManager.current
+    fun save() {
+        if (input.isBlank()) return
+        app.notes.add(if (checklist) checklistText(input) else input)
+        input = ""
+        focus.clearFocus()
+        controller.haptics.confirm()
+    }
+    Tile("Notes", Glyphs.Note, modifier, trailing = {
+        ActionChip(if (checklist) "Note" else "Checklist", if (checklist) Glyphs.Note else Glyphs.Check) { checklist = !checklist }
+    }) {
+        InputLine(input, if (checklist) "One item per line" else "Write a quick note", onChange = { input = it }, single = false) { save() }
+        if (input.isNotBlank()) Row(Modifier.padding(top = 8.dp)) { ActionChip(if (checklist) "Save checklist" else "Save note", Glyphs.Check, strong = true) { save() } }
+        (if (all) notes else notes.take(3)).forEach { n ->
+            var bounds by remember(n.id) { mutableStateOf(androidx.compose.ui.geometry.Rect.Zero) }
             Column(Modifier.padding(top = 10.dp).fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(LocalPalette.current.glassTint).padding(12.dp)
-                .pointerInput(n.id) {
+                .onGloballyPositioned { bounds = it.boundsInRoot() }
+                .pointerInput(n, editingId) {
+                    if (editingId == n.id) return@pointerInput
                     detectTapGestures(
                         onTap = { editingId = n.id; editText = n.text },
                         onLongPress = { o ->
                             controller.haptics.longPress()
-                            controller.menu.open(MenuRequest(androidx.compose.ui.geometry.Rect(200f, 700f, 600f, 800f), "Note", listOf(
+                            controller.menu.open(MenuRequest(bounds, "Note", listOf(
                                 MenuItem(if (n.pinned) "Unpin" else "Pin", Glyphs.Pin) { app.notes.togglePin(n.id) },
                                 MenuItem("Copy", Glyphs.Note) { controller.view.context.getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("note", n.text)) },
                                 MenuItem("Delete", Glyphs.Trash, destructive = true) { app.notes.delete(n.id) },
@@ -608,7 +648,10 @@ private fun NotesTile(controller: LauncherController, notes: List<app.atmos.stat
                 }) {
                 if (editingId == n.id) {
                     InputLine(editText, "", onChange = { editText = it }, single = false) { app.notes.update(n.id, editText); editingId = null }
-                    Row(Modifier.padding(top = 6.dp)) { ActionChip("Save", Glyphs.Check, strong = true) { app.notes.update(n.id, editText); editingId = null } }
+                    Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ActionChip("Cancel") { editingId = null }
+                        if (editText.isNotBlank()) ActionChip("Save", Glyphs.Check, strong = true) { app.notes.update(n.id, editText); editingId = null }
+                    }
                 } else n.text.lines().take(6).forEachIndexed { li, line ->
                     val check = line.startsWith("[ ]") || line.startsWith("[x]")
                     Row(verticalAlignment = Alignment.CenterVertically, modifier = if (check) Modifier.pointerInput(n.id to li) { detectTapGestures { app.notes.toggleLine(n.id, li) } } else Modifier) {
@@ -618,33 +661,37 @@ private fun NotesTile(controller: LauncherController, notes: List<app.atmos.stat
                 }
             }
         }
+        if (notes.size > 3) ActionChip(if (all) "Show less" else "All notes (${notes.size})") { all = !all }
     }
 }
 
+internal fun checklistText(input: String): String = input.lineSequence().map { it.trim() }.filter { it.isNotEmpty() }
+    .joinToString("\n") { if (it.startsWith("[ ]") || it.startsWith("[x]")) it else "[ ] $it" }
+
 @Composable
 private fun DeviceTile(controller: LauncherController, d: DeviceState, modifier: Modifier = Modifier) {
-    val app = LocalContext.current.atmos
     SmallTile("Battery", if (d.charging) Glyphs.Bolt else Glyphs.Battery, modifier, onTap = { controller.startIntent(Intent(Intent.ACTION_POWER_USAGE_SUMMARY)) }) {
         Row(verticalAlignment = Alignment.CenterVertically) {
-            Ring(d.battery / 100f, 58.dp, color = if (d.battery <= 15 && !d.charging) LocalPalette.current.accentAlt else null) {
-                Body("${d.battery}", size = 15.sp)
+            Ring(d.battery / 100f, 52.dp, color = if (d.battery <= 15 && !d.charging) LocalPalette.current.accentAlt else null) {
+                Body("${d.battery}%", size = 13.sp)
             }
-            Spacer(Modifier.width(10.dp))
-            Column {
-                Body(d.minutesToFull?.let { duration(it * 60_000L) + " to full" } ?: d.minutesLeft?.let { "~" + duration(it * 60_000L) + " left" } ?: "%.0f°C".format(d.tempC), size = 13.sp, lines = 2)
-            }
+            Spacer(Modifier.width(9.dp))
+            Body(d.minutesToFull?.let { duration(it * 60_000L) + " to full" } ?: d.minutesLeft?.let { "~" + duration(it * 60_000L) + " left" }
+                ?: if (d.charging) "Charging" else "%.0f°C".format(d.tempC), size = 12.sp, lines = 3)
         }
-        Spacer(Modifier.height(10.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            IconButton(Glyphs.Flash, "Torch", 36.dp, tint = if (d.torchOn) LocalPalette.current.accent else null) { app.device.toggleTorch(); controller.haptics.confirm() }
-            IconButton(Glyphs.NoNet, "Internet", 36.dp) { controller.startIntent(Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)) }
-            IconButton(Glyphs.Bell, "Volume", 36.dp) { controller.startIntent(Intent(Settings.Panel.ACTION_VOLUME)) }
+        if (d.storageTotalGb > 0f) {
+            Column(Modifier.fillMaxWidth().clickable { controller.startIntent(Intent(Settings.ACTION_INTERNAL_STORAGE_SETTINGS)) }
+                .padding(top = 12.dp, bottom = 3.dp)) {
+                Progress(1f - d.storageFreeGb / d.storageTotalGb)
+                Body("%.1f GB free".format(d.storageFreeGb), size = 12.sp, muted = true, modifier = Modifier.padding(top = 5.dp))
+            }
         }
     }
 }
 
 @Composable
 private fun ScreenTimeTile(controller: LauncherController, s: ScreenTime, notificationsToday: Int, modifier: Modifier = Modifier) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
     SmallTile("Screen time", Glyphs.Bars, modifier) {
         Big(duration(s.todayMs), 30.sp, weight = 520)
         if (s.averageMs > 0) {
@@ -652,9 +699,22 @@ private fun ScreenTimeTile(controller: LauncherController, s: ScreenTime, notifi
             val ratio = if (pace > 0) (s.todayMs / pace).coerceIn(0f, 2f) else 1f
             Spacer(Modifier.height(8.dp))
             Progress(ratio / 2f, color = if (ratio > 1.15f) LocalPalette.current.accentAlt else null)
-            Body(if (ratio > 1.1f) "Above your usual pace" else if (ratio < 0.9f) "Below your usual pace" else "About usual", muted = true, size = 12.sp, modifier = Modifier.padding(top = 6.dp))
+            Body(if (ratio > 1.1f) "Above usual pace" else if (ratio < 0.9f) "Below usual pace" else "About usual", muted = true, size = 12.sp, modifier = Modifier.padding(top = 6.dp))
         }
-        Body("${s.pickups} pickups · $notificationsToday alerts", muted = true, size = 12.sp)
+        Body("${s.pickups} pickups · $notificationsToday alerts", muted = true, size = 12.sp, lines = 2)
+        if (s.top.isNotEmpty()) {
+            Spacer(Modifier.height(8.dp))
+            ActionChip(if (expanded) "Less" else "Top apps", if (expanded) Glyphs.Up else Glyphs.Down) {
+                expanded = !expanded
+                controller.haptics.tick()
+            }
+            if (expanded) s.top.forEach { (name, time) ->
+                Row(Modifier.fillMaxWidth().padding(top = 7.dp)) {
+                    Body(name, modifier = Modifier.weight(1f), size = 12.sp)
+                    Body(duration(time), size = 12.sp, muted = true)
+                }
+            }
+        }
     }
 }
 
@@ -676,7 +736,13 @@ private fun WeatherTile(w: Weather, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun HealthTile(h: HealthToday, modifier: Modifier = Modifier) {
+private fun HealthTile(controller: LauncherController, h: HealthToday?, modifier: Modifier = Modifier) {
+    if (h == null || (h.steps == null && h.sleepMinutes == null)) {
+        Tile("Activity", Glyphs.Steps, modifier, trailing = { ActionChip("Connect", Glyphs.Open) { controller.requestHealth() } }) {
+            Body("No steps or sleep recorded. Check Health Connect access and your data sources.", muted = true, size = 13.sp, lines = 3)
+        }
+        return
+    }
     SmallTile("Activity", Glyphs.Steps, modifier) {
         h.steps?.let { st ->
             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -878,7 +944,7 @@ private fun EditPanel(controller: LauncherController, modifier: Modifier = Modif
 fun InputLine(value: String, hint: String, onChange: (String) -> Unit, single: Boolean = true, onDone: () -> Unit) {
     val p = LocalPalette.current
     Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(14.dp)).background(p.glassTint).padding(horizontal = 12.dp, vertical = 10.dp)) {
-        if (value.isEmpty()) Text(hint, style = TextStyle(fontFamily = Flex.ui, fontSize = 14.sp, color = p.onGlassMuted))
+        if (value.isEmpty()) Text(hint, style = TextStyle(fontFamily = Flex.ui, fontSize = 14.sp, color = p.onGlassMuted), maxLines = 1, overflow = TextOverflow.Ellipsis)
         BasicTextField(
             value, onChange, singleLine = single,
             textStyle = TextStyle(fontFamily = Flex.ui, fontSize = 14.sp, color = p.onGlass), cursorBrush = SolidColor(p.accent),

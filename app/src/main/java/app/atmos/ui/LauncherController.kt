@@ -28,7 +28,6 @@ import app.atmos.SettingsActivity
 import app.atmos.atmos
 import app.atmos.core.haptics.Haptics
 import app.atmos.core.motion.DrawerMotion
-import app.atmos.core.motion.Fling
 import app.atmos.core.motion.Springs
 import app.atmos.data.AppEntry
 import app.atmos.data.ClockAnchor
@@ -283,8 +282,8 @@ class LauncherController(private val activity: ComponentActivity) {
     }
 
     fun settleH(vx: Float) {
-        val projected = Fling.project(stationProgress * widthPx, -vx) / widthPx
-        animateStation(if (projected > 0.5f) 1f else 0f, -vx / widthPx)
+        val velocity = (-vx / widthPx.coerceAtLeast(1f)).takeIf { it.isFinite() }?.coerceIn(-8f, 8f) ?: 0f
+        animateStation(stationTarget(stationProgress, velocity), velocity)
     }
 
     fun openStation() = animateStation(1f, 0f)
@@ -1060,3 +1059,8 @@ enum class Sheet { None, Wallpaper, Widgets }
 /** A predicted app shortcut, resolved against what the app publishes now. */
 @androidx.compose.runtime.Immutable
 data class PredictedAction(val suggestion: app.atmos.data.ActionSuggestion, val app: AppEntry, val shortcut: android.content.pm.ShortcutInfo)
+
+
+/** Project a short flick, but let a slow drag settle on the nearer page. */
+internal fun stationTarget(progress: Float, velocity: Float): Float =
+    if (progress + velocity * 0.22f > 0.5f) 1f else 0f

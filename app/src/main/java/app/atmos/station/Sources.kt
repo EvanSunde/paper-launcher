@@ -126,9 +126,19 @@ data class DeviceState(
 /** Battery, network, storage and torch, read on demand only while the Station is open. */
 class DeviceSource(private val c: Context) {
     private val samples = ArrayDeque<Pair<Long, Int>>()
-    private var torch = false
+    private val torch = kotlinx.coroutines.flow.MutableStateFlow(false)
+    val torchOn: kotlinx.coroutines.flow.StateFlow<Boolean> = torch
+    private var torchId: String? = null
     private val camera = c.getSystemService(CameraManager::class.java)
-    private val torchCallback = object : CameraManager.TorchCallback() { override fun onTorchModeChanged(id: String, enabled: Boolean) { torch = enabled } }
+    private val torchCallback = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(id: String, enabled: Boolean) {
+            if (torchId == null && (enabled || id == "0")) torchId = id
+            if (id == torchId) torch.value = enabled
+        }
+        override fun onTorchModeUnavailable(id: String) {
+            if (id == torchId) torch.value = false
+        }
+    }
 
     init { runCatching { camera.registerTorchCallback(torchCallback, Handler(Looper.getMainLooper())) } }
 
@@ -163,15 +173,17 @@ class DeviceSource(private val c: Context) {
             (bucket.rxBytes + bucket.txBytes) / 1_048_576L
         }.getOrNull() else null
         val st = StatFs(Environment.getDataDirectory().path)
-        DeviceState(pct, charging, temp, left, toFull, network, signal, data, st.availableBytes / 1e9f, st.totalBytes / 1e9f, torch)
+        DeviceState(pct, charging, temp, left, toFull, network, signal, data, st.availableBytes / 1e9f, st.totalBytes / 1e9f, torch.value)
     }
 
-    fun toggleTorch() {
-        runCatching {
-            val id = camera.cameraIdList.firstOrNull { camera.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true } ?: return
-            camera.setTorchMode(id, !torch)
-        }
-    }
+    fun toggleTorch(): Boolean = runCatching {
+        val id = torchId ?: camera.cameraIdList.firstOrNull {
+            camera.getCameraCharacteristics(it).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        } ?: return false
+        torchId = id
+        camera.setTorchMode(id, !torch.value)
+        true
+    }.getOrDefault(false)
 
 }
 
