@@ -264,11 +264,11 @@ class LauncherController(private val activity: ComponentActivity) {
     private var lastBlurStep = -1
     private fun applySystemBlur(p: Float) {
         if (Build.VERSION.SDK_INT < 31 || !settings.settings.value.systemBlur) return
-        val wm = activity.getSystemService(WindowManager::class.java)
-        if (!wm.isCrossWindowBlurEnabled) return
         // Quantised so the compositor is asked for a new radius at most 6 times per open.
         val step = (p * 6).toInt()
         if (step == lastBlurStep) return
+        val wm = activity.getSystemService(WindowManager::class.java)
+        if (!wm.isCrossWindowBlurEnabled) return
         lastBlurStep = step
         activity.window.setBackgroundBlurRadius(step * 10)
     }

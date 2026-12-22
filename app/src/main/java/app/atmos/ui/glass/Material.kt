@@ -2,7 +2,6 @@ package app.atmos.ui.glass
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import androidx.compose.runtime.Immutable
@@ -10,7 +9,6 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
@@ -77,16 +75,16 @@ internal fun prefilterFrost(blur: ImageBitmap, width: Int, height: Int, spreadPx
 /** Shared material programs, compiled once per frost image. */
 internal object FrostProgram {
     private var image: Bitmap? = null
-    private var shader: RuntimeShader? = null
+    private var shader: ShaderProgram? = null
     private val luma = WeakHashMap<Bitmap, FloatArray>()
 
-    fun get(backdrop: Backdrop): RuntimeShader? {
+    fun get(backdrop: Backdrop): ShaderProgram? {
         if (Build.VERSION.SDK_INT < 33) return null
         val frost = runCatching { backdrop.frost.asAndroidBitmap() }.getOrNull() ?: return null
         if (frost !== image) {
             image = frost
             shader = runCatching {
-                RuntimeShader(FROST_AGSL).apply {
+                ShaderProgram(FROST_AGSL).apply {
                     setInputShader("frost", BitmapShader(frost, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP)
                         .apply { setFilterMode(BitmapShader.FILTER_MODE_LINEAR) })
                 }
@@ -180,7 +178,7 @@ internal fun DrawScope.drawFrost(
         sh.setFloatUniform("ripple", field?.rippleX?.floatValue ?: 0f, field?.rippleY?.floatValue ?: 0f, age)
         sh.setFloatUniform("density", density)
         sh.setFloatUniform("lifted", raised)
-        drawRect(ShaderBrush(sh), size = area)
+        drawRect(sh.brush, size = area)
         true
     }.getOrDefault(false)
 }

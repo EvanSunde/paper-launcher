@@ -2,14 +2,13 @@ package app.atmos.ui.common
 
 import android.graphics.Bitmap
 import android.graphics.BitmapShader
-import android.graphics.RuntimeShader
 import android.graphics.Shader
 import android.os.Build
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.ShaderBrush
 import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import app.atmos.ui.glass.Backdrop
+import app.atmos.ui.glass.ShaderProgram
 
 /**
  * A glass bead: a small dome of glass that magnifies the wallpaper behind its middle and squeezes in
@@ -20,13 +19,13 @@ import app.atmos.ui.glass.Backdrop
 internal object IconLens {
     private var key: Bitmap? = null
     private var frostKey: Bitmap? = null
-    private var shader: RuntimeShader? = null
+    private var shader: ShaderProgram? = null
 
     private fun sampled(b: Bitmap) = BitmapShader(b, Shader.TileMode.CLAMP, Shader.TileMode.CLAMP).apply {
         setFilterMode(BitmapShader.FILTER_MODE_LINEAR)
     }
 
-    fun program(backdrop: Backdrop): RuntimeShader? {
+    fun program(backdrop: Backdrop): ShaderProgram? {
         if (Build.VERSION.SDK_INT < 33) return null
         val sharp = runCatching { backdrop.lens.asAndroidBitmap() }.getOrNull() ?: return null
         val frost = runCatching { backdrop.blur.asAndroidBitmap() }.getOrNull() ?: return null
@@ -35,7 +34,7 @@ internal object IconLens {
             key = sharp
             frostKey = frost
             shader = runCatching {
-                RuntimeShader(BEAD).apply {
+                ShaderProgram(BEAD).apply {
                     setInputShader("wall", sampled(sharp))
                     setInputShader("frost", sampled(frost))
                 }
@@ -65,7 +64,7 @@ internal object IconLens {
             // A finger nearby becomes the light: the bead's highlight turns toward it and it brightens.
             sh.setFloatUniform("touch", liquid?.touchX?.floatValue ?: -1e4f, liquid?.touchY?.floatValue ?: -1e4f,
                 (liquid?.touchGlow?.floatValue ?: 0f) * (liquid?.let { 0.5f + it.amount } ?: 0f))
-            drawRect(ShaderBrush(sh))
+            drawRect(sh.brush)
             true
         }.getOrDefault(false)
     }

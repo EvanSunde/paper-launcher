@@ -5,11 +5,13 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Outline
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.drawOutline
 import androidx.compose.ui.graphics.drawscope.ContentDrawScope
@@ -24,6 +26,7 @@ import androidx.compose.ui.node.currentValueOf
 import androidx.compose.ui.node.invalidateDraw
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import app.atmos.core.color.AtmosPalette
 import kotlin.math.roundToInt
@@ -66,7 +69,7 @@ private data class GlassElement(val shape: Shape, val emphasis: Float, val backd
             node.emphasis = emphasis
             node.backdropFilter = backdropFilter
             node.backing = backing
-            node.cacheKey = null
+            node.invalidateStyle()
             node.invalidateDraw()
         }
     }
@@ -77,15 +80,32 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
 
     private var originX = 0f
     private var originY = 0f
-    var cacheKey: Any? = null
-    private var outline: androidx.compose.ui.graphics.Outline? = null
+    // Compare fields directly so a cache hit creates no lists, boxed coordinates or radii.
+    private var styleSize = Size.Unspecified
+    private var stylePalette: AtmosPalette? = null
+    private var hasBackdrop = false
+    private var styleBoost = 0f
+    private var direction: LayoutDirection? = null
+    private var outline: Outline? = null
     private var tint = Color.Transparent
     private var sheen: Brush? = null
     private var edge: Brush? = null
-    private var edgePx = 1f
-    private var frostKey: Any? = null
+    private var stroke = Stroke(1f)
+    // Tint sampling has its own invalidation rules, independent of edge and sheen changes.
+    private var frostSize = Size.Unspecified
+    private var frostPalette: AtmosPalette? = null
+    private var frostEmphasis = 0f
+    private var frostBacking: Color? = null
+    private var frostBackdrop: Backdrop? = null
+    private var frostSpec: GlassSpec? = null
+    private var frostX = 0
+    private var frostY = 0
     private var frostTint = Color.Transparent
     private var frostAmount = 0.5f
+
+    fun invalidateStyle() {
+        stylePalette = null
+    }
 
     override fun onGloballyPositioned(coordinates: LayoutCoordinates) {
         val p = coordinates.positionInWindow()
@@ -99,9 +119,14 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
         val palette = currentValueOf(LocalPalette)
         val backdrop = currentValueOf(LocalBackdrop)
         val boost = currentValueOf(LocalGlassBoost)
-        val key = listOf(size, palette, backdrop != null, boost, layoutDirection)
-        if (key != cacheKey) {
-            cacheKey = key
+        if (size != styleSize || palette != stylePalette || (backdrop != null) != hasBackdrop ||
+            boost != styleBoost || layoutDirection != direction
+        ) {
+            styleSize = size
+            stylePalette = palette
+            hasBackdrop = backdrop != null
+            styleBoost = boost
+            direction = layoutDirection
             outline = shape.createOutline(size, layoutDirection, this)
             val light = backdrop?.lightSide ?: 0f
             val tintAlpha = palette.glassTint.alpha * emphasis * boost * (if (backdrop != null) 0.62f else 1f)
@@ -116,27 +141,35 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
                 0f to palette.glassEdge.copy(alpha = palette.glassEdge.alpha * emphasis),
                 1f to palette.glassEdge.copy(alpha = palette.glassEdge.alpha * 0.25f * emphasis),
             )
-            edgePx = 0.8.dp.toPx() * 2f // stroke is centered on the clipped edge: half of it shows
+            stroke = Stroke(0.8.dp.toPx() * 2f) // stroke is centered on the clipped edge: half of it shows
         }
         // The shared frosted material (Android 13+): same blur, light and grain as every other pane.
         if (backdrop != null && !classic && backdropFilter == null) {
             val o = outline
-            val radii = when (o) {
-                is androidx.compose.ui.graphics.Outline.Rounded -> o.roundRect.topLeftCornerRadius.x to o.roundRect.bottomLeftCornerRadius.x
-                is androidx.compose.ui.graphics.Outline.Rectangle -> 0f to 0f
-                else -> null
-            }
-            if (radii != null) {
+            if (o is Outline.Rounded || o is Outline.Rectangle) {
+                val rect = (o as? Outline.Rounded)?.roundRect
+                val top = rect?.topLeftCornerRadius?.x ?: 0f
+                val bottom = rect?.bottomLeftCornerRadius?.x ?: 0f
                 val spec = currentValueOf(LocalGlassSpec)
-                val bucket = listOf((originX / 24f).toInt(), (originY / 24f).toInt(), size, backdrop, spec, palette, emphasis, backing)
-                if (bucket != frostKey) {
-                    frostKey = bucket
+                val x = (originX / 24f).toInt()
+                val y = (originY / 24f).toInt()
+                if (x != frostX || y != frostY || size != frostSize || backdrop !== frostBackdrop ||
+                    spec != frostSpec || palette != frostPalette || emphasis != frostEmphasis || backing != frostBacking
+                ) {
+                    frostSize = size
+                    frostPalette = palette
+                    frostEmphasis = emphasis
+                    frostBacking = backing
+                    frostX = x
+                    frostY = y
+                    frostBackdrop = backdrop
+                    frostSpec = spec
                     val t = backing ?: palette.glassTint
                     val tl = 0.2126f * t.red + 0.7152f * t.green + 0.0722f * t.blue
                     frostTint = t.copy(alpha = 1f)
                     frostAmount = autoTint(spec, palette.isLight, tl, FrostProgram.behind(backdrop, originX, originY, size.width, size.height), emphasis * boost)
                 }
-                if (drawFrost(backdrop, spec, originX, originY, radii.first, radii.second, frostTint, frostAmount, palette.isLight,
+                if (drawFrost(backdrop, spec, originX, originY, top, bottom, frostTint, frostAmount, palette.isLight,
                         field = currentValueOf(LocalLiquid))) {
                     drawContent()
                     return
@@ -160,6 +193,6 @@ private class GlassNode(var shape: Shape, var emphasis: Float, var backdropFilte
         sheen?.let { drawRect(it) }
         drawContent()
         val o = outline; val e = edge
-        if (o != null && e != null) drawOutline(o, e, style = Stroke(edgePx))
+        if (o != null && e != null) drawOutline(o, e, style = stroke)
     }
 }

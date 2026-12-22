@@ -591,8 +591,8 @@ fun StageBack(
     )
     val blurPx = with(density) { 14.dp.toPx() }
     val pulse = if (editing && showDepth) {
-        rememberInfiniteTransition(label = "edit").animateFloat(0.25f, 0.75f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse").value
-    } else 0f
+        rememberInfiniteTransition(label = "edit").animateFloat(0.25f, 0.75f, infiniteRepeatable(tween(900), RepeatMode.Reverse), label = "pulse")
+    } else null
     val accent = setup.ink.accent
     val loc = remember { IntArray(2) }
     val liquid = app.atmos.ui.glass.LocalLiquid.current
@@ -662,10 +662,11 @@ fun StageBack(
             val a = if (previous != null) fade.value else 1f
             val through = if (previous != null) 1f - fade.value else 0f
             withTransform({ scale(1f + 0.05f * through * through, 1f + 0.05f * through * through, center) }) {
-            if (pulse > 0f) {
+            val pulseAlpha = pulse?.value ?: 0f
+            if (pulseAlpha > 0f) {
                 // While editing, the subject's outline glows so you can see what the clock tucks behind.
                 val g = 6.dp.roundToPx()
-                drawImage(cut, dstOffset = IntOffset(at.x - g, at.y - g), dstSize = IntSize(sz.width + 2 * g, sz.height + 2 * g), alpha = pulse, colorFilter = ColorFilter.tint(accent))
+                drawImage(cut, dstOffset = IntOffset(at.x - g, at.y - g), dstSize = IntSize(sz.width + 2 * g, sz.height + 2 * g), alpha = pulseAlpha, colorFilter = ColorFilter.tint(accent))
             }
             if (spatialCutout != null) spatialCutout.draw(this, cut.asAndroidBitmap(), loc, t, motion.reveal.floatValue, a)
             else drawImage(cut, dstOffset = at, dstSize = sz, alpha = a)

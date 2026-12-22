@@ -688,15 +688,18 @@ private fun Modifier.drawerVeil(
         0.67f to appearance.palette.onGlass.copy(alpha = if (reactive) 0.08f else 0.02f),
     )
     val stroke = Stroke(1.3.dp.toPx())
-    val behind = backdrop?.let { app.atmos.ui.glass.FrostProgram.behind(it, 0f, 0f, it.screenWidth.toFloat(), it.screenHeight.toFloat()) }
     val tintColor = appearance.middle.copy(alpha = 1f)
-    val tintLuma = 0.2126f * tintColor.red + 0.7152f * tintColor.green + 0.0722f * tintColor.blue
+    // The sampled area is the entire screen. Only the origin moves as the drawer opens.
+    val amount = if (backdrop != null && reactive) {
+        val behind = app.atmos.ui.glass.FrostProgram.behind(backdrop, 0f, 0f, backdrop.screenWidth.toFloat(), backdrop.screenHeight.toFloat())
+        val tintLuma = 0.2126f * tintColor.red + 0.7152f * tintColor.green + 0.0722f * tintColor.blue
+        app.atmos.ui.glass.autoTint(spec, appearance.palette.isLight, tintLuma, behind, 1.15f)
+    } else 0f
     val radius = 28.dp.toPx()
     onDrawWithContent {
         // The shared frosted material: the same blur, light and grain as the Station, dock and cards.
-        if (backdrop != null && reactive && behind != null) {
+        if (backdrop != null && reactive) {
             val p = progress().coerceIn(0f, 1f)
-            val amount = app.atmos.ui.glass.autoTint(spec, appearance.palette.isLight, tintLuma, behind, 1.15f)
             if (drawFrost(backdrop, spec, 0f, (1f - p) * travel(), radius, 0f, tintColor, amount, appearance.palette.isLight, field = field)) {
                 drawContent()
                 return@onDrawWithContent
